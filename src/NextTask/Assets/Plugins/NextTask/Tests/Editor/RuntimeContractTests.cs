@@ -171,6 +171,79 @@ namespace Next.Task.Tests.Editor
             }
         }
 
+        [Test]
+        public void AbandonedInnerTask_DrainsFromTracker_AfterCancellation()
+        {
+            // The tracker is [Conditional("UNITY_EDITOR")], so this leak check can only run here.
+            // WithCancellation abandons (does not stop) its source; that source must still be
+            // consumed when it finishes, otherwise every canceled await leaks a tracker entry.
+            TaskTracker.Clear();
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            PlayerLoopHelper.Initialize(ref loop);
+
+            // WaitUntil is used instead of DelayFrame/NextFrame on purpose: those count Time.frameCount,
+            // which does not advance when EditMode drives the runner by hand. A predicate-driven source
+            // stays pending until the test releases it, so the abandonment path is what gets measured.
+            var allowCompletion = false;
+            using var cts = new CancellationTokenSource();
+            var wrapper = NextTask.WaitUntil(() => allowCompletion).WithCancellation(cts.Token);
+            Assert.GreaterOrEqual(TaskTracker.Count, 1, "the inner task is tracked while it runs");
+
+            cts.Cancel();
+            PumpUpdate();
+            Assert.AreEqual(NextTaskStatus.Canceled, wrapper.Status, "the wrapper is canceled");
+
+            // Consume the wrapper itself: a completed-but-unconsumed task is still tracked by design,
+            // so leaving it here would make the count below meaningless.
+            Assert.Throws<OperationCanceledException>(() => wrapper.GetAwaiter().GetResult());
+
+            // Now only the abandoned source is left. Release it and pump: it must be consumed when it
+            // finishes, otherwise every canceled await leaks a tracker entry.
+            allowCompletion = true;
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (TaskTracker.Count > 0 && DateTime.UtcNow < deadline)
+            {
+                PumpUpdate();
+            }
+
+            Assert.AreEqual(0, TaskTracker.Count,
+                "an abandoned source must drain from the tracker, not leak");
+        }
+
+        [Test]
+        public void SuppressCancellationThrow_ReportsCancellationAsData()
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.DelayFrame(3, PlayerLoopTiming.Update, cts.Token).SuppressCancellationThrow();
+
+            cts.Cancel();
+            PumpUpdate();
+
+            Assert.AreEqual(NextTaskStatus.Succeeded, task.Status, "suppressed cancellation succeeds");
+            // non-generic SuppressCancellationThrow yields a plain bool (true == canceled)
+            Assert.IsTrue(task.GetAwaiter().GetResult(),
+                "the result reports the cancellation instead of throwing");
+        }
+
+        // EditMode has no running player loop, so drive the injected Update runner directly. This is
+        // the same delegate Unity invokes in PlayMode; only the pump is ours.
+        static void PumpUpdate()
+        {
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            if (loop.subSystemList == null) return;
+            foreach (var header in loop.subSystemList)
+            {
+                if (header.subSystemList == null) continue;
+                foreach (var sub in header.subSystemList)
+                {
+                    if (sub.type == typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate))
+                    {
+                        sub.updateDelegate?.Invoke();
+                    }
+                }
+            }
+        }
+
         static int CountRunnerSystems(PlayerLoopSystem loop, Type runnerType)
         {
             if (loop.subSystemList == null) return 0;

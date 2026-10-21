@@ -133,6 +133,12 @@ namespace UnityEngine.Networking
     {
         public string error;
         public bool isError => !string.IsNullOrEmpty(error);
+        public bool aborted;
+        public void Abort()
+        {
+            aborted = true;
+            error = "Request aborted";
+        }
     }
 
     public class UnityWebRequestAsyncOperation : AsyncOperation

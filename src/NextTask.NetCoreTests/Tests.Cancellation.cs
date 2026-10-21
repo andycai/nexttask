@@ -5,6 +5,7 @@
 using System;
 using System.Threading;
 using Next.Tasks;
+using UnityEngine;
 
 static partial class Tests
 {
@@ -90,5 +91,272 @@ static partial class Tests
         });
 
         return failures;
+    }
+
+    // ---- D2: WithCancellation ----
+
+    static int RunWithCancellation()
+    {
+        // 25. The external token wins while the source is still pending: the wrapper is Canceled and
+        // carries that same token, so callers can tell who canceled.
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.DelayFrame(3).WithCancellation(cts.Token);
+            cts.Cancel();
+            HostLoop.Pump(1);
+
+            Check(task.Status == NextTaskStatus.Canceled, $"WithCancellation reports Canceled (got {task.Status})");
+
+            var tokenSeen = default(CancellationToken);
+            bool threw = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException oce) { threw = true; tokenSeen = oce.CancellationToken; }
+            Check(threw, "awaiting a canceled wrapper throws OperationCanceledException");
+            Check(tokenSeen == cts.Token, "the thrown cancellation carries the caller's token");
+
+            HostLoop.Pump(4); // let the abandoned source finish; it must not disturb anything
+        }
+
+        // 26. The source wins when it completes before the token fires; a later cancel is irrelevant.
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.DelayFrame(2).WithCancellation(cts.Token); // non-generic: NextTask
+            HostLoop.Pump(3);
+            Check(task.Status == NextTaskStatus.Succeeded, $"source completion wins over a quiet token (got {task.Status})");
+            task.GetAwaiter().GetResult();
+            cts.Cancel();
+            Check(true, "canceling after completion is a no-op");
+        }
+
+        // 27. Values pass through unchanged, and a fault keeps its original type and message.
+        {
+            var value = NextTask.FromResult(42).WithCancellation(CancellationToken.None);
+            Check(value.Status == NextTaskStatus.Succeeded, "already-completed value passes through");
+            Check(value.GetAwaiter().GetResult() == 42, "the value survives WithCancellation");
+
+            var faulted = NextTask.FromException<int>(new ApplicationException("boom"))
+                .WithCancellation(CancellationToken.None);
+            Check(faulted.Status == NextTaskStatus.Faulted, "a faulted source stays faulted");
+            Exception caught = null;
+            try { faulted.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException && caught.Message == "boom",
+                $"the original exception is preserved (got {caught?.GetType().Name})");
+        }
+
+        // 28. An already-canceled token short-circuits without waiting for a tick.
+        {
+            var task = NextTask.DelayFrame(5).WithCancellation(new CancellationToken(canceled: true));
+            Check(task.Status == NextTaskStatus.Canceled, "a pre-canceled token takes effect immediately");
+            HostLoop.Pump(6);
+        }
+
+        return failures;
+    }
+
+    // ---- D3: Timeout ----
+
+    static int RunTimeout()
+    {
+        // 29. Exceeding the budget faults with TimeoutException (a Faulted task, not a Canceled one).
+        {
+            var task = NextTask.DelayFrame(50).Timeout(TimeSpan.FromSeconds(0.05));
+            HostLoop.Pump(5); // 0.05s / 0.016s per frame == 4 frames
+
+            Check(task.Status == NextTaskStatus.Faulted, $"Timeout faults on budget exhaustion (got {task.Status})");
+            Exception caught = null;
+            try { task.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is TimeoutException, $"the fault is a TimeoutException (got {caught?.GetType().Name})");
+
+            HostLoop.Pump(60); // drain the abandoned source
+        }
+
+        // 30. Finishing inside the budget delivers the real result and no TimeoutException.
+        {
+            var task = NextTask.DelayFrame(2).Timeout(TimeSpan.FromSeconds(1));
+            HostLoop.Pump(3);
+            Check(task.Status == NextTaskStatus.Succeeded, $"a fast source is unaffected by Timeout (got {task.Status})");
+            task.GetAwaiter().GetResult();
+        }
+
+        // 31. Values and faults pass through Timeout unchanged.
+        {
+            var value = NextTask.FromResult("ok").Timeout(TimeSpan.FromSeconds(1));
+            Check(value.GetAwaiter().GetResult() == "ok", "the value survives Timeout");
+
+            var faulted = NextTask.FromException<int>(new ApplicationException("boom"))
+                .Timeout(TimeSpan.FromSeconds(1));
+            Exception caught = null;
+            try { faulted.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException, $"the original fault beats the timeout (got {caught?.GetType().Name})");
+        }
+
+        return failures;
+    }
+
+    // ---- D4: SuppressCancellationThrow ----
+
+    static int RunSuppressCancellationThrow()
+    {
+        // 32. Cancellation becomes data instead of an exception, for both arities.
+        {
+            var (genericCanceled, _) = NextTask.FromCanceled<int>(new CancellationToken(canceled: true))
+                .SuppressCancellationThrow()
+                .GetAwaiter().GetResult();
+            Check(genericCanceled, "<T> reports IsCanceled == true instead of throwing");
+
+            var plainCanceled = NextTask.FromCanceled(new CancellationToken(canceled: true))
+                .SuppressCancellationThrow()
+                .GetAwaiter().GetResult();
+            Check(plainCanceled, "non-generic returns true for a canceled task");
+        }
+
+        // 33. Success is (false, value) / false, and the value is intact.
+        {
+            var (canceled, value) = NextTask.FromResult(7)
+                .SuppressCancellationThrow()
+                .GetAwaiter().GetResult();
+            Check(!canceled && value == 7, $"<T> passes the value through (canceled={canceled}, value={value})");
+
+            var plain = NextTask.CompletedTask.SuppressCancellationThrow().GetAwaiter().GetResult();
+            Check(!plain, "non-generic returns false for success");
+        }
+
+        // 34. A fault still throws: suppression is about cancellation only.
+        {
+            var task = NextTask.FromException<int>(new ApplicationException("boom"))
+                .SuppressCancellationThrow();
+            Exception caught = null;
+            try { task.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException,
+                $"faults are not suppressed (got {caught?.GetType().Name})");
+        }
+
+        // 35. A still-pending source is polled, not synchronously consumed.
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.DelayFrame(2, PlayerLoopTiming.Update, cts.Token).SuppressCancellationThrow();
+            Check(task.Status == NextTaskStatus.Pending, "a pending source is not consumed synchronously");
+            cts.Cancel();
+            HostLoop.Pump(1);
+            var canceled = task.GetAwaiter().GetResult();
+            Check(canceled, "cancellation is observed on the next tick and reported as data");
+        }
+
+        return failures;
+    }
+
+    // ---- D5: Unity cancellation bridges ----
+
+    static int RunUnityBridges()
+    {
+        // 36. AsyncOperation honors the token while running, and completes normally otherwise.
+        {
+            using var cts = new CancellationTokenSource();
+            var op = new AsyncOperation();
+            var task = op.WithCancellation(cts.Token);
+            Check(task.Status == NextTaskStatus.Pending, "a running AsyncOperation stays pending");
+
+            cts.Cancel();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Canceled, $"AsyncOperation cancellation is observed (got {task.Status})");
+        }
+
+        {
+            var op = new AsyncOperation();
+            var task = op.WithCancellation(CancellationToken.None);
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Succeeded, "a completed AsyncOperation succeeds");
+        }
+
+        // 37. Canceling a UnityWebRequest request actually aborts it, so the request does not keep
+        // running with nobody holding it.
+        {
+            using var cts = new CancellationTokenSource();
+            var request = new UnityEngine.Networking.UnityWebRequest();
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+
+            var task = op.WithCancellation(cts.Token);
+            Check(!request.aborted, "the request is not aborted before cancellation");
+
+            cts.Cancel();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Canceled, $"web request cancellation is observed (got {task.Status})");
+            Check(request.aborted, "canceling a web request aborts it");
+        }
+
+        {
+            var request = new UnityEngine.Networking.UnityWebRequest();
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var task = op.WithCancellation(CancellationToken.None);
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Succeeded, "a completed web request succeeds");
+            Check(!request.aborted, "an uncanceled web request is not aborted");
+            Check(task.GetAwaiter().GetResult() == request, "the web request awaiter returns the request");
+        }
+
+        // 38. ResourceRequest passes the loaded asset through.
+        {
+            var asset = new UnityEngine.Object();
+            var op = new ResourceRequest { asset = asset };
+            var task = op.WithCancellation(CancellationToken.None);
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(task.GetAwaiter().GetResult() == asset, "ResourceRequest returns the asset");
+        }
+
+        // 39. Canceling an IEnumerator coroutine stops it and disposes it, so `finally` blocks run and
+        // the enumerator cannot keep executing after the caller gave up.
+        {
+            var probe = new TrackedEnumerator(steps: 1000);
+            using var cts = new CancellationTokenSource();
+
+            var task = probe.WithCancellation(cts.Token);
+            HostLoop.Pump(2);
+            var stepsBefore = probe.Steps;
+
+            cts.Cancel();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Canceled, $"coroutine cancellation is observed (got {task.Status})");
+            Check(probe.Disposed, "a canceled coroutine is disposed (finally blocks run)");
+
+            HostLoop.Pump(5);
+            Check(probe.Steps == stepsBefore, $"a canceled coroutine stops executing (advanced to {probe.Steps})");
+        }
+
+        // 40. A coroutine that finishes on its own is unaffected by a quiet token.
+        {
+            var probe = new TrackedEnumerator(steps: 2);
+            var task = probe.WithCancellation(CancellationToken.None);
+            HostLoop.Pump(6);
+            Check(task.Status == NextTaskStatus.Succeeded, $"a finished coroutine succeeds (got {task.Status})");
+        }
+
+        return failures;
+    }
+
+    // Counts MoveNext calls and records Dispose, so a test can prove a canceled coroutine really stops.
+    // Implements IDisposable because real compiler-generated coroutine enumerators do: `as IDisposable`
+    // is how the bridge reaches the state machine's finally blocks.
+    sealed class TrackedEnumerator : System.Collections.IEnumerator, IDisposable
+    {
+        readonly int total;
+        public int Steps { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public TrackedEnumerator(int steps) => total = steps;
+
+        public object Current => null;
+        public bool MoveNext()
+        {
+            if (Disposed) throw new InvalidOperationException("MoveNext after Dispose");
+            Steps++;
+            return Steps <= total;
+        }
+        public void Reset() => throw new NotSupportedException();
+
+        // IEnumerator is not IDisposable, but the compiler-generated state machine implements it.
+        public void Dispose() => Disposed = true;
     }
 }

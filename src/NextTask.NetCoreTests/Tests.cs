@@ -513,6 +513,10 @@ static partial class Tests
         }
 
         RunForget();
+        RunWithCancellation();
+        RunTimeout();
+        RunSuppressCancellationThrow();
+        RunUnityBridges();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
