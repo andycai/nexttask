@@ -14,6 +14,10 @@
   <ItemGroup>
     <Compile Include="../NextTask/Assets/Plugins/NextTask/Runtime/**/*.cs" />
     <Compile Remove="../NextTask/Assets/Plugins/NextTask/Editor/**" />
+    <!-- Samples ship under Samples~ (ignored by Unity's importer), so nothing else would ever
+         compile them. Building them here means a sample that no longer matches the API breaks
+         the build instead of rotting in the README. -->
+    <Compile Include="../NextTask/Assets/Plugins/NextTask/Samples~/**/*.cs" />
   </ItemGroup>
 
 </Project>

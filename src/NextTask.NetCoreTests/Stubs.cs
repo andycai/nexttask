@@ -80,6 +80,11 @@ namespace UnityEngine
         public RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType loadType) { this.loadType = loadType; }
     }
 
+    // Compile shim for sample code: the sample is built by this project so it cannot drift from
+    // the real API surface (see NextTask.NetCoreTests.csproj).
+    [System.AttributeUsage(System.AttributeTargets.Field)]
+    public sealed class SerializeFieldAttribute : System.Attribute { }
+
     public static class Debug
     {
         public static System.Collections.Generic.List<Exception> LoggedExceptions = new System.Collections.Generic.List<Exception>();
