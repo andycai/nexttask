@@ -275,6 +275,19 @@ namespace Next.Task.Tests.Editor
             Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
         }
 
+        // A completed-but-unconsumed task stays in the tracker by design, so a test that forgets to
+        // consume one poisons the tracker assertions in every test that runs after it. That happened
+        // twice; this teardown turns it into an immediate, local failure instead of a mystery two
+        // tests later.
+        [TearDown]
+        public void TrackerHasNoLeftovers()
+        {
+            var pending = TaskTracker.Count;
+            TaskTracker.Clear();
+            Assert.AreEqual(0, pending,
+                "this test left tasks tracked: consume (GetResult/Forget) every task it creates");
+        }
+
         // EditMode has no running player loop, so drive the injected Update runner directly. This is
         // the same delegate Unity invokes in PlayMode; only the pump is ours.
         static void PumpUpdate()
