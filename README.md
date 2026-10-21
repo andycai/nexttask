@@ -24,6 +24,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 
 - **零分配**：`await NextTask.Yield()` 走 `YieldAwaitable`（continuation 直入 runner），状态机 runner / promise / PooledDelegate 全部池化；实测 10 万次 await 0 字节（见验收）。
 - **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。
+- **pending 不被消费**：对未完成的任务调 `GetResult()`（即 `GetAwaiter().GetResult()`）抛 `InvalidOperationException`，且**不**归还对象池——活跃 promise 的 token 保持有效，任务照常完成，池里也不会出现被后续租用者复写的实例。
 - **取消**：promise 在每次 player loop tick 轮询 token；已取消的 token 创建任务 → 下一 tick 抛 `OperationCanceledException`（无同步短路）。
 - **未观察异常**：`ExceptionHolder` finalizer → `NextTaskScheduler.UnobservedTaskException`（默认 `Debug.LogException`，OCE 默认不传播）。
 
@@ -34,18 +35,30 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 10 万次 `await NextTask.Yield()` GC Alloc == 0 | ✅ 宿主 .NET 实测 0（`Profiler` 需在 Unity 内复测） |
 | 同一 source 二次 await 抛异常 | ✅ token version 守卫，测试覆盖（pooled + WhenAll） |
 | 对象销毁后取消，Tracker 归 0 | ✅ 测试覆盖（stub GameObject destroy） |
-| IL2CPP ARM64 + HybridCLR 编译运行 | ⬜ 待真机；builder 内已含 `ENABLE_IL2CPP` return 缓解 |
+| pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
+| 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
+| `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
+| IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 |
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ 待真机；`WaitForEndOfFrame` = LastPostLateUpdate |
 
-宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`，`dotnet run -c Release --project src/NextTask.NetCoreTests`，35 项断言全绿。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
+
+```bash
+./scripts/verify.sh           # 宿主测试
+./scripts/verify.sh il2cpp    # 宿主测试 + ENABLE_IL2CPP 条件编译分支
+```
+
+任一断言失败，进程以非零退出。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
 ## 安装
 
-要求 Unity 2021.2+（`AsyncMethodBuilderAttribute`、C# 9）。任选其一：
+要求 Unity 2022.3+（`AsyncMethodBuilderAttribute`、C# 9）；`package.json` 的 `unity` 字段与 `src/NextTask/ProjectSettings/ProjectVersion.txt` 同为 2022.3。包根是 `src/NextTask/Assets/Plugins/NextTask/`（其下即 `package.json`）。任选其一：
 
-- 把 `src/NextTask` 整个目录拷入工程 `Packages/`（本地包，含 `package.json`）；
-- 或在工程 `Packages/manifest.json` 中加本地路径引用：`"com.andy.nexttask": "file:../../nexttask/src/NextTask/Assets/Plugins/NextTask"`；
+- Git URL（UPM 的 `?path=` 指向包根）：`"com.andy.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"`；
+- 本地路径引用：把包根整个目录拷入工程 `Packages/`，或在 `Packages/manifest.json` 写 `"com.andy.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"`（相对路径按实际位置调整）；
 - HybridCLR 热更程序集直接对 `NextTask.Runtime` asmdef 加引用（无 Editor 依赖）。
+
+`src/NextTask/` 本身是一个 Unity 工程（含 `ProjectSettings/`、`Packages/`），只用于在真实编辑器/PlayerLoop 里跑测试，**不要**整个目录拷进 `Packages/`。
 
 ## 快速上手
 
