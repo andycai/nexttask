@@ -151,6 +151,12 @@ static partial class Tests
             Check(preCanceled.Status == NextTaskStatus.Pending,
                 "sanity: the library reports Pending for a pre-canceled token");
 
+            // The fast path used to return Canceled here even though a result existed. The rule is
+            // result-first, so a pre-canceled token must not discard an already-finished source.
+            var finished = NextTask.FromResult(42).WithCancellation(new CancellationToken(canceled: true));
+            Check(finished.GetAwaiter().GetResult() == 42,
+                "a finished source beats a pre-canceled token");
+
             var task = NextTask.DelayFrame(5).WithCancellation(new CancellationToken(canceled: true));
             Check(task.Status == NextTaskStatus.Pending,
                 "a pre-canceled token does not short-circuit the race");
@@ -203,7 +209,7 @@ static partial class Tests
                 $"a finished AsyncOperation delivers its result, not a cancellation (got {task.Status})");
         }
 
-        // 44. Two races over one source is a misuse (each consumes the source). The loser must
+        // 43. Two races over one source is a misuse (each consumes the source). The loser must
         // report a fault: the alternative is a Pending task that never completes and never throws,
         // i.e. an await that hangs forever with no diagnostic.
         {
@@ -216,11 +222,17 @@ static partial class Tests
             HostLoop.Pump(4);
 
             Check(first.Status == NextTaskStatus.Succeeded, $"the winning race delivers (got {first.Status})");
-            Check(second.Status != NextTaskStatus.Pending,
+            // Must be specifically Faulted: `!= Pending` would also pass if the loser spuriously
+            // succeeded, i.e. if one source were consumed twice — the bug class under test.
+            Check(second.Status == NextTaskStatus.Faulted,
                 $"a race that lost its source must fault, not hang (got {second.Status})");
+            Exception lost = null;
+            try { second.GetAwaiter().GetResult(); } catch (Exception ex) { lost = ex; }
+            Check(lost != null && lost.Message.Contains("Token version mismatch"),
+                $"the fault names the real cause (got {lost?.Message})");
         }
 
-        // 43. A finished web request must not be Abort()ed by a token that fired the same tick.
+        // 44. A finished web request must not be Abort()ed by a token that fired the same tick.
         {
             using var cts = new System.Threading.CancellationTokenSource();
             var request = new UnityEngine.Networking.UnityWebRequest();

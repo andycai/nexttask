@@ -30,7 +30,7 @@
 - Host regression tests for pending `GetResult()`, completed-but-unawaited `Status`, and the
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
-- `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 12, PlayMode 12).
+- `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 13, PlayMode 12).
 - `scripts/ci.sh` / `scripts/release-check.sh` — the CI command set, runnable locally, plus the
   package/release invariants (version vs CHANGELOG vs tag, meta completeness, install paths).
 - `docs/MIGRATION.md` / `docs/RELEASING.md` — UniTask differences and the release procedure.

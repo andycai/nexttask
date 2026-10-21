@@ -11,8 +11,9 @@
 #      compiles under installs happily and then fails to compile in the user's project.
 #   4. Every tracked .cs/.asmdef under Assets/ has a sibling .meta, also tracked. Unity
 #      regenerates missing ones with fresh GUIDs, which breaks references in other packages.
-#   5. CHANGELOG and package.json agree about which version this tree is: an untagged tree
-#      must carry an "Unreleased" section, a tagged one must name the version.
+#   5. CHANGELOG and package.json agree about which version this tree is: tagged trees must
+#      name the version; untagged trees must either name it (release prepared) or still be
+#      accumulating under "## Unreleased" at the last released version.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -104,14 +105,19 @@ done < <(git ls-files 'src/NextTask/Assets/**/*.cs' 'src/NextTask/Assets/**/*.as
 
 # 5. CHANGELOG agrees with package.json about "which version is this tree"
 #
-# Three states are legitimate, and conflating them is how a release ships with no notes:
-#   a) untagged, still accumulating  -> "## Unreleased"
-#   b) untagged, notes prepared      -> "## <version>" (RELEASING.md's step 1, before step 6's tag)
-#   c) tagged                        -> "## <version>" is mandatory
-# An earlier version of this check demanded "Unreleased" whenever no tag existed, which made the
-# documented release order fail at its own step 3.
+# Three states are legitimate:
+#   a) accumulating     -> version still equals the last released tag, notes live under "## Unreleased"
+#   b) release prepared -> version bumped AND "## <version>" exists (RELEASING.md step 1, before the tag)
+#   c) tagged           -> "## <version>" is mandatory
+#
+# The interesting failure is "bumped but forgot step 1". An earlier version of this check
+# accepted any "## Unreleased" for an untagged tree, so bumping package.json to 0.2.0 while
+# leaving the notes under Unreleased would ship 0.2.0 with no notes at all. Comparing against
+# the last released tag is what tells "accumulating" from "bumped without notes" — reading the
+# version section alone cannot.
 version=$(python3 -c "import json;print(json.load(open('$PKG'))['version'])")
-has_version_section=$(grep -qE "^## (\[)?$version([] ]|$)" CHANGELOG.md && echo yes || echo no)
+last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
+has_version_section=$(grep -qE "^## (\[)?$(printf '%s' "$version" | sed 's/[.]/\\./g')([] ]|$)" CHANGELOG.md && echo yes || echo no)
 has_unreleased=$(grep -q '^## Unreleased' CHANGELOG.md && echo yes || echo no)
 
 if git tag --list "v$version" | grep -q .; then
@@ -122,10 +128,15 @@ if git tag --list "v$version" | grep -q .; then
   fi
 elif [ "$has_version_section" = yes ]; then
   ok "untagged tree: CHANGELOG already has '## $version' (release prepared, not yet tagged)"
-elif [ "$has_unreleased" = yes ]; then
-  ok "untagged tree ($version) documents work under '## Unreleased'"
+elif [ "$last_tag" = "v$version" ]; then
+  # version equals the last release: this tree is accumulating the NEXT release
+  if [ "$has_unreleased" = yes ]; then
+    ok "untagged tree ($version = last release $last_tag) accumulates under '## Unreleased'"
+  else
+    err "CHANGELOG has no '## Unreleased' section to accumulate the next release"
+  fi
 else
-  err "CHANGELOG has neither '## Unreleased' nor '## $version'"
+  err "package.json is at $version but CHANGELOG has no '## $version' section (last release: ${last_tag:-none}); run RELEASING.md step 1 before bumping"
 fi
 
 echo

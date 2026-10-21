@@ -243,6 +243,20 @@ namespace Next.Task.Tests
             yield return null;
             yield return null;
             Assert.AreEqual(stepsAtCancel, ran, "a canceled coroutine is never advanced again");
+
+            // Consume it: a completed-but-unconsumed task stays tracked by design.
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+        }
+
+        // Same guard as the EditMode fixture: a test that leaves tasks tracked should name itself,
+        // not break the test that happens to run next.
+        [TearDown]
+        public void TrackerHasNoLeftovers()
+        {
+            var pending = Next.Tasks.TaskTracker.Count;
+            Next.Tasks.TaskTracker.Clear();
+            Assert.AreEqual(0, pending,
+                "this test left tasks tracked: consume (GetResult/Forget) every task it creates");
         }
 
         // ---- helpers ----

@@ -24,7 +24,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
 | `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
 | `.AttachExternalCancellation(ct)` | `.WithCancellation(ct)` | 语义见下 |
-| `.Timeout(TimeSpan)` | 同名 | 不接受 `delayTiming` 与单独的 `CancellationToken` 参数 |
+| `.Timeout(TimeSpan)` | `Timeout(TimeSpan, PlayerLoopTiming = Update)` | 不接受单独的 `CancellationToken`；UniTask 的 `delayTiming` 在这里是 `PlayerLoopTiming` |
 | `.Forget()` | 同名 | |
 | `UnityAsyncExtensions`（`AsyncOperation` 等） | `UnityAsyncExtensions`，同名 | 均有 `WithCancellation(ct)` 变体 |
 | `GetCancellationTokenOnDestroy()` | 同名 | |

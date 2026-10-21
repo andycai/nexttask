@@ -150,6 +150,11 @@ namespace Next.Tasks
         public static TSelf Create(INextTaskSource inner, short innerToken,
             CancellationToken abortToken, float timeoutSeconds, PlayerLoopTiming timing, out short token)
         {
+            // Validate before renting. GetStatus throws "Token version mismatch" for a token whose
+            // source has been consumed; doing that after RentRace() leaked the rented promise —
+            // it was already tracked, and the throw escaped before any completion path existed.
+            var innerStatus = inner.GetStatus(innerToken);
+
             var promise = RentRace();
             promise.inner = inner;
             promise.innerToken = innerToken;
@@ -158,7 +163,7 @@ namespace Next.Tasks
 
             // An inner that is already finished completes the race right here. Scheduling it for the
             // next tick would hand the caller a Pending wrapper for a result it can already have.
-            if (inner.GetStatus(innerToken) == NextTaskStatus.Pending)
+            if (innerStatus == NextTaskStatus.Pending)
             {
                 PlayerLoopHelper.AddAction(timing, promise);
             }

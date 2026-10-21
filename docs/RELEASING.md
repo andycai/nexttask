@@ -19,7 +19,9 @@
 # 2. 改 package.json 的 version 为新版本
 
 # 3. 自检：版本与 CHANGELOG 必须互相印证
-#    tag 还不存在时，它要求树上有 "## Unreleased"；tag 存在时，要求 CHANGELOG 里有该版本号
+#    打 tag 后：CHANGELOG 里必须有 "## <版本号>"
+#    打 tag 前：上面第 1 步做完（有该版本号小节）即可；只有版本号等于最近的已发布 tag 时，
+#    才允许停在 "## Unreleased"（表示还在攒下一个版本）
 ./scripts/release-check.sh
 
 # 4. 全量验证（宿主 + IL2CPP 条件编译 + 知识层 + 基准自检 + 发布自检）

@@ -275,6 +275,22 @@ namespace Next.Task.Tests.Editor
             Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
         }
 
+        // Renting the race promise before validating the inner token leaked it: the throw escaped
+        // before any completion path existed, so the rented promise stayed tracked forever. The
+        // teardown above is what catches a regression here.
+        [Test]
+        public void StaleTokenRace_ThrowsWithoutLeakingAPromise()
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            source.TrySetResult(1);
+            Assert.AreEqual(1, task.GetAwaiter().GetResult(), "consume the source");
+
+            Assert.Throws<InvalidOperationException>(
+                () => { var _ = task.WithCancellation(CancellationToken.None); },
+                "a consumed source reports a stale token");
+        }
+
         // A completed-but-unconsumed task stays in the tracker by design, so a test that forgets to
         // consume one poisons the tracker assertions in every test that runs after it. That happened
         // twice; this teardown turns it into an immediate, local failure instead of a mystery two
