@@ -289,6 +289,10 @@ namespace Next.Task.Tests.Editor
             Assert.Throws<InvalidOperationException>(
                 () => { var _ = task.WithCancellation(CancellationToken.None); },
                 "a consumed source reports a stale token");
+
+            // Assert the leak directly too: the teardown would catch it, but a failure that names
+            // the property under test is worth more than one that names the fixture.
+            Assert.AreEqual(0, TaskTracker.Count, "a rejected race must not leave a rented promise tracked");
         }
 
         // A completed-but-unconsumed task stays in the tracker by design, so a test that forgets to

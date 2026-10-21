@@ -280,6 +280,9 @@ namespace Next.Tasks
             abortToken = default;
             timeoutSeconds = -1f;
             elapsed = 0f;
+            // Cleared for the same reason RaceToken is on the Unity promises: a rented instance must
+            // never inherit the previous tenant's token.
+            cancellationToken = default;
         }
     }
 

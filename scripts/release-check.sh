@@ -105,39 +105,86 @@ done < <(git ls-files 'src/NextTask/Assets/**/*.cs' 'src/NextTask/Assets/**/*.as
 
 # 5. CHANGELOG agrees with package.json about "which version is this tree"
 #
-# Three states are legitimate:
-#   a) accumulating     -> version still equals the last released tag, notes live under "## Unreleased"
-#   b) release prepared -> version bumped AND "## <version>" exists (RELEASING.md step 1, before the tag)
-#   c) tagged           -> "## <version>" is mandatory
+# Legitimate states:
+#   a) never released    -> any version; notes under "## Unreleased" or already renamed
+#   b) accumulating      -> version == newest tag; notes under "## Unreleased"
+#   c) release prepared  -> version > newest tag AND "## <version>" exists (RELEASING.md step 1)
+#   d) tagged            -> "## <version>" is mandatory
 #
-# The interesting failure is "bumped but forgot step 1". An earlier version of this check
-# accepted any "## Unreleased" for an untagged tree, so bumping package.json to 0.2.0 while
-# leaving the notes under Unreleased would ship 0.2.0 with no notes at all. Comparing against
-# the last released tag is what tells "accumulating" from "bumped without notes" — reading the
-# version section alone cannot.
+# Two failures are easy to ship by accident, so both are checked:
+#   - bumped without notes: package.json moved to 0.2.0 while the notes still sit under
+#     "## Unreleased". The result is a version with no notes at all.
+#   - version downgrade: package.json went below the newest tag to a version that was never
+#     released (0.1.5 when tags are v0.2.0) — that version has no notes and never can.
+#     Downgrading to a version that HAS a tag is allowed on purpose: patching an older release
+#     line (0.1.x after 0.2.0 shipped) is a real workflow, and the tag-vs-section check covers it.
+#
+# Done in Python: the version must be escaped before it becomes a regex (`.` and `+` are both
+# legal in a semver string), and it must be compared numerically against the tag — shell string
+# comparison orders v0.9.0 above v0.10.0.
 version=$(python3 -c "import json;print(json.load(open('$PKG'))['version'])")
-last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
-has_version_section=$(grep -qE "^## (\[)?$(printf '%s' "$version" | sed 's/[.]/\\./g')([] ]|$)" CHANGELOG.md && echo yes || echo no)
-has_unreleased=$(grep -q '^## Unreleased' CHANGELOG.md && echo yes || echo no)
+python3 - "$version" <<'PY' || fail=1
+import re, subprocess, sys
 
-if git tag --list "v$version" | grep -q .; then
-  if [ "$has_version_section" = yes ]; then
-    ok "tag v$version exists and CHANGELOG names $version"
-  else
-    err "tag v$version exists but CHANGELOG has no '## $version' section"
-  fi
-elif [ "$has_version_section" = yes ]; then
-  ok "untagged tree: CHANGELOG already has '## $version' (release prepared, not yet tagged)"
-elif [ "$last_tag" = "v$version" ]; then
-  # version equals the last release: this tree is accumulating the NEXT release
-  if [ "$has_unreleased" = yes ]; then
-    ok "untagged tree ($version = last release $last_tag) accumulates under '## Unreleased'"
-  else
-    err "CHANGELOG has no '## Unreleased' section to accumulate the next release"
-  fi
-else
-  err "package.json is at $version but CHANGELOG has no '## $version' section (last release: ${last_tag:-none}); run RELEASING.md step 1 before bumping"
-fi
+version = sys.argv[1]
+
+def out(kind, msg):
+    print(f"{kind}  {msg}")
+
+def tags():
+    r = subprocess.run(["git", "for-each-ref", "--sort=-v:refname",
+                        "--format=%(refname:short)", "refs/tags/v*"],
+                       capture_output=True, text=True, check=True)
+    return [t for t in r.stdout.split() if t]
+
+def key(v):
+    # 0.10.0 must sort above 0.9.0; ignore any pre-release/build suffix.
+    core = re.split(r"[-+]", v.lstrip("v"), maxsplit=1)[0]
+    parts = [int(p) if p.isdigit() else 0 for p in core.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+changelog = open("CHANGELOG.md", encoding="utf-8").read()
+
+def names(v):
+    # Literal, not a pattern: a version string is not a regex.
+    return bool(re.search(r"^## (\[)?" + re.escape(v) + r"(\]| |$)", changelog, re.M))
+
+has_unreleased = bool(re.search(r"^## Unreleased", changelog, re.M))
+known = tags()
+newest = known[0] if known else None
+tagged_now = f"v{version}" in known
+prepared = names(version)
+
+if tagged_now:
+    if prepared:
+        out("PASS", f"tag v{version} exists and CHANGELOG names {version}")
+    else:
+        out("FAIL", f"tag v{version} exists but CHANGELOG has no '## {version}' section")
+        sys.exit(1)
+elif newest and key(version) < key(newest):
+    out("FAIL", f"package.json is at {version} but the newest tag is {newest} — version went backwards")
+    sys.exit(1)
+elif newest and key(version) > key(newest):
+    if prepared:
+        out("PASS", f"release prepared: {version} > {newest}, CHANGELOG names {version}")
+    else:
+        out("FAIL", f"package.json is at {version} but CHANGELOG has no '## {version}' section "
+                    f"(newest release: {newest}); run RELEASING.md step 1 before bumping")
+        sys.exit(1)
+else:
+    # Reached when there are no tags at all, or when the version matches the newest tag only
+    # under numeric comparison (e.g. "0.1" vs "v0.1.0"). Either way the notes must exist:
+    # "## <version>" if the release was prepared, "## Unreleased" if this tree is accumulating.
+    if prepared:
+        out("PASS", f"untagged tree: CHANGELOG names {version}")
+    elif has_unreleased:
+        out("PASS", f"untagged tree accumulates {version} under '## Unreleased'")
+    else:
+        out("FAIL", f"CHANGELOG has neither '## Unreleased' nor '## {version}'")
+        sys.exit(1)
+PY
 
 echo
 if [ "$fail" -ne 0 ]; then
