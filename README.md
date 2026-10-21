@@ -38,17 +38,24 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 10/10 |
+| 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
+| 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
+| 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
+| `WhenAll` 2/3/4 元零分配 | ✅ 实测 160/192/224 → 0/0/0 B/op |
 | IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 |
-| Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ 待真机；`WaitForEndOfFrame` = LastPostLateUpdate |
+| Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
 
 ```bash
-./scripts/verify.sh           # 宿主测试
-./scripts/verify.sh il2cpp    # 宿主测试 + ENABLE_IL2CPP 条件编译分支
+./scripts/verify.sh            # 宿主测试
+./scripts/verify.sh il2cpp     # 宿主测试 + ENABLE_IL2CPP 条件编译分支
+./scripts/bench.sh             # 分配与耗时基准
+./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
 
-任一断言失败，进程以非零退出。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
 ## 安装
 
@@ -144,6 +151,9 @@ await NextTask.WhenAll(NextTask.Yield(), NextTask.Delay(100)); // 无返回值�
 
 任一子任务异常/取消 → 组合任务立即传播该异常（首个到达者）。
 
+**分配语义（实测，见 `scripts/bench.sh`）**：固定元数 2/3/4 元走强类型池化组合器，实测 **0 B/op**；
+数组与 `IEnumerable` 重载保留在 `object[]` 冷路径上，会有分配。不要把这一个结论推广到全部 API。
+
 ### 取消（`CancellationTokenExtensions.cs`）
 
 ```csharp
@@ -180,3 +190,34 @@ NextTaskScheduler.UnobservedTaskException += ex => Debug.LogError(ex); // 默认
 ### 诊断
 
 Editor 菜单 `Window/NextTask/Task Tracker`：实时列出挂起的任务（类型、加入时间、状态；弱引用不泄漏）。挂起数归 0 = 无泄漏。
+
+登记与移除是 O(1)（按引用身份索引），不再在每次完成时线性扫表。昂贵的诊断默认关，按需开启：
+
+```csharp
+TaskTracker.Count;              // 当前挂起任务数
+TaskTracker.Clear();            // 清空登记（不影响任务本身）
+
+TaskTracker.CaptureStacks = true;                       // 采集创建堆栈（默认关：这是跟踪里最贵的一步）
+TaskTracker.TimeoutThreshold = TimeSpan.FromSeconds(5); // 超时阈值（默认关闭）
+TaskTracker.TimedOutCount;                              // 超阈值的挂起数
+TaskTracker.Snapshot()[0].PendingFor;                   // 单个任务的挂起时长
+```
+
+PlayerLoop 时机统计同样按开关收费（关闭时热路径只付一次 bool 判断）：
+
+```csharp
+PlayerLoopHelper.TrackStatistics = true;
+var stats = PlayerLoopHelper.GetStatistics();            // 4 个时机
+var update = stats[(int)PlayerLoopTiming.Update];
+// update.PendingCount / TotalAdded / TotalRuns / TotalItemsRun / PeakItemsInRun
+```
+
+对象池有界、可配置、可清理：
+
+```csharp
+TaskPool.GetMaxPoolSize();       // 每池类型默认 65536
+TaskPool.SetMaxPoolSize(4096);   // 启动时按项目调小
+TaskPool.PooledCount;            // 当前保留的实例总数
+TaskPool.PoolTypeCount;          // 已使用的池类型数
+TaskPool.ClearAll();             // 丢弃所有保留实例（活跃租借不受影响）
+```

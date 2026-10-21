@@ -16,6 +16,26 @@
 - Host regression tests for pending `GetResult()`, completed-but-unawaited `Status`, and the
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
+- `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 9, PlayMode 10).
+- `scripts/bench.sh` — re-runnable allocation/timing benchmarks across sync, async, faulted,
+  canceled, and combined scenarios.
+- Strongly-typed pooled combiners for 2/3/4-ary `WhenAll`: measured 160/192/224 → **0 B/op**.
+- Bounded, configurable object-pool retention (`TaskPool.MaxPoolSize`, default 65536) with
+  `PooledCount`, `PoolTypeCount` and `ClearAll()`.
+- `TaskTracker`: O(1) register/remove, opt-in stack capture, pending duration, timeout threshold
+  and `TimedOutCount`, plus explicit `Clear()`.
+- `PlayerLoopHelper.TrackStatistics` / `GetStatistics()`: opt-in per-timing counters.
+- `docs/COMPATIBILITY.md`: platform verification matrix and documented semantic boundaries.
+
+### Changed
+
+- Unobserved exceptions are published on the player loop instead of on the finalizer thread.
+- Player-loop runner no longer runs user code under a lock, and reentrant pumps are no-ops;
+  re-initialization reuses existing runners so queued work survives Editor play-mode re-entry.
+- `Initialize()` records the main-thread id (previously only the runtime callback did, so
+  `IsMainThread` was permanently false when `Initialize()` was the entry point).
+- A destroy token read back after `OnDestroy` stays canceled instead of resurrecting an
+  uncanceled source.
 
 ## 0.1.0
 
