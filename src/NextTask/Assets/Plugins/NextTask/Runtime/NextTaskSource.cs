@@ -100,11 +100,49 @@ namespace Next.Tasks
 
         public static bool PropagateOperationCanceledException = false;
 
+        // Unobserved exceptions surface from the finalizer thread, where neither Unity API nor user
+        // handlers are safe to run. The publish is therefore queued and drained on the player loop.
+        static readonly System.Collections.Concurrent.ConcurrentQueue<Exception> pendingUnobserved =
+            new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        static int drainScheduled;
+
         internal static void PublishUnobservedTaskException(Exception ex)
         {
             if (ex == null) return;
             if (!PropagateOperationCanceledException && ex is OperationCanceledException) return;
 
+            pendingUnobserved.Enqueue(ex);
+            ScheduleDrain();
+        }
+
+        static void ScheduleDrain()
+        {
+            if (Interlocked.Exchange(ref drainScheduled, 1) != 0) return;
+            try
+            {
+                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, Drain);
+            }
+            catch
+            {
+                // No player loop (not initialized): keep the exception queued. A later publish retries.
+                Volatile.Write(ref drainScheduled, 0);
+            }
+        }
+
+        static void Drain()
+        {
+            Volatile.Write(ref drainScheduled, 0);
+            while (pendingUnobserved.TryDequeue(out var ex))
+            {
+                Publish(ex);
+            }
+        }
+
+        /// <summary>Number of unobserved exceptions waiting for the player loop to publish them.</summary>
+        public static int PendingUnobservedCount => pendingUnobserved.Count;
+
+        static void Publish(Exception ex)
+        {
             var handler = UnobservedTaskException;
             if (handler != null)
             {
@@ -326,8 +364,20 @@ namespace Next.Tasks
         // subclass contract
         protected abstract bool MoveNextCore();
         protected abstract void ResetState();
+
+        static bool poolRegistered;
+
+        // Registered once per promise type so TaskPool.ClearAll() can reach this pool.
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
+
         protected static TSelf Rent()
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var result))
             {
                 result = new TSelf();
@@ -409,9 +459,19 @@ namespace Next.Tasks
 
         AutoResetNextTaskCompletionSource() { }
 
+        static bool poolRegistered;
+
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
+
         [DebuggerHidden]
         public static AutoResetNextTaskCompletionSource<T> Create()
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var result))
             {
                 result = new AutoResetNextTaskCompletionSource<T>();
@@ -473,9 +533,78 @@ namespace Next.Tasks
 
     public static class TaskPool
     {
-        internal static int MaxPoolSize = int.MaxValue;
+        // Bounded retention per pool type: a one-off burst must not pin rented instances forever.
+        // 65536 keeps realistic in-frame bursts reusing instances (a 1000-per-frame game still fits),
+        // while giving every pool type a hard memory ceiling. Lower it if a project prefers that.
+        internal static int MaxPoolSize = 65536;
 
-        public static void SetMaxPoolSize(int maxPoolSize) => MaxPoolSize = maxPoolSize;
+        public static void SetMaxPoolSize(int maxPoolSize)
+        {
+            if (maxPoolSize < 0) throw new ArgumentOutOfRangeException(nameof(maxPoolSize));
+            MaxPoolSize = maxPoolSize;
+        }
+
+        public static int GetMaxPoolSize() => MaxPoolSize;
+
+        // Each pool type registers itself once, so statistics and clearing need no per-instance hook
+        // in the rent/return hot path.
+        sealed class PoolHandle
+        {
+            public readonly Func<int> Size;
+            public readonly Func<int> Clear;
+
+            public PoolHandle(Func<int> size, Func<int> clear)
+            {
+                Size = size;
+                Clear = clear;
+            }
+        }
+
+        static readonly object registryGate = new object();
+        static readonly System.Collections.Generic.List<PoolHandle> handles =
+            new System.Collections.Generic.List<PoolHandle>();
+
+        /// <summary>Instances currently retained across all pool types (live rented ones excluded).</summary>
+        public static int PooledCount
+        {
+            get
+            {
+                lock (registryGate)
+                {
+                    var total = 0;
+                    for (int i = 0; i < handles.Count; i++) total += handles[i].Size();
+                    return total;
+                }
+            }
+        }
+
+        /// <summary>Number of pool types that have been used (and can therefore be cleared).</summary>
+        public static int PoolTypeCount
+        {
+            get { lock (registryGate) return handles.Count; }
+        }
+
+        /// <summary>Drop every retained instance. Live (rented) instances are unaffected.</summary>
+        public static void ClearAll()
+        {
+            PoolHandle[] copy;
+            lock (registryGate)
+            {
+                copy = handles.ToArray();
+            }
+            for (int i = 0; i < copy.Length; i++)
+            {
+                copy[i].Clear();
+            }
+        }
+
+        internal static void RegisterPool(Func<int> size, Func<int> clear)
+        {
+            lock (registryGate)
+            {
+                handles.Add(new PoolHandle(size, clear));
+            }
+        }
     }
 
     public interface ITaskPoolNode<T>
@@ -493,6 +622,18 @@ namespace Next.Tasks
         T root;
 
         public int Size => size;
+
+        /// <summary>Drop every retained instance of this pool type. Live (rented) instances are unaffected.</summary>
+        public int Clear()
+        {
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0) return 0;
+
+            var removed = size;
+            root = null;
+            size = 0;
+            Volatile.Write(ref gate, 0);
+            return removed;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryPop(out T result)

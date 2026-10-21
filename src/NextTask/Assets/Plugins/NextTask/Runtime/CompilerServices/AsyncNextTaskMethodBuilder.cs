@@ -39,8 +39,17 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTaskVoid<TStateMachine>> pool;
+        static bool poolRegistered;
+
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
 
         TStateMachine stateMachine;
+        bool returned;
 
         public Action MoveNext { get; }
 
@@ -58,6 +67,7 @@ namespace Next.Tasks.CompilerServices
 
         public static void SetStateMachine(ref TStateMachine stateMachine, ref IStateMachineRunner runnerFieldRef)
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var result))
             {
                 result = new AsyncNextTaskVoid<TStateMachine>();
@@ -65,6 +75,7 @@ namespace Next.Tasks.CompilerServices
             TaskTracker.TrackActiveTask(result, 3);
 
             runnerFieldRef = result; // set runner before copied.
+            result.returned = false;
             result.stateMachine = stateMachine; // copy struct StateMachine (in release build).
         }
 
@@ -73,6 +84,10 @@ namespace Next.Tasks.CompilerServices
 
         public void Return()
         {
+            // Guarded like the promise runners: SetResult/SetException must not push the same
+            // instance twice (which would hand one instance to two renters later).
+            if (returned) return;
+            returned = true;
             TaskTracker.RemoveTracking(this);
             stateMachine = default;
             pool.TryPush(this);
@@ -100,6 +115,14 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTask<TStateMachine>> pool;
+        static bool poolRegistered;
+
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
 
         public Action MoveNext { get; }
 
@@ -126,6 +149,7 @@ namespace Next.Tasks.CompilerServices
 
         public static void SetStateMachine(ref TStateMachine stateMachine, ref IStateMachineRunnerPromise runnerPromiseFieldRef)
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var result))
             {
                 result = new AsyncNextTask<TStateMachine>();
@@ -205,6 +229,14 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTask<TStateMachine, T>> pool;
+        static bool poolRegistered;
+
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
 
         public Action MoveNext { get; }
 
@@ -230,6 +262,7 @@ namespace Next.Tasks.CompilerServices
 
         public static void SetStateMachine(ref TStateMachine stateMachine, ref IStateMachineRunnerPromise<T> runnerPromiseFieldRef)
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var result))
             {
                 result = new AsyncNextTask<TStateMachine, T>();

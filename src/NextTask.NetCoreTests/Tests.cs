@@ -18,28 +18,6 @@ static class Tests
         if (!cond) failures++;
     }
 
-    static int pumpedFrames;
-
-    // Pump the injected player loop once per frame, in order: FixedUpdate -> Update -> PostLateUpdate.
-    static void Pump(int frames = 1)
-    {
-        for (int f = 0; f < frames; f++)
-        {
-            Time.frameCount = ++pumpedFrames;
-            Time.deltaTime = 0.016f;
-            Time.unscaledDeltaTime = 0.016f;
-
-            var loop = PlayerLoop.currentLoop;
-            foreach (var header in loop.subSystemList)
-            {
-                if (header.subSystemList == null) continue;
-                foreach (var sub in header.subSystemList)
-                {
-                    sub.updateDelegate?.Invoke();
-                }
-            }
-        }
-    }
 
     static NextTask RunUntilComplete(NextTask task, int maxFrames = 100000)
     {
@@ -47,7 +25,7 @@ static class Tests
         while (task.Status == NextTaskStatus.Pending)
         {
             if (++spin > maxFrames) throw new TimeoutException("task did not complete within frame budget");
-            Pump();
+            HostLoop.Pump();
         }
         return task;
     }
@@ -58,7 +36,7 @@ static class Tests
         while (task.Status == NextTaskStatus.Pending)
         {
             if (++spin > maxFrames) throw new TimeoutException("task did not complete within frame budget");
-            Pump();
+            HostLoop.Pump();
         }
         return task;
     }
@@ -164,7 +142,7 @@ static class Tests
         throw new InvalidOperationException("boom");
     }
 
-    static int Main()
+    internal static int Run()
     {
         // Initialize the real injection path over the stubbed player loop.
         var loop = PlayerLoop.GetCurrentPlayerLoop();
@@ -172,9 +150,9 @@ static class Tests
 
         // 1. 100k Yield awaits: zero GC allocation.
         {
-            Pump(); // settle machinery
+            HostLoop.Pump(); // settle machinery
             YieldLoop(1000);
-            Pump(1200);
+            HostLoop.Pump(1200);
             Check(yieldLoopRan, "YieldLoop warmup completes");
 
             yieldLoopRan = false;
@@ -182,7 +160,7 @@ static class Tests
             GC.WaitForPendingFinalizers();
             long before = GC.GetAllocatedBytesForCurrentThread();
             YieldLoop(100_000);
-            Pump(100_500);
+            HostLoop.Pump(100_500);
             long after = GC.GetAllocatedBytesForCurrentThread();
             Check(yieldLoopRan, "YieldLoop 100k completes");
             Check(after - before == 0, $"100k await Yield() GC alloc == 0 (measured {after - before})");
@@ -195,16 +173,16 @@ static class Tests
             DelayCheckAsync(() => done = true).Forget();
             Check(!done, "NextFrame not completed synchronously");
             Check(probe.Status == NextTaskStatus.Pending, "NextFrame probe pending before pump");
-            Pump(1);
+            HostLoop.Pump(1);
             Check(done, "NextFrame completes on next pump");
         }
 
         // 3. Delay by time.
         {
             var task = NextTask.Delay(50);
-            Pump(2); // ~32ms
+            HostLoop.Pump(2); // ~32ms
             Check(task.Status == NextTaskStatus.Pending, "Delay(50ms) pending at 32ms");
-            Pump(2); // ~64ms
+            HostLoop.Pump(2); // ~64ms
             Check(task.Status == NextTaskStatus.Succeeded, "Delay(50ms) completes by 64ms");
             RunUntilComplete(task); // drain
         }
@@ -231,9 +209,9 @@ static class Tests
             using (var cts = new CancellationTokenSource())
             {
                 var flow = CanceledFlow(cts.Token);
-                Pump(1);
+                HostLoop.Pump(1);
                 cts.Cancel();
-                Pump(2);
+                HostLoop.Pump(2);
                 var ok = RunUntilComplete(flow).GetAwaiter().GetResult();
                 Check(!ok, "cancellation surfaces OperationCanceledException");
                 Check(TaskTracker.Snapshot().Count == 0, "tracker pending count == 0 after cancel");
@@ -269,15 +247,22 @@ static class Tests
         // 10. Unobserved exception hub (repeat: pooled source path).
         {
             Exception observed = null;
-            NextTaskScheduler.UnobservedTaskException += ex => observed = ex;
+            bool onMainThread = false;
+            NextTaskScheduler.UnobservedTaskException += ex =>
+            {
+                observed = ex;
+                onMainThread = PlayerLoopHelper.IsMainThread;
+            };
             CreateUnobservedFaultOnFreshThread();
             for (int attempt = 0; attempt < 10 && observed == null; attempt++)
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 GC.Collect();
+                HostLoop.Pump(); // the publish is deferred to the player loop, never run on the finalizer thread
             }
             Check(observed is ApplicationException, "unobserved exception published via finalizer");
+            Check(onMainThread, "unobserved exception handler runs on the player-loop thread");
         }
 
         // 11. Destroy cancellation.
@@ -289,7 +274,7 @@ static class Tests
             Check(token.IsCancellationRequested, "destroy token canceled on destroy");
 
             var task = NextTask.DelayFrame(10, PlayerLoopTiming.Update, token);
-            Pump(3);
+            HostLoop.Pump(3);
             Check(task.Status == NextTaskStatus.Canceled, "task canceled after GameObject destroyed");
             bool threw = false;
             try { RunUntilComplete(task).GetAwaiter().GetResult(); }
@@ -324,24 +309,23 @@ static class Tests
         {
             var op = new AsyncOperation();
             var task = AsyncOpFlow(op);
-            Pump(1);
+            HostLoop.Pump(1);
             Check(task.Status == NextTaskStatus.Pending, "AsyncOperation pending before done");
             op.Complete();
-            Pump(1);
+            HostLoop.Pump(1);
             Check(RunUntilComplete(task).GetAwaiter().GetResult(), "AsyncOperation awaits via completed event");
 
-            bool ran = false;
             SetFlag(false);
             var fireAndForget = IEnumeratorTest(SetFlag);
             fireAndForget.Forget();
-            Pump(2);
+            HostLoop.Pump(2);
             Check(flagRan, "IEnumerator await runs to completion");
 
             int counter = 0;
             var until = NextTask.WaitUntil(() => ++counter >= 3);
-            Pump(2);
+            HostLoop.Pump(2);
             Check(until.Status == NextTaskStatus.Pending && counter == 2, "WaitUntil keeps polling while false");
-            Pump(1);
+            HostLoop.Pump(1);
             Check(until.Status == NextTaskStatus.Succeeded && counter == 3, "WaitUntil completes when predicate true");
             Check(TaskTracker.Snapshot().Count == 0, "tracker drained after WaitUntil");
         }
@@ -411,6 +395,62 @@ static class Tests
             Check(pendingUnit.Status == NextTaskStatus.Succeeded, "AsAsyncUnitNextTask reports Succeeded once the source completes");
             pendingUnit.GetAwaiter().GetResult();
             Check(TaskTracker.Snapshot().Count == 0, "tracker drained after AsNextTask/AsAsyncUnitNextTask flows");
+        }
+
+        // 17. Destroy-cancel boundary: a token handed out before destroy must stay canceled, including
+        //     when it is read again after OnDestroy.
+        {
+            var go = new GameObject();
+            var canceller = go.AddComponent<GameObjectDestroyCanceller>();
+            var token = canceller.Token;
+            Check(!token.IsCancellationRequested, "destroy token active before destroy");
+            go.SimulateDestroy();
+            Check(token.IsCancellationRequested, "token handed out before destroy stays canceled");
+            Check(canceller.Token.IsCancellationRequested, "token read after destroy is still canceled");
+        }
+
+        // 18. Pool policy: bounded retention, observable count, clearable.
+        {
+            var defaultMax = TaskPool.GetMaxPoolSize();
+            Check(defaultMax > 0, "pool retention default is bounded");
+
+            TaskPool.SetMaxPoolSize(2);
+            int before = TaskPool.PooledCount;
+            var sources = new System.Collections.Generic.List<AutoResetNextTaskCompletionSource<int>>();
+            for (int i = 0; i < 5; i++)
+            {
+                var source = AutoResetNextTaskCompletionSource<int>.Create();
+                source.TrySetResult(i);
+                sources.Add(source);
+            }
+            foreach (var source in sources)
+            {
+                var task = new NextTask<int>(source, source.Version);
+                task.GetAwaiter().GetResult();
+            }
+            int grown = TaskPool.PooledCount - before;
+            Check(grown <= 2, $"pool retention respects the cap (grew {grown})");
+            Check(TaskPool.PoolTypeCount > 0, "pool types register themselves for clearing");
+
+            TaskPool.ClearAll();
+            Check(TaskPool.PooledCount == 0, "ClearAll drops retained instances");
+            TaskPool.SetMaxPoolSize(defaultMax);
+        }
+
+        // 19. Manual source completed from another thread: no corruption of a later rent.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            int delivered = 0;
+            task.GetAwaiter().SourceOnCompleted(_ => delivered = 1, null);
+            Check(delivered == 0, "manual source continuation waits for completion");
+
+            var worker = new Thread(() => source.TrySetResult(42));
+            worker.Start();
+            worker.Join();
+            Check(delivered == 1, "manual source continuation ran after cross-thread completion");
+            Check(task.GetAwaiter().GetResult() == 42, "cross-thread completion delivers its value");
+            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after cross-thread completion");
         }
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");

@@ -5,7 +5,7 @@
 ## 范围（做什么）
 
 | 模块 | 文件 | 说明 |
-|---|---|---|
+| --- | --- | --- |
 | 核心类型 | `Runtime/NextTaskSource.cs` | `INextTaskSource`（IValueTaskSource 模式 + version token）、`NextTaskCompletionSourceCore<T>`、`NextTaskScheduler`（未观察异常兜底）、`AsyncUnit`、`TaskPool`、`LoopPromise` 池化基类、`AutoResetNextTaskCompletionSource<T>` |
 | 任务类型 | `Runtime/NextTask.cs`、`NextTaskVoid.cs` | `NextTask` / `NextTask<T>` / `NextTaskVoid`（fire-and-forget，异常进 UnobservedTaskException） |
 | 编译器集成 | `Runtime/CompilerServices/AsyncNextTaskMethodBuilder.cs` | Method builder + 池化状态机 runner；含 IL2CPP struct-method bug 的 LastPostLateUpdate return 缓解 |
@@ -31,7 +31,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 ## 验收状态
 
 | 验收项 | 状态 |
-|---|---|
+| --- | --- |
 | 10 万次 `await NextTask.Yield()` GC Alloc == 0 | ✅ 宿主 .NET 实测 0（`Profiler` 需在 Unity 内复测） |
 | 同一 source 二次 await 抛异常 | ✅ token version 守卫，测试覆盖（pooled + WhenAll） |
 | 对象销毁后取消，Tracker 归 0 | ✅ 测试覆盖（stub GameObject destroy） |

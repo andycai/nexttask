@@ -51,9 +51,16 @@ namespace Next.Tasks
 
         ContinuationAction() { }
 
+        static bool poolRegistered;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ContinuationAction Create(Action continuation)
         {
+            if (!poolRegistered)
+            {
+                poolRegistered = true;
+                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+            }
             if (!pool.TryPop(out var item))
             {
                 item = new ContinuationAction();
@@ -75,6 +82,9 @@ namespace Next.Tasks
         }
     }
 
+    // Main-thread work queue for a single PlayerLoopTiming. User code (MoveNext) never executes
+    // while a lock is held: the pending array is swapped with a runner-owned array first, so a
+    // continuation that enqueues more work cannot block on, or re-enter, the loop it is running in.
     internal sealed class PlayerLoopRunner
     {
         const int InitialSize = 16;
@@ -83,14 +93,22 @@ namespace Next.Tasks
         readonly object runningAndQueueLock = new object();
         readonly object arrayLock = new object();
 
-        int tail;
+        int pendingCount;
         bool running;
-        IPlayerLoopItem[] loopItems = new IPlayerLoopItem[InitialSize];
-        System.Collections.Generic.Queue<IPlayerLoopItem> waitQueue = new System.Collections.Generic.Queue<IPlayerLoopItem>(InitialSize);
+        IPlayerLoopItem[] pendingItems = new IPlayerLoopItem[InitialSize];
+        IPlayerLoopItem[] runItems = new IPlayerLoopItem[InitialSize];
+        readonly System.Collections.Generic.Queue<IPlayerLoopItem> waitQueue =
+            new System.Collections.Generic.Queue<IPlayerLoopItem>(InitialSize);
 
         public PlayerLoopRunner(PlayerLoopTiming timing)
         {
             this.timing = timing;
+        }
+
+        /// <summary>Items queued for the next run of this timing (excludes items being run now).</summary>
+        public int PendingCount
+        {
+            get { lock (arrayLock) return pendingCount; }
         }
 
         public void AddAction(IPlayerLoopItem item)
@@ -99,6 +117,8 @@ namespace Next.Tasks
             {
                 if (running)
                 {
+                    // Deferred until the current run finishes: appending under the runner's own
+                    // iteration would either be missed or force the run to hold a lock over user code.
                     waitQueue.Enqueue(item);
                     return;
                 }
@@ -106,26 +126,26 @@ namespace Next.Tasks
 
             lock (arrayLock)
             {
-                if (loopItems.Length == tail)
-                {
-                    Array.Resize(ref loopItems, checked(tail * 2));
-                }
-                loopItems[tail++] = item;
+                Append(ref pendingItems, ref pendingCount, item);
             }
         }
 
         public int Clear()
         {
-            lock (arrayLock)
+            lock (runningAndQueueLock)
             {
-                var rest = tail;
-                Array.Clear(loopItems, 0, loopItems.Length);
-                tail = 0;
-                return rest;
+                lock (arrayLock)
+                {
+                    var dropped = pendingCount + waitQueue.Count;
+                    Array.Clear(pendingItems, 0, pendingItems.Length);
+                    pendingCount = 0;
+                    waitQueue.Clear();
+                    return dropped;
+                }
             }
         }
 
-        // delegate entrypoint.
+        // delegate entrypoint (installed as the player loop updateDelegate).
         public void Run() => RunCore();
 
         [System.Diagnostics.DebuggerHidden]
@@ -133,77 +153,37 @@ namespace Next.Tasks
         {
             lock (runningAndQueueLock)
             {
+                if (running) return; // reentrant pump: the outer run already owns the queue
                 running = true;
             }
 
+            int count;
             lock (arrayLock)
             {
-                var j = tail - 1;
-                for (int i = 0; i < loopItems.Length; i++)
+                var swap = runItems;
+                runItems = pendingItems;
+                pendingItems = swap;
+                count = pendingCount;
+                pendingCount = 0;
+            }
+
+            var survivors = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var action = runItems[i];
+                runItems[i] = null;
+                if (action == null) continue;
+
+                try
                 {
-                    var action = loopItems[i];
-                    if (action != null)
+                    if (action.MoveNext())
                     {
-                        try
-                        {
-                            if (!action.MoveNext())
-                            {
-                                loopItems[i] = null;
-                            }
-                            else
-                            {
-                                continue; // next i
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            loopItems[i] = null;
-                            try { UnityEngine.Debug.LogException(ex); } catch { }
-                        }
+                        runItems[survivors++] = action;
                     }
-
-                    // find null, loop from tail
-                    while (i < j)
-                    {
-                        var fromTail = loopItems[j];
-                        if (fromTail != null)
-                        {
-                            try
-                            {
-                                if (!fromTail.MoveNext())
-                                {
-                                    loopItems[j] = null;
-                                    j--;
-                                    continue; // next j
-                                }
-                                else
-                                {
-                                    // swap
-                                    loopItems[i] = fromTail;
-                                    loopItems[j] = null;
-                                    j--;
-                                    goto NEXT_LOOP; // next i
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                loopItems[j] = null;
-                                j--;
-                                try { UnityEngine.Debug.LogException(ex); } catch { }
-                                continue; // next j
-                            }
-                        }
-                        else
-                        {
-                            j--;
-                        }
-                    }
-
-                    tail = i; // loop end
-                    break; // LOOP END
-
-                    NEXT_LOOP:
-                    continue;
+                }
+                catch (Exception ex)
+                {
+                    try { UnityEngine.Debug.LogException(ex); } catch { }
                 }
             }
 
@@ -212,16 +192,26 @@ namespace Next.Tasks
                 running = false;
                 lock (arrayLock)
                 {
+                    for (int i = 0; i < survivors; i++)
+                    {
+                        Append(ref pendingItems, ref pendingCount, runItems[i]);
+                        runItems[i] = null;
+                    }
                     while (waitQueue.Count != 0)
                     {
-                        if (loopItems.Length == tail)
-                        {
-                            Array.Resize(ref loopItems, checked(tail * 2));
-                        }
-                        loopItems[tail++] = waitQueue.Dequeue();
+                        Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
                     }
                 }
             }
+        }
+
+        static void Append(ref IPlayerLoopItem[] array, ref int count, IPlayerLoopItem item)
+        {
+            if (array.Length == count)
+            {
+                Array.Resize(ref array, checked(count == 0 ? InitialSize : count * 2));
+            }
+            array[count++] = item;
         }
     }
 
@@ -237,21 +227,6 @@ namespace Next.Tasks
         static PlayerLoopSystem[] InsertRunner(PlayerLoopSystem loopSystem, bool injectOnFirst,
             Type loopRunnerType, PlayerLoopRunner runner)
         {
-#if UNITY_EDITOR
-            EditorApplication.playModeStateChanged += (state) =>
-            {
-                if (state == PlayModeStateChange.EnteredEditMode || state == PlayModeStateChange.ExitingEditMode)
-                {
-                    // run rest action before clear.
-                    if (runner != null)
-                    {
-                        runner.Run();
-                        runner.Clear();
-                    }
-                }
-            };
-#endif
-
             var runnerLoop = new PlayerLoopSystem
             {
                 type = loopRunnerType,
@@ -302,11 +277,38 @@ namespace Next.Tasks
         }
 
 #if UNITY_EDITOR
+        static bool editorHooksInstalled;
+
+        // Install-once: this used to subscribe inside InsertRunner (once per timing, per Initialize)
+        // with a lambda that captured a single runner, so handlers piled up and cross-fired.
+        static void EnsureEditorHooks()
+        {
+            if (editorHooksInstalled) return;
+            editorHooksInstalled = true;
+            EditorApplication.update += ForceEditorPlayerLoopUpdate;
+            EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+        }
+
+        static void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode && state != PlayModeStateChange.ExitingEditMode) return;
+            if (runners == null) return;
+
+            // Run what is still queued, then drop the rest: these tasks belong to the editor session
+            // that is ending and must not leak into the next one.
+            for (int i = 0; i < runners.Length; i++)
+            {
+                if (runners[i] == null) continue;
+                runners[i].Run();
+                runners[i].Clear();
+            }
+        }
+
         [InitializeOnLoadMethod]
         static void InitOnEditor()
         {
+            EnsureEditorHooks();
             Init();
-            EditorApplication.update += ForceEditorPlayerLoopUpdate;
         }
 
         static void ForceEditorPlayerLoopUpdate()
@@ -342,13 +344,25 @@ namespace Next.Tasks
             Type loopRunnerType, PlayerLoopTiming playerLoopTiming)
         {
             var i = FindLoopSystemIndex(copyList, loopType);
-            copyList[i].subSystemList = InsertRunner(copyList[i], injectOnFirst,
-                loopRunnerType, runners[(int)playerLoopTiming] = new PlayerLoopRunner(playerLoopTiming));
+            // Reuse the existing runner when re-initializing: replacing it would silently drop
+            // everything already queued for that timing (domain-reload-disabled play mode re-entry).
+            var runner = runners[(int)playerLoopTiming] ?? (runners[(int)playerLoopTiming] = new PlayerLoopRunner(playerLoopTiming));
+            copyList[i].subSystemList = InsertRunner(copyList[i], injectOnFirst, loopRunnerType, runner);
         }
 
         public static void Initialize(ref PlayerLoopSystem playerLoop)
         {
-            runners = new PlayerLoopRunner[4];
+            // Initialize is public API (and the only entry point when the runtime callback never
+            // fires, e.g. host tests), so the main thread must be recorded here too.
+            if (mainThreadId == 0)
+            {
+                mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            }
+
+            if (runners == null)
+            {
+                runners = new PlayerLoopRunner[4];
+            }
 
             var copyList = playerLoop.subSystemList.ToArray();
 

@@ -38,23 +38,34 @@ namespace Next.Tasks
     public sealed class GameObjectDestroyCanceller : MonoBehaviour
     {
         CancellationTokenSource cancellationTokenSource;
+        CancellationToken token;
+        bool destroyed;
+
         internal CancellationToken Token
         {
             get
             {
+                // After destroy the issued token stays canceled. A late read used to build a fresh
+                // source and hand back an uncanceled token, silently reviving destroy cancellation.
+                if (destroyed) return token;
+
                 if (cancellationTokenSource == null)
                 {
                     cancellationTokenSource = new CancellationTokenSource();
+                    token = cancellationTokenSource.Token;
                 }
-                return cancellationTokenSource.Token;
+                return token;
             }
         }
 
         void OnDestroy()
         {
-            cancellationTokenSource?.Cancel();
-            cancellationTokenSource?.Dispose();
+            destroyed = true;
+            var cts = cancellationTokenSource ?? new CancellationTokenSource();
             cancellationTokenSource = null;
+            token = cts.Token; // the token outlives its source and stays canceled
+            cts.Cancel();
+            cts.Dispose();
         }
     }
 }
