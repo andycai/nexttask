@@ -39,20 +39,131 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`，`dotnet run -c Release --project src/NextTask.NetCoreTests`，35 项断言全绿。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
-## 使用
+## 安装
+
+要求 Unity 2021.2+（`AsyncMethodBuilderAttribute`、C# 9）。任选其一：
+
+- 把 `src/NextTask` 整个目录拷入工程 `Packages/`（本地包，含 `package.json`）；
+- 或在工程 `Packages/manifest.json` 中加本地路径引用：`"com.andy.nexttask": "file:../../nexttask/src/NextTask/Assets/Plugins/NextTask"`；
+- HybridCLR 热更程序集直接对 `NextTask.Runtime` asmdef 加引用（无 Editor 依赖）。
+
+## 快速上手
 
 ```csharp
+using System;
+using System.Threading;
 using Next.Tasks;
+using UnityEngine;
 
-async NextTask<int> LoadAsync(CancellationToken ct)
+public class Demo : MonoBehaviour
 {
-    await NextTask.Yield();
-    var asset = await Resources.LoadAsync("Cube");       // ResourceRequest awaiter → UnityEngine.Object
-    await NextTask.DelayFrame(3, PlayerLoopTiming.Update, ct);
-    await NextTask.WaitUntil(() => ready, cancellationToken: ct);
-    var (win, _) = await NextTask.WhenAny(opA, opB);     // winArgumentIndex
-    return 42;
+    void Start() => RunAsync(); // NextTaskVoid：异常自动走 UnobservedTaskException（见 fire-and-forget 一节）
+
+    async NextTaskVoid RunAsync()
+    {
+        await PlayIntroAsync(this.GetCancellationTokenOnDestroy());
+        Debug.Log("done");
+    }
+
+    async NextTask PlayIntroAsync(CancellationToken ct)
+    {
+        for (var i = 3; i > 0; i--)
+        {
+            Debug.Log(i);
+            await NextTask.Delay(TimeSpan.FromSeconds(1), cancellationToken: ct); // 无 GC
+        }
+        var asset = await Resources.LoadAsync("Cube");   // ResourceRequest → UnityEngine.Object
+        await NextTask.NextFrame(ct);
+        await NextTask.WaitForEndOfFrame();              // = LastPostLateUpdate，截屏时序
+    }
 }
 ```
 
-要求 Unity 2021.2+（`AsyncMethodBuilderAttribute`、C# 9）。放到 `Packages/` 或通过本地路径引用即可。
+## 各模块用法
+
+### 节拍与延时（`NextTask.Delay.cs`）
+
+```csharp
+await NextTask.Yield();                          // 下一 Update（YieldAwaitable，最快路径，0 GC）
+await NextTask.Yield(PlayerLoopTiming.FixedUpdate);
+await NextTask.Yield(ct);                        // 返回 NextTask，可取消
+await NextTask.NextFrame();                      // 同 Yield(Update)，语义更明确
+await NextTask.Delay(500);                       // 500ms，受 timeScale 影响
+await NextTask.Delay(TimeSpan.FromSeconds(1.5), ignoreTimeScale: true); // 真实时间
+await NextTask.DelayFrame(3);                    // 3 帧
+await NextTask.WaitForFixedUpdate();             // 等价协程 WaitForFixedUpdate（注入在末尾）
+await NextTask.WaitForEndOfFrame();              // 等价 WaitForEndOfFrame（PostLateUpdate 末尾）
+await NextTask.WaitUntil(() => hp <= 0);         // 每 tick 轮询，false 不重入池
+await NextTask.WaitUntil(enemy, e => e.IsDead);  // state 重载：闭包零分配
+```
+
+`PlayerLoopTiming`：`Update` / `FixedUpdate` / `PostLateUpdate` / `LastPostLateUpdate`。
+
+### Unity 对象 await（`UnityAwaiters.cs`）
+
+```csharp
+var op = SceneManager.LoadSceneAsync("Game");    // AsyncOperation
+await op;
+
+var asset = await Resources.LoadAsync("Cube");   // ResourceRequest，GetResult 返回 asset
+var cube = Instantiate(asset);
+
+var web = await UnityWebRequest.Get(url).SendWebRequest(); // 返回 webRequest，检查 result/isError
+
+await transform.MoveCoroutine();                 // IEnumerator / CustomYieldInstruction
+```
+
+注意：`AsyncOperation` awaiter 注册在 `op.completed`（完成事件，零轮询）；`IEnumerator` 用 player loop 轮询 `MoveNext`。
+
+### 组合（`NextTask.WhenAll.cs`）
+
+```csharp
+var (hp, bag) = await NextTask.WhenAll(LoadHpAsync(), LoadBagAsync());   // 异构 2 元 → 元组
+var all   = await NextTask.WhenAll(taskA, taskB, taskC, taskD);          // 最多元 4
+var list  = await NextTask.WhenAll(dynamicTasks);                        // IEnumerable<T> → T[]
+
+var (win, result) = await NextTask.WhenAny(opA, opB);       // 元组 (winArgumentIndex, T)
+var idx = await NextTask.WhenAny(a, b, c);                  // 无返回值版 → 最快者下标
+var (win, r1, r2) = await NextTask.WhenAny(t1, t2);         // 异构版返回全部结果
+
+await NextTask.WhenAll(NextTask.Yield(), NextTask.Delay(100)); // 无返回值混排
+```
+
+任一子任务异常/取消 → 组合任务立即传播该异常（首个到达者）。
+
+### 取消（`CancellationTokenExtensions.cs`）
+
+```csharp
+var ct = this.GetCancellationTokenOnDestroy();   // Component / GameObject
+await NextTask.Delay(5000, cancellationToken: ct); // 销毁 → OperationCanceledException
+
+using var cts = new CancellationTokenSource();
+cts.CancelAfter(1000);                           // 纯 BCL 组合也支持
+await NextTask.Delay(5000, cancellationToken: cts.Token);
+```
+
+### 手动完成源（桥接回调式 API）
+
+```csharp
+// AutoReset：池化，GetResult 消费后回池；同一实例二次 await 抛 InvalidOperationException
+var source = AutoResetNextTaskCompletionSource<int>.Create();
+onClick += result => source.TrySetResult(result);
+int value = await new NextTask<int>(source, source.Version);
+
+// TrySetResult / TrySetException / TrySetCanceled 均可用
+// 不需要返回值时用 <AsyncUnit>：TrySetResult(AsyncUnit.Default)
+```
+
+### fire-and-forget
+
+```csharp
+async void Unsafe() { ... }          // 异常进 Unity 全局，与 NextTask 无关
+async NextTaskVoid Safe() { ... }    // 异常进 NextTaskScheduler.UnobservedTaskException
+Safe().Forget();                     // 显式标注可省略 await
+
+NextTaskScheduler.UnobservedTaskException += ex => Debug.LogError(ex); // 默认 Debug.LogException（OCE 不传播）
+```
+
+### 诊断
+
+Editor 菜单 `Window/NextTask/Task Tracker`：实时列出挂起的任务（类型、加入时间、状态；弱引用不泄漏）。挂起数归 0 = 无泄漏。
