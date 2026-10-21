@@ -390,11 +390,17 @@ namespace Next.Tasks
         {
             if (cancellationToken.IsCancellationRequested)
             {
+                OnCancellationRequested();
                 core.TrySetCanceled(cancellationToken);
                 return false;
             }
             return MoveNextCore();
         }
+
+        // Hook for promises whose source needs active teardown on cancel (e.g. stop + dispose an
+        // IEnumerator). Cancellation is deliberately observed before MoveNextCore: once the caller
+        // gave up we must not run another step of user code.
+        protected virtual void OnCancellationRequested() { }
 
         public void GetResult(short token)
         {

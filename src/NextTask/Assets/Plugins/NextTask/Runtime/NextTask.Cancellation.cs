@@ -1,6 +1,8 @@
 #pragma warning disable CS1591 // Missing XML comment for publicly visible type or member
 
 using System;
+using System.Threading;
+using UnityEngine;
 
 namespace Next.Tasks
 {
@@ -102,4 +104,317 @@ namespace Next.Tasks
             ForgetState.Register(source, token);
         }
     }
+
+    // Shared implementation for "wait for a source, but give up when a condition fires".
+    // WithCancellation / Timeout / SuppressCancellationThrow are three configurations of the same
+    // race, so they share one MoveNextCore: the semantics cannot drift apart.
+    //
+    // Ordering is deliberate and is the library's unified cancellation rule:
+    //   1. an already-available result wins (never throw away data the source produced);
+    //   2. otherwise the abort condition (token, then deadline) decides.
+    //
+    // The inner source is kept as the non-generic INextTaskSource so the AsyncUnit flavours need no
+    // adapter object: TResult alone decides the result shape.
+    internal abstract class RacePromise<TSelf, TResult> : LoopPromise<TSelf, TResult>
+        where TSelf : RacePromise<TSelf, TResult>, new()
+    {
+        protected INextTaskSource inner;
+        protected short innerToken;
+        protected CancellationToken abortToken;
+        protected float timeoutSeconds = -1f; // < 0 == no deadline
+        protected float elapsed;
+
+        protected static TSelf RentRace()
+        {
+            var result = Rent();
+            result.inner = null;
+            result.innerToken = 0;
+            result.abortToken = default;
+            result.timeoutSeconds = -1f;
+            result.elapsed = 0f;
+            return result;
+        }
+
+        // Single entry point so every race flavour schedules and initialises identically.
+        public static TSelf Create(INextTaskSource inner, short innerToken,
+            CancellationToken abortToken, float timeoutSeconds, PlayerLoopTiming timing, out short token)
+        {
+            var promise = RentRace();
+            promise.inner = inner;
+            promise.innerToken = innerToken;
+            promise.abortToken = abortToken;
+            promise.timeoutSeconds = timeoutSeconds;
+
+            // An inner that is already finished completes the race right here. Scheduling it for the
+            // next tick would hand the caller a Pending wrapper for a result it can already have.
+            if (inner.GetStatus(innerToken) == NextTaskStatus.Pending)
+            {
+                PlayerLoopHelper.AddAction(timing, promise);
+            }
+            else
+            {
+                promise.MoveNextCore();
+            }
+
+            token = promise.core.Version;
+            return promise;
+        }
+
+        // Consumes the inner source (returning it to its pool) and shapes the result.
+        protected abstract TResult FromInner(INextTaskSource source, short token);
+
+        protected virtual void OnInnerCanceled(OperationCanceledException exception) =>
+            core.TrySetCanceled(exception.CancellationToken);
+
+        protected virtual void OnTokenCanceled() => core.TrySetCanceled(abortToken);
+
+        protected virtual void OnTimedOut() =>
+            core.TrySetException(new TimeoutException(
+                $"The operation did not complete within {TimeSpan.FromSeconds(timeoutSeconds)}."));
+
+        protected override bool MoveNextCore()
+        {
+            // 1. the source already produced something: deliver it, whatever else is pending.
+            if (inner != null)
+            {
+                var status = inner.GetStatus(innerToken);
+                if (status != NextTaskStatus.Pending)
+                {
+                    FinishFromInner();
+                    return false;
+                }
+            }
+
+            // 2. deadline (game time, same clock as Delay).
+            if (timeoutSeconds >= 0f)
+            {
+                elapsed += Time.deltaTime;
+                if (elapsed >= timeoutSeconds)
+                {
+                    AbandonInner();
+                    OnTimedOut();
+                    return false;
+                }
+            }
+
+            // 3. external cancellation.
+            if (abortToken.IsCancellationRequested)
+            {
+                AbandonInner();
+                OnTokenCanceled();
+                return false;
+            }
+
+            return true;
+        }
+
+        void FinishFromInner()
+        {
+            var source = inner;
+            var token = innerToken;
+            inner = null; // consumed exactly once
+
+            try
+            {
+                core.TrySetResult(FromInner(source, token));
+            }
+            catch (OperationCanceledException oce)
+            {
+                OnInnerCanceled(oce);
+            }
+            catch (Exception ex)
+            {
+                core.TrySetException(ex);
+            }
+        }
+
+        // The inner task is still running and nobody will await it through this wrapper any more.
+        // Hand it to the fire-and-forget path so it drains from the tracker and a later fault is
+        // reported instead of silently disappearing.
+        protected void AbandonInner()
+        {
+            var source = inner;
+            var token = innerToken;
+            inner = null;
+            if (source != null) ForgetState.Register(source, token);
+        }
+
+        protected override void ResetState()
+        {
+            inner = null;
+            innerToken = 0;
+            abortToken = default;
+            timeoutSeconds = -1f;
+            elapsed = 0f;
+        }
+    }
+
+    internal sealed class CancellationPromise<T> : RacePromise<CancellationPromise<T>, T>
+    {
+        protected override T FromInner(INextTaskSource source, short token)
+        {
+            if (source is INextTaskSource<T> typed) return typed.GetResult(token);
+            source.GetResult(token); // defensive: shape unknown, still consume
+            return default;
+        }
+    }
+
+    internal sealed class CancellationPromise : RacePromise<CancellationPromise, AsyncUnit>
+    {
+        protected override AsyncUnit FromInner(INextTaskSource source, short token)
+        {
+            source.GetResult(token);
+            return AsyncUnit.Default;
+        }
+    }
+
+    internal sealed class TimeoutPromise<T> : RacePromise<TimeoutPromise<T>, T>
+    {
+        protected override T FromInner(INextTaskSource source, short token)
+        {
+            if (source is INextTaskSource<T> typed) return typed.GetResult(token);
+            source.GetResult(token);
+            return default;
+        }
+    }
+
+    internal sealed class TimeoutPromise : RacePromise<TimeoutPromise, AsyncUnit>
+    {
+        protected override AsyncUnit FromInner(INextTaskSource source, short token)
+        {
+            source.GetResult(token);
+            return AsyncUnit.Default;
+        }
+    }
+
+    internal sealed class SuppressCancellationPromise<T>
+        : RacePromise<SuppressCancellationPromise<T>, (bool, T)>
+    {
+        protected override (bool, T) FromInner(INextTaskSource source, short token)
+        {
+            var typed = (INextTaskSource<T>)source;
+            return (false, typed.GetResult(token));
+        }
+
+        protected override void OnInnerCanceled(OperationCanceledException exception) =>
+            core.TrySetResult((true, default));
+
+        protected override void OnTokenCanceled() => core.TrySetResult((true, default));
+    }
+
+    internal sealed class SuppressCancellationPromise
+        : RacePromise<SuppressCancellationPromise, bool>
+    {
+        protected override bool FromInner(INextTaskSource source, short token)
+        {
+            source.GetResult(token);
+            return false;
+        }
+
+        protected override void OnInnerCanceled(OperationCanceledException exception) =>
+            core.TrySetResult(true);
+
+        protected override void OnTokenCanceled() => core.TrySetResult(true);
+    }
+
+    // ---- public surface (D2/D3/D4) ----
+
+    public readonly partial struct NextTask
+    {
+        /// <summary>
+        /// Races this task against <paramref name="cancellationToken"/>. The returned task is canceled
+        /// when the token fires; the source itself keeps running and is abandoned, not stopped.
+        /// </summary>
+        public NextTask WithCancellation(CancellationToken cancellationToken,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (source == null) return this; // already completed
+            if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
+
+            var promise = RacePromise<CancellationPromise, AsyncUnit>.Create(
+                source, token, cancellationToken, -1f, timing, out var newToken);
+            return new NextTask(promise, newToken);
+        }
+
+        /// <summary>
+        /// Faults with <see cref="TimeoutException"/> when the task outlives <paramref name="timeout"/>.
+        /// Measured in game time, like <see cref="Delay(TimeSpan, bool, PlayerLoopTiming, CancellationToken)"/>.
+        /// </summary>
+        public NextTask Timeout(TimeSpan timeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
+            if (source == null) return this;
+
+            var promise = RacePromise<TimeoutPromise, AsyncUnit>.Create(
+                source, token, default, (float)timeout.TotalSeconds, timing, out var newToken);
+            return new NextTask(promise, newToken);
+        }
+
+        public NextTask Timeout(int millisecondsTimeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), timing);
+
+        /// <summary>
+        /// Turns cancellation into a bool result (<c>true</c> == canceled) instead of an exception.
+        /// Faults are not suppressed.
+        /// </summary>
+        public NextTask<bool> SuppressCancellationThrow(PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (source == null) return new NextTask<bool>(false);
+
+            var promise = RacePromise<SuppressCancellationPromise, bool>.Create(
+                source, token, default, -1f, timing, out var newToken);
+            return new NextTask<bool>(promise, newToken);
+        }
+    }
+
+    public readonly partial struct NextTask<T>
+    {
+        /// <summary>
+        /// Races this task against <paramref name="cancellationToken"/>. The returned task is canceled
+        /// when the token fires; the source itself keeps running and is abandoned, not stopped.
+        /// </summary>
+        public NextTask<T> WithCancellation(CancellationToken cancellationToken,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (source == null) return this; // already completed
+            if (cancellationToken.IsCancellationRequested) return NextTask.FromCanceled<T>(cancellationToken);
+
+            var promise = RacePromise<CancellationPromise<T>, T>.Create(
+                source, token, cancellationToken, -1f, timing, out var newToken);
+            return new NextTask<T>(promise, newToken);
+        }
+
+        /// <summary>
+        /// Faults with <see cref="TimeoutException"/> when the task outlives <paramref name="timeout"/>.
+        /// Measured in game time, like Delay.
+        /// </summary>
+        public NextTask<T> Timeout(TimeSpan timeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
+            if (source == null) return this;
+
+            var promise = RacePromise<TimeoutPromise<T>, T>.Create(
+                source, token, default, (float)timeout.TotalSeconds, timing, out var newToken);
+            return new NextTask<T>(promise, newToken);
+        }
+
+        public NextTask<T> Timeout(int millisecondsTimeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), timing);
+
+        /// <summary>
+        /// Turns cancellation into <c>(IsCanceled, Result)</c> instead of an exception.
+        /// Faults are not suppressed.
+        /// </summary>
+        public NextTask<(bool IsCanceled, T Result)> SuppressCancellationThrow(
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (source == null) return new NextTask<(bool, T)>((false, result));
+
+            var promise = RacePromise<SuppressCancellationPromise<T>, (bool, T)>.Create(
+                source, token, default, -1f, timing, out var newToken);
+            return new NextTask<(bool, T)>(promise, newToken);
+        }
+    }
+
+
 }
