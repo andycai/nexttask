@@ -31,8 +31,8 @@ for platform in $PLATFORMS; do
   # -quit is intentionally omitted: the test runner exits the editor itself and reports
   # failures through the process exit code.
   if ! "$UNITY" -batchmode -nographics -projectPath "$PROJECT" \
-      -runTests -testPlatform "$platform" -testResults "$xml" \
-      -logFile "$RESULTS_DIR/$platform.log"; then
+    -runTests -testPlatform "$platform" -testResults "$xml" \
+    -logFile "$RESULTS_DIR/$platform.log"; then
     status=1
   fi
 

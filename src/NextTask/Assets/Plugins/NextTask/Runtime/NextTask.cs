@@ -158,7 +158,7 @@ namespace Next.Tasks
     /// </summary>
     [AsyncMethodBuilder(typeof(Next.Tasks.CompilerServices.AsyncNextTaskMethodBuilder<>))]
     [StructLayout(LayoutKind.Auto)]
-    public readonly struct NextTask<T>
+    public readonly partial struct NextTask<T>
     {
         readonly INextTaskSource<T> source;
         readonly T result;

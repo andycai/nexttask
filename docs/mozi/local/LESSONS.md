@@ -12,7 +12,7 @@
 
 > 你自己的教训写在下面；条目只来自本项目真实发生过的错误。
 
-- [2026-10-21｜更优做法] **诊断冲突时以 primary LSP + build + 实跑裁决：** 辅助扫描器持续报 CS0117「TaskPool 缺成员」，同源 build 与实跑却通过。 -> 阻断诊断先用 `lsp_diagnostics serverScope=primary` 收窄，冲突时以 build+实跑为准并写明。 ｜ 执行者: doc
+- [2026-10-21｜更优做法] **诊断冲突时以 primary LSP + build + 实跑裁决：** 辅助扫描器对本会话新建的 .cs 报 CS0246/CS0103「类型/字段不存在」 -> 先用 `serverScope=primary` 收窄；冲突以 build+实跑为准并写明。 ｜ 执行者: doc
 
 ## 什么时候写
 

@@ -8,7 +8,7 @@ using Next.Tasks;
 using UnityEngine;
 using UnityEngine.LowLevel;
 
-static class Tests
+static partial class Tests
 {
     static int failures;
 
@@ -511,6 +511,8 @@ static class Tests
                 PlayerLoopHelper.TrackStatistics = false;
             }
         }
+
+        RunForget();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
