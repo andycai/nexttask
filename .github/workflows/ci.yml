@@ -1,0 +1,69 @@
+# Everything here is also runnable locally as `./scripts/ci.sh`, so a green CI is not the only
+# way to know the tree is good. Unity is deliberately absent: batchmode needs a licensed editor,
+# and a CI job that cannot run the real thing must not pretend to (see docs/COMPATIBILITY.md).
+#
+# Actions are pinned to commit SHAs rather than tags because a tag can be moved under us. The
+# SHAs were resolved with:
+#   git ls-remote --tags https://github.com/<owner>/<repo> refs/tags/<major>
+# Re-run that to review a bump; the trailing comment names the release each SHA came from.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: host tests + IL2CPP conditional path
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          # nothing here pushes, so the token does not belong in .git/config
+          persist-credentials: false
+
+      # actions/setup-dotnet v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '8.0.x'
+
+      # Host suite plus the ENABLE_IL2CPP branch. This proves the conditional-compilation
+      # branches compile and behave; it is NOT IL2CPP/HybridCLR runtime verification.
+      - name: host tests (dotnet run)
+        run: ./scripts/verify.sh il2cpp
+
+      # Benchmarks assert their own correctness and return non-zero if that fails. No timing
+      # threshold is asserted: a shared runner cannot hold a stable number, and a flaky
+      # performance gate trains people to ignore red builds.
+      - name: benchmark self-check
+        run: ./scripts/bench.sh > /dev/null
+
+  metadata:
+    name: package, knowledge layer, release invariants
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # actions/setup-python v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.x'
+
+      - name: knowledge layer self-check
+        run: python3 docs/mozi/scripts/check.py
+
+      - name: package/release metadata
+        run: ./scripts/release-check.sh
