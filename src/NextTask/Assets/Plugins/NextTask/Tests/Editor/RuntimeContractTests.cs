@@ -129,6 +129,48 @@ namespace Next.Task.Tests.Editor
             Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
         }
 
+        [Test]
+        public void Tracker_RegisterAndRemove_AreIdentityBased()
+        {
+            TaskTracker.Clear();
+            var a = AutoResetNextTaskCompletionSource<int>.Create();
+            var plainA = new NextTask<int>(a, a.Version);
+            Assert.GreaterOrEqual(TaskTracker.Count, 1, "creating a source registers it in the editor tracker");
+
+            var before = TaskTracker.Count;
+            a.TrySetResult(1);
+            plainA.GetAwaiter().GetResult(); // consume -> removes tracking
+            Assert.AreEqual(before - 1, TaskTracker.Count, "consuming removes exactly its own entry");
+        }
+
+        [Test]
+        public void Tracker_TimeoutFlagging_IsOptIn()
+        {
+            TaskTracker.Clear();
+            Assert.AreEqual(0, TaskTracker.TimedOutCount, "timeout flagging is off by default");
+
+            var previousThreshold = TaskTracker.TimeoutThreshold;
+            var previousCapture = TaskTracker.CaptureStacks;
+            try
+            {
+                var pending = AutoResetNextTaskCompletionSource<int>.Create();
+                TaskTracker.TimeoutThreshold = TimeSpan.FromMilliseconds(1);
+                System.Threading.Thread.Sleep(20);
+                Assert.GreaterOrEqual(TaskTracker.TimedOutCount, 1, "a pending task past the threshold is flagged");
+
+                // Stack capture is opt-in and must not be paid unless requested.
+                Assert.IsNull(TaskTracker.Snapshot().Find(e => e.Type.Contains("AutoReset")).StackTrace,
+                    "stacks are not captured unless CaptureStacks is on");
+                GC.KeepAlive(pending);
+            }
+            finally
+            {
+                TaskTracker.TimeoutThreshold = previousThreshold;
+                TaskTracker.CaptureStacks = previousCapture;
+                TaskTracker.Clear();
+            }
+        }
+
         static int CountRunnerSystems(PlayerLoopSystem loop, Type runnerType)
         {
             if (loop.subSystemList == null) return 0;

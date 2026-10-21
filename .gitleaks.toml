@@ -1,0 +1,14 @@
+# gitleaks configuration for NextTask.
+#
+# The Unity editor regenerates these trees on every import; they vendor third-party
+# packages and are excluded from version control via .gitignore. Scanning them produces
+# false positives from vendored code (e.g. a doc comment "/// Key gesture: Alt+Shift+Down"
+# in com.unity.collab-proxy matching the generic-api-key rule) and wastes a very large
+# scan on generated output. Nothing here is part of this repository's source.
+[allowlist]
+description = "Unity-generated build artifacts and vendored PackageCache"
+paths = [
+    '''src/NextTask/Library/.*''',
+    '''src/NextTask/Temp/.*''',
+    '''src/NextTask/Logs/.*''',
+]
