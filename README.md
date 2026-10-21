@@ -154,6 +154,46 @@ await NextTask.WhenAll(NextTask.Yield(), NextTask.Delay(100)); // 无返回值�
 **分配语义（实测，见 `scripts/bench.sh`）**：固定元数 2/3/4 元走强类型池化组合器，实测 **0 B/op**；
 数组与 `IEnumerable` 重载保留在 `object[]` 冷路径上，会有分配。不要把这一个结论推广到全部 API。
 
+### 取消组合（`NextTask.Cancellation.cs`）
+
+```csharp
+// 外层取消：返回的任务被取消，源本身继续运行（无法停止不接收 token 的源），但会被放弃而非泄漏
+await NextTask.Delay(5000).WithCancellation(cts.Token);
+
+// 超时：游戏时间计，超时 → TimeoutException（Faulted，不是 Canceled）
+await LoadAsync().Timeout(TimeSpan.FromSeconds(1));
+await LoadAsync().Timeout(1000);
+
+// 取消变成数据：不再抛异常，故障照旧传播
+var (canceled, value) = await LoadAsync(ct).SuppressCancellationThrow();
+if (await SaveAsync(ct).SuppressCancellationThrow()) return;   // 非泛型 → bool（true == 已取消）
+
+// 明确 fire-and-forget：确定性消费，异常进 UnobservedTaskException
+LoadLevelAsync().Forget();
+```
+
+统一语义（`RacePromise` 一处实现，三个 API 共用，语义不会漂移）：
+
+1. **已有可交付结果优先**——源已完成就交付结果，不因同一 tick 的取消而丢弃数据。
+2. 否则按 **token → 超时** 的顺序放弃，放弃的源交给 fire-and-forget 路径消费，不进 Tracker 泄漏。
+3. 取消表现为 `OperationCanceledException`，携带触发的 token；异常原样传递（`ExceptionDispatchInfo`，不包装）。
+4. 取消在 player loop 上轮询，下一 tick 才观察到（与 `Delay`/`WhenAll` 一致）。
+
+非泛型 `SuppressCancellationThrow` 返回 `bool` 而非 UniTask 的 `(bool, AsyncUnit)` 元组——`AsyncUnit` 对调用方无信息，
+这是刻意的偏离，理由记录在 `.mozi/artifacts/phase-d-design.md`。
+
+### Unity 对象取消桥接（`UnityAwaiters.cs`）
+
+```csharp
+await UnityWebRequest.Get(url).SendWebRequest().WithCancellation(ct);  // 取消时 Abort()，真正停止传输
+await Resources.LoadAsync<Texture>(path).WithCancellation(ct);          // → Texture
+await someAsyncOperation.WithCancellation(ct);
+await SomeCoroutine().WithCancellation(ct);                             // 取消时 Dispose，finally 块照常执行
+```
+
+`AsyncOperation` 家族用轮询而非 `completed` 事件：既然必须每 tick 检查 token，再订阅事件就会给同一操作两条
+独立的完成路径。代价是每帧一个 loop item。
+
 ### 取消（`CancellationTokenExtensions.cs`）
 
 ```csharp

@@ -50,6 +50,17 @@ IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
 
 不得把 `Yield` 的零分配结论推广到全部 API。
 
+### 取消组合 API 的时序
+
+`WithCancellation` / `Timeout` 都基于同一个赛跑实现（`RacePromise`），语义相同：
+
+- **同一 tick 内源已完成、token 又刚好取消 → 交付结果**（不丢数据）。
+- **源仍在跑 → 取消/超时生效**，源被交给 fire-and-forget 路径消费；它**不会被停止**（不接收 token 的源无法停止）。
+- 时间预算用**游戏时间**（`Time.deltaTime`），与 `Delay` 同一条时钟。
+- 只有 `IEnumerator` 是取消优先：无法预知下一次 `MoveNext` 是否会结束协程，且取消后不应再执行用户代码。
+
+`实测`：宿主 120 项断言；Unity EditMode 11 项（含"被放弃的源必须从 tracker 排空"）+ PlayMode 10 项。
+
 ### 取消时序
 
 - 取消任务**不会**在创建时同步短路；promise 在每次 player loop tick 轮询 token，

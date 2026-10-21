@@ -13,6 +13,19 @@
 
 ### Added
 
+- `NextTask.Forget()` / `NextTask<T>.Forget()`: deliberate fire-and-forget. Consumes the task
+  deterministically, drains it from the tracker, and routes faults to
+  `NextTaskScheduler.UnobservedTaskException` (previously only discovered at GC time).
+- `WithCancellation(CancellationToken)`: races the task against a token without stopping the source.
+- `Timeout(TimeSpan|int)`: faults with `TimeoutException` when the task outlives the budget
+  (game time, like `Delay`).
+- `SuppressCancellationThrow()`: reports cancellation as `(IsCanceled, Result)` / `bool` instead of
+  throwing; faults still propagate.
+- Unity cancellation bridges: `AsyncOperation`, `ResourceRequest`, `UnityWebRequestAsyncOperation`
+  and `IEnumerator` each gained `WithCancellation(ct)`. Canceling a web request aborts it; canceling
+  a coroutine disposes it so `finally` blocks run.
+- All of the above share one `RacePromise` implementation, so their cancellation ordering cannot
+  diverge: an available result wins, otherwise token-before-deadline.
 - Host regression tests for pending `GetResult()`, completed-but-unawaited `Status`, and the
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
