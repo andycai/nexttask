@@ -453,6 +453,37 @@ static class Tests
             Check(TaskTracker.Snapshot().Count == 0, "tracker drained after cross-thread completion");
         }
 
+        // 20. A late callback that fires after its source was consumed and re-rented must be rejected
+        //     by the token guard, never delivered to the new renter.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var oldTask = new NextTask<int>(source, source.Version);
+            var oldToken = source.Version;
+            int oldSink = 0;
+            oldTask.GetAwaiter().SourceOnCompleted(_ => oldSink = 1, null);
+            source.TrySetResult(1);
+            Check(oldSink == 1, "first continuation delivered once");
+            oldTask.GetAwaiter().GetResult(); // consume -> back to pool
+
+            var reused = AutoResetNextTaskCompletionSource<int>.Create();
+            Check(ReferenceEquals(source, reused), "the instance was reused from the pool");
+            var newTask = new NextTask<int>(reused, reused.Version);
+            int newSink = 0;
+
+            // A stale registration carrying the old token must not attach to the new renter.
+            bool staleRejected = false;
+            try { reused.OnCompleted(_ => oldSink = 2, null, oldToken); }
+            catch (InvalidOperationException) { staleRejected = true; }
+            Check(staleRejected, "stale-token continuation is rejected on a reused instance");
+            Check(oldSink == 1, "the stale callback did not fire against the reused instance");
+
+            newTask.GetAwaiter().SourceOnCompleted(_ => newSink = 1, null);
+            reused.TrySetResult(2);
+            Check(newSink == 1, "the current renter's continuation still fires");
+            Check(newTask.GetAwaiter().GetResult() == 2, "the reused instance delivers the new value only");
+            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after reuse cycle");
+        }
+
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
     }
