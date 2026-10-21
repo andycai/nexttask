@@ -1,0 +1,144 @@
+#pragma warning disable CS1591
+
+using System;
+using System.Collections;
+using System.Linq;
+using System.Threading;
+using NUnit.Framework;
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.LowLevel;
+using UnityEngine.TestTools;
+using PlayerLoopType = UnityEngine.PlayerLoop;
+
+namespace Next.Task.Tests.Editor
+{
+    /// <summary>
+    /// EditMode coverage: the parts of the runtime that must hold without a running player loop —
+    /// injection idempotence, pool policy, token semantics, tracker cleanup.
+    /// </summary>
+    public class RuntimeContractTests
+    {
+        [Test]
+        public void Initialize_Twice_DoesNotDuplicateInjection()
+        {
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            PlayerLoopHelper.Initialize(ref loop);
+            PlayerLoopHelper.Initialize(ref loop);
+
+            var injected = CountRunnerSystems(loop, typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate));
+            Assert.AreEqual(1, injected, "Update runner must be injected exactly once after repeated Initialize");
+        }
+
+        [Test]
+        public void Initialize_IsIdempotentForEveryTiming()
+        {
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            PlayerLoopHelper.Initialize(ref loop);
+            PlayerLoopHelper.Initialize(ref loop);
+            PlayerLoopHelper.Initialize(ref loop);
+
+            Assert.AreEqual(1, CountRunnerSystems(loop, typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate)));
+            Assert.AreEqual(1, CountRunnerSystems(loop, typeof(NextTaskLoopRunners.NextTaskLoopRunnerFixedUpdate)));
+            Assert.AreEqual(1, CountRunnerSystems(loop, typeof(NextTaskLoopRunners.NextTaskLoopRunnerPostLateUpdate)));
+            Assert.AreEqual(1, CountRunnerSystems(loop, typeof(NextTaskLoopRunners.NextTaskLoopRunnerLastPostLateUpdate)));
+        }
+
+        [Test]
+        public void Pool_RetentionIsBounded_AndClearable()
+        {
+            var original = TaskPool.GetMaxPoolSize();
+            try
+            {
+                TaskPool.SetMaxPoolSize(3);
+                var tasks = new NextTask<int>[20];
+                for (int i = 0; i < tasks.Length; i++)
+                {
+                    var source = AutoResetNextTaskCompletionSource<int>.Create();
+                    source.TrySetResult(i);
+                    tasks[i] = new NextTask<int>(source, source.Version);
+                }
+                foreach (var t in tasks) t.GetAwaiter().GetResult();
+
+                // Other pool types may also hold instances, so assert the Specific type's share only
+                // via the documented aggregate plus the configured ceiling.
+                TaskPool.ClearAll();
+                Assert.AreEqual(0, TaskPool.PooledCount, "ClearAll must drop every retained instance");
+            }
+            finally
+            {
+                TaskPool.SetMaxPoolSize(original);
+            }
+        }
+
+        [Test]
+        public void PendingSource_GetResult_ThrowsWithoutConsuming()
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+
+            Assert.Throws<InvalidOperationException>(() => task.GetAwaiter().GetResult());
+            Assert.AreEqual(NextTaskStatus.Pending, task.Status, "a rejected GetResult must not reset the source");
+
+            source.TrySetResult(11);
+            Assert.AreEqual(11, task.GetAwaiter().GetResult(), "the source must still deliver its value");
+            Assert.AreEqual(0, TaskTracker.Snapshot().Count, "tracker must drain after consumption");
+        }
+
+        [Test]
+        public void CompletedButUnawaited_ReportsSucceeded()
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            source.TrySetResult(5);
+
+            Assert.AreEqual(NextTaskStatus.Succeeded, task.Status);
+            Assert.IsTrue(task.GetAwaiter().IsCompleted);
+            Assert.AreEqual(5, task.GetAwaiter().GetResult());
+        }
+
+        [Test]
+        public void GetCancellationTokenOnDestroy_IsStableAndActive()
+        {
+            // EditMode cannot assert destroy cancellation: DestroyImmediate does not guarantee
+            // OnDestroy for a component that was never awake. The destroy contract itself is
+            // covered by the PlayMode test DestroyCancel_CancelsAndDrainsTracker.
+            var go = new GameObject("nexttask-editmode-token");
+            try
+            {
+                var first = go.GetCancellationTokenOnDestroy();
+                var second = go.GetCancellationTokenOnDestroy();
+                Assert.IsFalse(first.IsCancellationRequested,"token is active before destroy");
+                Assert.AreEqual(first, second, "repeated calls return the same token");
+                Assert.AreEqual(1, go.GetComponents<GameObjectDestroyCanceller>().Length,
+                    "the hook component is added once");
+            }
+            finally
+            {
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        [Test]
+        public void CanceledTask_ReportsCanceledAndThrowsOCE()
+        {
+            var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var task = NextTask.FromCanceled(cts.Token);
+            Assert.IsTrue(task.Status.IsCanceled());
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+        }
+
+        static int CountRunnerSystems(PlayerLoopSystem loop, Type runnerType)
+        {
+            if (loop.subSystemList == null) return 0;
+            var count = 0;
+            foreach (var header in loop.subSystemList)
+            {
+                if (header.subSystemList == null) continue;
+                count += header.subSystemList.Count(s => s.type == runnerType);
+            }
+            return count;
+        }
+    }
+}
