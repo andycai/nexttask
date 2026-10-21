@@ -225,6 +225,56 @@ namespace Next.Task.Tests.Editor
                 "the result reports the cancellation instead of throwing");
         }
 
+        // The host suite proves the Dispose-on-cancel contract against a hand-written TrackedEnumerator.
+        // That stub implements IDisposable explicitly, so it cannot answer the question that matters:
+        // does a REAL compiler-generated iterator (the only kind Unity users actually write) reach its
+        // finally block? It does, because the compiler makes the state machine implement IDisposable.
+        [Test]
+        public void CanceledCoroutine_RunsFinallyBlock_ForRealIterator()
+        {
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            PlayerLoopHelper.Initialize(ref loop);
+
+            using var cts = new CancellationTokenSource();
+            var log = new System.Collections.Generic.List<string>();
+
+            IEnumerator Body()
+            {
+                try
+                {
+                    log.Add("step1");
+                    yield return null;
+                    log.Add("step2");
+                    yield return null;
+                    log.Add("step3");
+                }
+                finally
+                {
+                    log.Add("finally");
+                }
+            }
+
+            var task = Body().WithCancellation(cts.Token);
+            PumpUpdate();                       // runs step1
+            Assert.AreEqual(NextTaskStatus.Pending, task.Status, "the coroutine is still running");
+
+            cts.Cancel();
+            PumpUpdate();
+
+            Assert.AreEqual(NextTaskStatus.Canceled, task.Status, "cancellation wins over the next step");
+            Assert.Contains("finally", log, "a compiler-generated iterator must reach its finally block");
+            Assert.IsFalse(log.Contains("step3"), "no further step runs after cancellation");
+
+            var before = log.Count;
+            PumpUpdate();
+            PumpUpdate();
+            Assert.AreEqual(before, log.Count, "the disposed enumerator is never advanced again");
+
+            // Consume the wrapper: a completed-but-unconsumed task stays in the tracker by design,
+            // and leaving it there would poison the tracker assertions in other tests.
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+        }
+
         // EditMode has no running player loop, so drive the injected Update runner directly. This is
         // the same delegate Unity invokes in PlayMode; only the pump is ours.
         static void PumpUpdate()

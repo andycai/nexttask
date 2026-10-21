@@ -177,6 +177,74 @@ namespace Next.Task.Tests
                 "a consumed source reports a stale token");
         }
 
+        // The AsyncOperation bridge was verified in the host suite against a stub whose isDone is a
+        // plain field. This test uses a real UnityEngine.AsyncOperation (Resources.LoadAsync), because
+        // the thing being tested is the polling of Unity's own completion flag.
+        [UnityTest]
+        public IEnumerator RealAsyncOperation_DeliversResult_EvenIfTokenFiresAfterCompletion()
+        {
+            using var cts = new CancellationTokenSource();
+            var op = Resources.LoadAsync<Texture2D>("nexttask-tests/missing-texture");
+            Assert.IsNotNull(op, "Resources.LoadAsync must return an operation for a missing path");
+
+            var task = op.WithCancellation(cts.Token);
+
+            while (!op.isDone) yield return null;
+            cts.Cancel();                 // fires one tick after the operation finished
+            yield return null;
+            yield return null;
+
+            Assert.AreEqual(NextTaskStatus.Succeeded, task.Status,
+                "a finished operation delivers its result instead of being canceled");
+            Assert.IsNull(task.GetAwaiter().GetResult(),
+                "the missing asset is reported as null, not as a cancellation");
+        }
+
+        // Cancelling a *still-running* real AsyncOperation is NOT covered here: this project has no
+        // reliably slow asset to load under the test runner. The detach-and-tear-down path is covered
+        // by the host stub only, and docs/COMPATIBILITY.md records that gap.
+        [UnityTest]
+        public IEnumerator RealCoroutine_DisposesOnCancel()
+        {
+            using var cts = new CancellationTokenSource();
+            var ran = 0;
+            var finallyRan = false;
+
+            IEnumerator Body()
+            {
+                try
+                {
+                    for (var i = 0; i < 100; i++)
+                    {
+                        ran++;
+                        yield return null;
+                    }
+                }
+                finally
+                {
+                    finallyRan = true;
+                }
+            }
+
+            var task = Body().WithCancellation(cts.Token);
+            yield return null;
+            yield return null;
+            cts.Cancel();
+
+            var deadline = Time.realtimeSinceStartup + 2f;
+            while (task.Status == NextTaskStatus.Pending && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+
+            Assert.AreEqual(NextTaskStatus.Canceled, task.Status, "the coroutine is canceled");
+            Assert.IsTrue(finallyRan, "a compiler-generated iterator runs its finally block when disposed");
+            var stepsAtCancel = ran;
+            yield return null;
+            yield return null;
+            Assert.AreEqual(stepsAtCancel, ran, "a canceled coroutine is never advanced again");
+        }
+
         // ---- helpers ----
 
         static async NextTask AsyncProbe(Action<int> onContinue)
