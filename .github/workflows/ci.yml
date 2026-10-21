@@ -11,6 +11,9 @@ name: ci
 on:
   push:
     branches: [main]
+    # A tag push would otherwise run CI a second time on the same commit. Tags matter to
+    # release-check (it compares package.json against `git tag`), not to running the suite.
+    tags-ignore: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -31,6 +34,12 @@ jobs:
         with:
           # nothing here pushes, so the token does not belong in .git/config
           persist-credentials: false
+          # scripts/release-check.sh reads `git tag` to decide whether this tree is a release.
+          # Whether actions/checkout fetches tags under a shallow depth is not something this repo
+          # can verify offline (a plain `git clone --depth 1` does fetch tags pointing at the
+          # fetched commit; checkout's `git fetch --depth` path is different). Fetching the full
+          # history makes the tagged branch genuinely exercised instead of assumed.
+          fetch-depth: 0
 
       # actions/setup-dotnet v4
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
@@ -56,6 +65,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          # release-check.sh inspects tags; see the note in the job above.
+          fetch-depth: 0
 
       # actions/setup-python v5
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
