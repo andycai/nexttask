@@ -11,9 +11,9 @@ namespace Next.Tasks
     // the tracker stops reporting it, and a fault is routed through NextTaskScheduler at a known
     // time instead of "whenever a GC happens".
     //
-    // This type only lives in its own file; the NextTask/NextTask<T> Forget() members that use it are
-    // declared in NextTask.cs, next to the fields they read. Splitting a partial type's members over
-    // several files breaks this project's isolated per-file C# analysis (see LESSONS.md).
+    // The NextTask/NextTask<T> members built on this type are declared in the same file, further
+    // down, in their own `partial struct` blocks — the convention this project uses in
+    // NextTask.Delay.cs and NextTask.WhenAll.cs.
     internal sealed class ForgetState : ITaskPoolNode<ForgetState>
     {
         static TaskPool<ForgetState> pool;
@@ -45,8 +45,19 @@ namespace Next.Tasks
             state.source = source;
             state.token = token;
             // Throws on a stale token exactly like a double await would, so a second take-over of the
-            // same task can never silently consume somebody else's rented instance.
-            source.OnCompleted(InvokeContinuation, state, token);
+            // same task can never silently consume somebody else's rented instance. The rented
+            // state still has to go back to its pool on that path — the throw is expected, a leak is not.
+            try
+            {
+                source.OnCompleted(InvokeContinuation, state, token);
+            }
+            catch
+            {
+                state.source = null;
+                state.token = 0;
+                pool.TryPush(state);
+                throw;
+            }
         }
 
         static void Continuation(object state)
@@ -174,6 +185,24 @@ namespace Next.Tasks
 
         protected override bool MoveNextCore()
         {
+            try
+            {
+                return StepRace();
+            }
+            catch (Exception ex)
+            {
+                // Reaching a source that has already been consumed (two races over one task) throws
+                // "Token version mismatch". Left uncaught it escapes the runner and the wrapper stays
+                // Pending forever — an await with no diagnostic at all. Surface it instead.
+                // Do not abandon: the source now belongs to whoever consumed it.
+                inner = null;
+                core.TrySetException(ex);
+                return false;
+            }
+        }
+
+        bool StepRace()
+        {
             // 1. the source already produced something: deliver it, whatever else is pending.
             if (inner != null)
             {
@@ -218,9 +247,9 @@ namespace Next.Tasks
             {
                 core.TrySetResult(FromInner(source, token));
             }
-            catch (OperationCanceledException oce)
+            catch (OperationCanceledException canceled)
             {
-                OnInnerCanceled(oce);
+                OnInnerCanceled(canceled);
             }
             catch (Exception ex)
             {
@@ -329,7 +358,12 @@ namespace Next.Tasks
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             if (source == null) return this; // already completed
-            if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
+
+            // No synchronous short-circuit for an already-canceled token: the rest of the library
+            // (Delay, WaitUntil, DelayFrame) reports Pending and cancels on the next tick, and the
+            // race path below still delivers an already-finished source's result instead of
+            // discarding it. Going through Create also guarantees the source is abandoned rather
+            // than dropped — a hand-written fast path leaked it.
 
             var promise = RacePromise<CancellationPromise, AsyncUnit>.Create(
                 source, token, cancellationToken, -1f, timing, out var newToken);
@@ -377,7 +411,8 @@ namespace Next.Tasks
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             if (source == null) return this; // already completed
-            if (cancellationToken.IsCancellationRequested) return NextTask.FromCanceled<T>(cancellationToken);
+
+            // See the non-generic overload: no synchronous short-circuit, one ordering rule.
 
             var promise = RacePromise<CancellationPromise<T>, T>.Create(
                 source, token, cancellationToken, -1f, timing, out var newToken);

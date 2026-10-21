@@ -143,11 +143,95 @@ static partial class Tests
                 $"the original exception is preserved (got {caught?.GetType().Name})");
         }
 
-        // 28. An already-canceled token short-circuits without waiting for a tick.
+        // 28. An already-canceled token does NOT short-circuit. DelayFrame with a canceled token is
+        // Pending and cancels on the next tick (that is the library-wide rule), so the race must
+        // behave the same way instead of inventing a synchronous path of its own.
         {
+            var preCanceled = NextTask.DelayFrame(5, PlayerLoopTiming.Update, new CancellationToken(canceled: true));
+            Check(preCanceled.Status == NextTaskStatus.Pending,
+                "sanity: the library reports Pending for a pre-canceled token");
+
             var task = NextTask.DelayFrame(5).WithCancellation(new CancellationToken(canceled: true));
-            Check(task.Status == NextTaskStatus.Canceled, "a pre-canceled token takes effect immediately");
+            Check(task.Status == NextTaskStatus.Pending,
+                "a pre-canceled token does not short-circuit the race");
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Canceled, "it cancels on the next tick");
             HostLoop.Pump(6);
+        }
+
+        return failures;
+    }
+
+    // ---- regressions found in review (phase D/E) ----
+
+    static int RunRaceRegressions()
+    {
+        // 41. A pre-canceled token must still abandon the in-flight source. The fast path used to
+        // return a canceled task and simply drop `source`: nobody would ever consume it, so its
+        // tracker entry leaked and a later fault only surfaced at GC time. The signal here is
+        // "fault reported promptly", which only happens if the abandonment was registered.
+        WithUnobservedHandler(seen =>
+        {
+            using var cts = new System.Threading.CancellationTokenSource();
+            cts.Cancel();
+
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var inner = new NextTask<int>(source, source.Version);
+            var wrapper = inner.WithCancellation(cts.Token);
+            HostLoop.Pump(2);
+            Check(wrapper.Status == NextTaskStatus.Canceled, "the wrapper is canceled");
+
+            source.TrySetException(new InvalidOperationException("abandoned after pre-cancel"));
+            HostLoop.Pump(4);
+            Check(seen.Count == 1,
+                $"a pre-canceled wrapper must abandon its source, not leak it (faults seen: {seen.Count})");
+        });
+
+        // 42. Same-tick conflict: the operation finished AND the token fired. The finished result
+        // wins (docs: "已有可交付结果优先"). The bridge used to check the token before isDone, so a
+        // completed web request was Abort()ed and its payload discarded.
+        {
+            using var cts = new System.Threading.CancellationTokenSource();
+            var op = new UnityEngine.AsyncOperation();
+            var task = op.WithCancellation(cts.Token);
+
+            op.Complete();          // the operation is done...
+            cts.Cancel();           // ...in the same tick the token fires
+            HostLoop.Pump(2);
+
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"a finished AsyncOperation delivers its result, not a cancellation (got {task.Status})");
+        }
+
+        // 44. Two races over one source is a misuse (each consumes the source). The loser must
+        // report a fault: the alternative is a Pending task that never completes and never throws,
+        // i.e. an await that hangs forever with no diagnostic.
+        {
+            var src = AutoResetNextTaskCompletionSource<int>.Create();
+            var inner = new NextTask<int>(src, src.Version);
+            var first = inner.WithCancellation(CancellationToken.None);
+            var second = inner.WithCancellation(CancellationToken.None);
+
+            src.TrySetResult(5);
+            HostLoop.Pump(4);
+
+            Check(first.Status == NextTaskStatus.Succeeded, $"the winning race delivers (got {first.Status})");
+            Check(second.Status != NextTaskStatus.Pending,
+                $"a race that lost its source must fault, not hang (got {second.Status})");
+        }
+
+        // 43. A finished web request must not be Abort()ed by a token that fired the same tick.
+        {
+            using var cts = new System.Threading.CancellationTokenSource();
+            var request = new UnityEngine.Networking.UnityWebRequest();
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var task = op.WithCancellation(cts.Token);
+
+            op.Complete();
+            cts.Cancel();
+            HostLoop.Pump(2);
+
+            Check(!request.aborted, "a completed web request is not aborted by a same-tick cancel");
         }
 
         return failures;

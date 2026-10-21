@@ -517,6 +517,7 @@ static partial class Tests
         RunTimeout();
         RunSuppressCancellationThrow();
         RunUnityBridges();
+        RunRaceRegressions();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;

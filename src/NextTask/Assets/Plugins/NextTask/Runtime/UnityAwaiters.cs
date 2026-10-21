@@ -283,12 +283,20 @@ namespace Next.Tasks
     {
         protected AsyncOperation operation;
 
+        // The token is checked inside MoveNextCore (after isDone), not by LoopPromise.MoveNext.
+        // The base hook fires before MoveNextCore, which would let a token that happens to fire on
+        // the same tick discard an operation that already finished — and Abort() a web request that
+        // already delivered its payload. Same ordering as RacePromise: a result wins.
+        CancellationToken raceToken;
+
         protected static TSelf CreateRace(AsyncOperation operation, CancellationToken cancellationToken,
             PlayerLoopTiming timing, out short token)
         {
             var promise = Rent();
             promise.operation = operation;
-            promise.cancellationToken = cancellationToken;
+            promise.raceToken = cancellationToken;
+            // Must be cleared: a rented instance can carry the previous tenant's token otherwise.
+            promise.cancellationToken = default;
 
             if (!operation.isDone)
             {
@@ -296,8 +304,7 @@ namespace Next.Tasks
             }
             else
             {
-                // Already finished: no tick to wait for, and the token must not override a done operation.
-                promise.cancellationToken = default;
+                // Already finished: no tick to wait for.
                 promise.MoveNextCore();
             }
 
@@ -310,32 +317,45 @@ namespace Next.Tasks
         // Only reached for a still-running operation (see CreateRace).
         protected virtual void OnCanceled(AsyncOperation operation) { }
 
-        protected override void OnCancellationRequested() => OnCanceled(operation);
-
         protected override bool MoveNextCore()
         {
             if (operation == null)
             {
-                core.TrySetCanceled();
+                core.TrySetCanceled(raceToken);
                 return false;
             }
 
-            if (!operation.isDone) return true;
+            // 1. a finished operation delivers, whatever the token says: the work is already done,
+            //    and for a web request "done" means the payload is in hand.
+            if (operation.isDone)
+            {
+                try
+                {
+                    core.TrySetResult(Extract(operation));
+                }
+                catch (Exception ex)
+                {
+                    core.TrySetException(ex);
+                }
+                return false;
+            }
 
-            try
+            // 2. still running and the caller gave up: detach, and tear down what must be torn down
+            //    (a transfer that nobody holds should not keep transferring).
+            if (raceToken.IsCancellationRequested)
             {
-                core.TrySetResult(Extract(operation));
+                OnCanceled(operation);
+                core.TrySetCanceled(raceToken);
+                return false;
             }
-            catch (Exception ex)
-            {
-                core.TrySetException(ex);
-            }
-            return false;
+
+            return true;
         }
 
         protected override void ResetState()
         {
             operation = null;
+            raceToken = default;
             cancellationToken = default;
         }
     }

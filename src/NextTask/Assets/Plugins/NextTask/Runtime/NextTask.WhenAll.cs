@@ -402,7 +402,8 @@ namespace Next.Tasks
             core.OnCompleted(continuation, state, token);
 
         public TResult GetResult(short token)
-        {            if (core.GetStatus(token) == NextTaskStatus.Pending)
+        {
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
             {
                 // Same contract as the loop promises: never return a still-live combiner to the pool.
                 throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
