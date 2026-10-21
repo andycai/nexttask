@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 9 / PlayMode 10 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 11 / PlayMode 10 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |

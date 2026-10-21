@@ -1,0 +1,94 @@
+# 从 UniTask 迁移
+
+NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文件只讲**会影响迁移决策的差异**：
+哪些名字怎么换、哪些语义不一样、哪些功能不存在。API 的完整用法见 [README](../README.md)。
+
+改动前请先读[已知限制](#已知限制)，那里列的是"能编译但结果与 UniTask 不同"的部分。
+
+## 命名映射
+
+命名空间是 `Next.Tasks`（UniTask 是 `Cysharp.Threading.Tasks`）。类型名前缀 `UniTask` → `NextTask`。
+
+| UniTask | NextTask | 备注 |
+| --- | --- | --- |
+| `UniTask` / `UniTask<T>` | `NextTask` / `NextTask<T>` | `NextTask` 可隐式转换为 `NextTask<T>` 之外的场景一致 |
+| `UniTask.CompletedTask` | `NextTask.CompletedTask` | |
+| `UniTask.FromResult/FromException/FromCanceled` | 同名 | |
+| `UniTask.Delay/DelayFrame/NextFrame/Yield` | 同名 | 参数顺序一致，`PlayerLoopTiming` 同值 |
+| `UniTask.WaitUntil/WaitUntilValueChanged` | `WaitUntil`（含 `WaitUntil<T>(state, predicate)`） | 没有单独的 `WaitUntilValueChanged` |
+| `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | 时序见[已知限制](#已知限制) |
+| `UniTask.WhenAll/WhenAny` | 同名 | 变长与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元** |
+| `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
+| `UniTask.SwitchToThreadPool/MainThread`、`Run` | **不存在** | 纯主线程模型，见下 |
+| `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 池化版 |
+| `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
+| `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
+| `.AttachExternalCancellation(ct)` | `.WithCancellation(ct)` | 语义见下 |
+| `.Timeout(TimeSpan)` | 同名 | 不接受 `delayTiming` 与单独的 `CancellationToken` 参数 |
+| `.Forget()` | 同名 | |
+| `UnityAsyncExtensions`（`AsyncOperation` 等） | `UnityAsyncExtensions`，同名 | 均有 `WithCancellation(ct)` 变体 |
+| `GetCancellationTokenOnDestroy()` | 同名 | |
+
+## 语义差异
+
+**1. `WithCancellation` 不停止源。** 与 UniTask 的 `AttachExternalCancellation` 一样，它只停止**等待**：
+接受 token 的源（`Delay`、`WaitUntil` 等）会因 token 自己取消，而不接受 token 的源（如第三方回调式 API）
+会继续跑到完成。NextTask 额外保证被放弃的源**不被泄漏**——它被确定性地消费掉。
+
+**2. 非泛型 `SuppressCancellationThrow` 返回 `bool`**，不是 UniTask 的 `(bool, AsyncUnit)`。
+`AsyncUnit` 对调用方没有信息量，多一层解构只是噪音。跨两者迁移时这一行要改。
+
+**3. `Timeout` 用游戏时间**，与 `Delay` 同一条时钟（`Time.deltaTime`）。UniTask 的 `Timeout` 默认按
+真实时间。编辑器暂停或用 `Time.timeScale = 0` 时两者行为不同。
+
+**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配（`object[]` 装箱）。2/3/4 元强类型重载是零分配。
+UniTask 靠大量代码生成把 2–15 元都做成零分配，本项目只在 2–4 元做了这件事——**5 元以上请预期分配**。
+
+**5. 没有 `ConfigureAwait`。** 所有续体都在主线程 player loop 上执行，没有可切换的上下文。
+`await task.ConfigureAwait(false)` 在这里没有意义，也不提供。
+
+## 不存在的功能
+
+明确不做，不要指望后续补上（`README` 的"不做"一节是同一份清单）：
+
+- 线程池、线程切换：`SwitchToThreadPool`、`Run`、`SwitchToMainThread`
+- async LINQ（`UniTaskAsyncEnumerable` 全家族）
+- Channel（`Channel`/`ChannelReader`/`ChannelWriter`）
+- Triggers（`GetCancellationTokenOnDestroy` 之外的生命周期触发器）
+- DOTween、Addressables、uGUI 集成
+- 15 元以上的强类型组合器
+- `AsyncLazy`、`AsyncReactiveProperty`、`Progress`
+
+## 线程模型
+
+单线程，全部在 Unity 主线程上：`Initialize()` 记录主线程 id，所有续体由注入的 `PlayerLoopSystem`
+在 `Update`/`FixedUpdate`/`PostLateUpdate`/`LastPostLateUpdate` 阶段泵出。
+
+- 没有锁竞争，也没有线程安全承诺：**不要把 `NextTask` 跨线程传递**。
+- `TaskPool`、`TaskTracker`、统计计数都只在主线程读写。
+- 例外：`NextTaskScheduler.UnobservedTaskException` 的上报时机在 player loop 上
+  （不是 finalizer 线程，见 `docs/COMPATIBILITY.md`）。
+
+## 分配语义
+
+`实测`（`./scripts/bench.sh`，Release，x64 macOS，`TieredCompilation=false`）：
+
+| 路径 | B/op |
+| --- | --- |
+| 续体泵 (`runner`)、`Yield`、`NextFrame`、`DelayFrame(1)`、`FromResult` 链 | 0 |
+| `WhenAll` 2/3/4 元 | 0 |
+| `WhenAny` 2 元 | 96 |
+| 池超限（200k，超过 65536/类上限） | 21.51 |
+| 异常路径、已取消 await | 632 / 544 |
+
+只有上表列出的路径能声明零分配。绝对值随机器变化，结论（0 或非 0）稳定。
+
+## 已知限制
+
+- **`WaitForEndOfFrame` 与 Unity 原生是否等价未证实**（`猜测`）。它被实现在 `LastPostLateUpdate`，
+  PlayMode 测试只证明"在 Update 之后恢复"，不证明与渲染/呈现的相对顺序一致。
+  证实或推翻方式见 `docs/COMPATIBILITY.md`。
+- **IL2CPP 只做了条件编译验证**，不是真机验证。ARM64 与 HybridCLR 均标为待验证。
+- **域重载后的任务丢失**属于 Unity 语义（重载会清空所有托管状态），不做恢复。
+- `AutoResetNextTaskCompletionSource<T>` 归还池后旧 token 失效；对已消费的任务再取 `Status`
+  会抛 `Token version mismatch`，这是刻意的（防止读到别人的状态）。

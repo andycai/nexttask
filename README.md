@@ -55,7 +55,9 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
 
-任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+
+CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh`），因此本地通过即是 CI 层面的证据，而不是两句互不相关的话。Unity 侧（`./scripts/unity-tests.sh`）需要带 license 的编辑器，不在 CI 里，也不假装在。
 
 ## 安装
 
@@ -66,6 +68,11 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 - HybridCLR 热更程序集直接对 `NextTask.Runtime` asmdef 加引用（无 Editor 依赖）。
 
 `src/NextTask/` 本身是一个 Unity 工程（含 `ProjectSettings/`、`Packages/`），只用于在真实编辑器/PlayerLoop 里跑测试，**不要**整个目录拷进 `Packages/`。
+
+样例随包发布：Package Manager 里打开 NextTask 的包详情页 → `Samples` → **Basic Usage** → Import。
+样例源码在 `Samples~/BasicUsage/BasicUsageSample.cs`，覆盖 `Delay` / `WhenAll` / `Timeout` /
+`WithCancellation` / `Forget` 五个常用用法。`Samples~` 不被 Unity 导入，所以它由宿主编译——
+样例与 API 脱节会让构建失败，而不是烂在仓库里。
 
 ## 快速上手
 
