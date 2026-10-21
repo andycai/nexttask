@@ -346,6 +346,73 @@ static class Tests
             Check(TaskTracker.Snapshot().Count == 0, "tracker drained after WaitUntil");
         }
 
+        // 14. A GetResult() on a still-pending source must be rejected without touching the pool.
+        //     The live promise may still be awaited by its real consumer, so resetting or pooling
+        //     it here corrupts that consumer's token and double-schedules the loop item.
+        {
+            var task = NextTask.DelayFrame(3);
+            bool rejected = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { rejected = true; }
+            Check(rejected, "GetResult on a pending task throws InvalidOperationException");
+            Check(task.Status == NextTaskStatus.Pending, "pending task is still pending after a rejected GetResult");
+            RunUntilComplete(task);
+            Check(task.Status == NextTaskStatus.Succeeded, "pending task still completes on the player loop after a rejected GetResult");
+            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after rejected GetResult + completion");
+
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var manual = new NextTask<int>(source, source.Version);
+            bool rejected2 = false;
+            try { manual.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { rejected2 = true; }
+            Check(rejected2, "GetResult on a pending manual source throws InvalidOperationException");
+            source.TrySetResult(11);
+            Check(manual.GetAwaiter().GetResult() == 11, "manual source survives a rejected early GetResult and still delivers its value");
+        }
+
+        // 15. Status must describe "completed but not awaited yet" as completed.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            source.TrySetResult(5);
+            Check(task.Status == NextTaskStatus.Succeeded, "completed-but-unawaited source reports Succeeded");
+            Check(task.GetAwaiter().IsCompleted, "completed-but-unawaited awaiter reports IsCompleted");
+            Check(task.GetAwaiter().GetResult() == 5, "completed-but-unawaited source still delivers its value");
+        }
+
+        // 16. AsNextTask / AsAsyncUnitNextTask fast-path semantics.
+        {
+            var slow = TypedDelay(2);
+            var asTask = slow.AsNextTask();
+            Check(asTask.Status == NextTaskStatus.Pending, "AsNextTask keeps pending status");
+            RunUntilComplete(slow);
+            Check(asTask.Status == NextTaskStatus.Succeeded, "AsNextTask reports Succeeded once the source completes");
+            asTask.GetAwaiter().GetResult();
+
+            var faulty = NextTask.FromException<int>(new ApplicationException("as-next-task"));
+            var wrapped = faulty.AsNextTask();
+            Check(wrapped.Status == NextTaskStatus.Faulted, "AsNextTask reports Faulted");
+            bool propagated = false;
+            try { wrapped.GetAwaiter().GetResult(); }
+            catch (ApplicationException) { propagated = true; }
+            Check(propagated, "AsNextTask propagates the exception");
+
+            var unitSource = AutoResetNextTaskCompletionSource<int>.Create();
+            var unitTask = new NextTask<int>(unitSource, unitSource.Version);
+            unitSource.TrySetResult(9);
+            var unit = unitTask.AsNextTask().AsAsyncUnitNextTask();
+            Check(unit.Status == NextTaskStatus.Succeeded, "AsAsyncUnitNextTask succeeded fast path reports Succeeded");
+            unit.GetAwaiter().GetResult();
+
+            var pendingUnitSource = NextTask.DelayFrame(2);
+            var pendingUnit = pendingUnitSource.AsAsyncUnitNextTask();
+            Check(pendingUnit.Status == NextTaskStatus.Pending, "AsAsyncUnitNextTask keeps pending status");
+            RunUntilComplete(pendingUnitSource);
+            Check(pendingUnit.Status == NextTaskStatus.Succeeded, "AsAsyncUnitNextTask reports Succeeded once the source completes");
+            pendingUnit.GetAwaiter().GetResult();
+            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after AsNextTask/AsAsyncUnitNextTask flows");
+        }
+
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
     }

@@ -222,6 +222,10 @@ namespace Next.Tasks
 
         public short Version => version;
 
+        // Completion state that does not require a token: used by callers that decide whether
+        // consuming a source is even legal before they touch the pool.
+        public bool IsCompleted => completedCount != 0;
+
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public NextTaskStatus GetStatus(short token)
@@ -344,6 +348,10 @@ namespace Next.Tasks
 
         public void GetResult(short token)
         {
+            // A pending source is still owned by its real consumer. Throwing here without entering
+            // the return path keeps the promise alive: resetting it would invalidate that token and
+            // leave the still-scheduled loop item able to overwrite a freshly rented instance.
+            ThrowIfNotCompleted(token);
             try
             {
                 core.GetResult(token);
@@ -356,6 +364,7 @@ namespace Next.Tasks
 
         TResult INextTaskSource<TResult>.GetResult(short token)
         {
+            ThrowIfNotCompleted(token);
             try
             {
                 return core.GetResult(token);
@@ -363,6 +372,14 @@ namespace Next.Tasks
             finally
             {
                 TryReturn(token);
+            }
+        }
+
+        void ThrowIfNotCompleted(short token)
+        {
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
+            {
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
             }
         }
 
@@ -428,6 +445,11 @@ namespace Next.Tasks
 
         public T GetResult(short token)
         {
+            // See LoopPromise.GetResult: never return a source that has not completed yet.
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
+            {
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+            }
             try
             {
                 return core.GetResult(token);

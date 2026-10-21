@@ -110,12 +110,18 @@ namespace Next.Tasks.CompilerServices
         {
             MoveNext = Run;
 #if ENABLE_IL2CPP
-            returnDelegate = Return;
+            returnDelegate = ReturnDeferred;
 #endif
         }
 
 #if ENABLE_IL2CPP
         readonly Action returnDelegate;
+
+        // The deferred return carries the version token captured at consumption time, so the token
+        // is still validated by Return() when the continuation finally runs on the player loop.
+        short returnToken;
+
+        void ReturnDeferred() => Return(returnToken);
 #endif
 
         public static void SetStateMachine(ref TStateMachine stateMachine, ref IStateMachineRunnerPromise runnerPromiseFieldRef)
@@ -164,6 +170,11 @@ namespace Next.Tasks.CompilerServices
         [DebuggerHidden]
         public void GetResult(short token)
         {
+            // Never release a runner that has not completed: its real consumer still holds this token.
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
+            {
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+            }
             try
             {
                 core.GetResult(token);
@@ -172,6 +183,7 @@ namespace Next.Tasks.CompilerServices
             {
 #if ENABLE_IL2CPP
                 // workaround for IL2CPP bug (calling methods of another class from a struct's method).
+                returnToken = token;
                 PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, returnDelegate);
 #else
                 Return(token);
@@ -203,12 +215,17 @@ namespace Next.Tasks.CompilerServices
         {
             MoveNext = Run;
 #if ENABLE_IL2CPP
-            returnDelegate = Return;
+            returnDelegate = ReturnDeferred;
 #endif
         }
 
 #if ENABLE_IL2CPP
         readonly Action returnDelegate;
+
+        // See AsyncNextTask<TStateMachine>: the deferred return keeps and re-validates its token.
+        short returnToken;
+
+        void ReturnDeferred() => Return(returnToken);
 #endif
 
         public static void SetStateMachine(ref TStateMachine stateMachine, ref IStateMachineRunnerPromise<T> runnerPromiseFieldRef)
@@ -257,6 +274,11 @@ namespace Next.Tasks.CompilerServices
         [DebuggerHidden]
         public T GetResult(short token)
         {
+            // Never release a runner that has not completed: its real consumer still holds this token.
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
+            {
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+            }
             try
             {
                 return core.GetResult(token);
@@ -264,6 +286,7 @@ namespace Next.Tasks.CompilerServices
             finally
             {
 #if ENABLE_IL2CPP
+                returnToken = token;
                 PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, returnDelegate);
 #else
                 Return(token);
