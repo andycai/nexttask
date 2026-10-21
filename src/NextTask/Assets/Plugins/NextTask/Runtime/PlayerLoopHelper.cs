@@ -111,8 +111,15 @@ namespace Next.Tasks
             get { lock (arrayLock) return pendingCount; }
         }
 
+        // Opt-in counters. Off by default so the hot path pays only one bool check.
+        internal long TotalRuns;
+        internal long TotalItemsRun;
+        internal int PeakItemsInRun;
+        internal long TotalAdded;
+
         public void AddAction(IPlayerLoopItem item)
         {
+            if (PlayerLoopHelper.TrackStatistics) TotalAdded++;
             lock (runningAndQueueLock)
             {
                 if (running)
@@ -201,6 +208,12 @@ namespace Next.Tasks
                     {
                         Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
                     }
+                    if (PlayerLoopHelper.TrackStatistics)
+                    {
+                        TotalRuns++;
+                        TotalItemsRun += count;
+                        if (count > PeakItemsInRun) PeakItemsInRun = count;
+                    }
                 }
             }
         }
@@ -220,6 +233,52 @@ namespace Next.Tasks
         public static int MainThreadId => mainThreadId;
 
         public static bool IsMainThread => Thread.CurrentThread.ManagedThreadId == mainThreadId;
+
+        /// <summary>
+        /// Collect per-timing run counters. Off by default: when disabled the hot path pays only a
+        /// predictable bool check, and no counters are touched.
+        /// </summary>
+        public static bool TrackStatistics { get; set; }
+
+        /// <summary>Counters for one timing. Zero-valued unless <see cref="TrackStatistics"/> is on.</summary>
+        public readonly struct TimingStatistics
+        {
+            public readonly PlayerLoopTiming Timing;
+            public readonly int PendingCount;
+            public readonly long TotalAdded;
+            public readonly long TotalRuns;
+            public readonly long TotalItemsRun;
+            public readonly int PeakItemsInRun;
+
+            public TimingStatistics(PlayerLoopTiming timing, int pendingCount, long totalAdded,
+                long totalRuns, long totalItemsRun, int peakItemsInRun)
+            {
+                Timing = timing;
+                PendingCount = pendingCount;
+                TotalAdded = totalAdded;
+                TotalRuns = totalRuns;
+                TotalItemsRun = totalItemsRun;
+                PeakItemsInRun = peakItemsInRun;
+            }
+        }
+
+        /// <summary>Snapshot of the statistics for every injected timing.</summary>
+        public static TimingStatistics[] GetStatistics()
+        {
+            var snapshot = runners;
+            if (snapshot == null) return Array.Empty<TimingStatistics>();
+
+            var result = new TimingStatistics[snapshot.Length];
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var runner = snapshot[i];
+                result[i] = runner == null
+                    ? default
+                    : new TimingStatistics((PlayerLoopTiming)i, runner.PendingCount,
+                        runner.TotalAdded, runner.TotalRuns, runner.TotalItemsRun, runner.PeakItemsInRun);
+            }
+            return result;
+        }
 
         static int mainThreadId;
         static PlayerLoopRunner[] runners;

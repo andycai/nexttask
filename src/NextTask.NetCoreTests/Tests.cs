@@ -484,6 +484,34 @@ static class Tests
             Check(TaskTracker.Snapshot().Count == 0, "tracker drained after reuse cycle");
         }
 
+        // 21. PlayerLoop statistics are opt-in: off by default, and they report real counts when on.
+        {
+            Check(!PlayerLoopHelper.TrackStatistics, "statistics are off by default");
+
+            var offSnapshot = PlayerLoopHelper.GetStatistics();
+            Check(offSnapshot.Length == 4, $"statistics cover all four timings (got {offSnapshot.Length})");
+
+            PlayerLoopHelper.TrackStatistics = true;
+            try
+            {
+                int ran = 0;
+                for (int i = 0; i < 5; i++) PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => ran++);
+                HostLoop.Pump(1);
+                Check(ran == 5, "queued continuations still run with statistics on");
+
+                var stats = PlayerLoopHelper.GetStatistics();
+                var update = stats[(int)PlayerLoopTiming.Update];
+                Check(update.TotalItemsRun >= 5, $"items-run counter advances (got {update.TotalItemsRun})");
+                Check(update.TotalRuns >= 1, $"run counter advances (got {update.TotalRuns})");
+                Check(update.TotalAdded >= 5, $"added counter advances (got {update.TotalAdded})");
+                Check(update.PeakItemsInRun >= 5, $"peak tracks the largest run (got {update.PeakItemsInRun})");
+            }
+            finally
+            {
+                PlayerLoopHelper.TrackStatistics = false;
+            }
+        }
+
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
     }
