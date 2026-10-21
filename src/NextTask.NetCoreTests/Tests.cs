@@ -1,0 +1,401 @@
+// Host-side behavior verification for NextTask (run: dotnet run --project Test).
+// Uses stubbed UnityEngine; drives the real injected player loop.
+#pragma warning disable CS1591
+
+using System;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.LowLevel;
+
+static class Tests
+{
+    static int failures;
+
+    static void Check(bool cond, string name)
+    {
+        Console.WriteLine($"{(cond ? "PASS" : "FAIL")}  {name}");
+        if (!cond) failures++;
+    }
+
+    static int pumpedFrames;
+
+    // Pump the injected player loop once per frame, in order: FixedUpdate -> Update -> PostLateUpdate.
+    static void Pump(int frames = 1)
+    {
+        for (int f = 0; f < frames; f++)
+        {
+            Time.frameCount = ++pumpedFrames;
+            Time.deltaTime = 0.016f;
+            Time.unscaledDeltaTime = 0.016f;
+
+            var loop = PlayerLoop.currentLoop;
+            foreach (var header in loop.subSystemList)
+            {
+                if (header.subSystemList == null) continue;
+                foreach (var sub in header.subSystemList)
+                {
+                    sub.updateDelegate?.Invoke();
+                }
+            }
+        }
+    }
+
+    static NextTask RunUntilComplete(NextTask task, int maxFrames = 100000)
+    {
+        var spin = 0;
+        while (task.Status == NextTaskStatus.Pending)
+        {
+            if (++spin > maxFrames) throw new TimeoutException("task did not complete within frame budget");
+            Pump();
+        }
+        return task;
+    }
+
+    static NextTask<T> RunUntilComplete<T>(NextTask<T> task, int maxFrames = 100000)
+    {
+        var spin = 0;
+        while (task.Status == NextTaskStatus.Pending)
+        {
+            if (++spin > maxFrames) throw new TimeoutException("task did not complete within frame budget");
+            Pump();
+        }
+        return task;
+    }
+
+    // ---- scenarios ----
+
+    static bool yieldLoopRan;
+    static async NextTaskVoid YieldLoop(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            await NextTask.Yield();
+        }
+        yieldLoopRan = true;
+    }
+
+    static async NextTask<int> DelayTwoFramesAsync()
+    {
+        await NextTask.Yield();
+        await NextTask.DelayFrame(2);
+        return 42;
+    }
+
+    static async NextTask<bool> CanceledFlow(CancellationToken ct)
+    {
+        try
+        {
+            await NextTask.Yield(PlayerLoopTiming.Update, ct);
+            await NextTask.DelayFrame(5, PlayerLoopTiming.Update, ct);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    static async NextTask<int> WhenAllTuples()
+    {
+        var (a, b, c) = await NextTask.WhenAll(
+            DelayTwoFramesAsync(),
+            DelayTwoFramesAsync(),
+            NextTask.FromResult(3));
+        return a + b + c;
+    }
+
+    static async NextTask<int> WhenAll4()
+    {
+        var (a, b, c, d) = await NextTask.WhenAll(
+            NextTask.FromResult(1),
+            NextTask.FromResult(2),
+            NextTask.FromResult(3),
+            NextTask.FromResult(4));
+        return a + b + c + d;
+    }
+
+    static async NextTask<int> TypedDelay(int frames)
+    {
+        await NextTask.DelayFrame(frames);
+        return frames;
+    }
+
+    static async NextTask<int> WhenAnyTyped()
+    {
+        var slow = TypedDelay(10);
+        var fast = TypedDelay(2);
+        var (win, r1, r2) = await NextTask.WhenAny(fast, slow);
+        Console.WriteLine($"  whenany<T> winner={win}");
+        return win;
+    }
+
+    static async NextTask<int> WhenAnyNonGeneric()
+    {
+        var a = NextTask.DelayFrame(3);
+        var b = NextTask.DelayFrame(1);
+        var win = await NextTask.WhenAny(a, b);
+        return win;
+    }
+
+    static async NextTask WhenAllFaultAsync()
+    {
+        var failed = NextTask.FromException(new ApplicationException("fail"));
+        var ok = NextTask.FromResult(1);
+        await NextTask.WhenAll(failed, ok);
+    }
+
+    static async NextTask<bool> ExceptionFlow()
+    {
+        try
+        {
+            await ThrowAsync();
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    static async NextTask ThrowAsync()
+    {
+        await NextTask.Yield();
+        throw new InvalidOperationException("boom");
+    }
+
+    static int Main()
+    {
+        // Initialize the real injection path over the stubbed player loop.
+        var loop = PlayerLoop.GetCurrentPlayerLoop();
+        PlayerLoopHelper.Initialize(ref loop);
+
+        // 1. 100k Yield awaits: zero GC allocation.
+        {
+            Pump(); // settle machinery
+            YieldLoop(1000);
+            Pump(1200);
+            Check(yieldLoopRan, "YieldLoop warmup completes");
+
+            yieldLoopRan = false;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            YieldLoop(100_000);
+            Pump(100_500);
+            long after = GC.GetAllocatedBytesForCurrentThread();
+            Check(yieldLoopRan, "YieldLoop 100k completes");
+            Check(after - before == 0, $"100k await Yield() GC alloc == 0 (measured {after - before})");
+        }
+
+        // 2. NextFrame timing.
+        {
+            bool done = false;
+            var probe = NextTask.NextFrame();
+            DelayCheckAsync(() => done = true).Forget();
+            Check(!done, "NextFrame not completed synchronously");
+            Check(probe.Status == NextTaskStatus.Pending, "NextFrame probe pending before pump");
+            Pump(1);
+            Check(done, "NextFrame completes on next pump");
+        }
+
+        // 3. Delay by time.
+        {
+            var task = NextTask.Delay(50);
+            Pump(2); // ~32ms
+            Check(task.Status == NextTaskStatus.Pending, "Delay(50ms) pending at 32ms");
+            Pump(2); // ~64ms
+            Check(task.Status == NextTaskStatus.Succeeded, "Delay(50ms) completes by 64ms");
+            RunUntilComplete(task); // drain
+        }
+
+        // 4. Same source double await throws (not dirty value).
+        {
+            var task = NextTask.DelayFrame(2);
+            RunUntilComplete(task);
+            task.GetAwaiter().GetResult(); // returns to pool
+            bool threw = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "second await/GetResult on consumed source throws InvalidOperationException");
+        }
+
+        // 5. Exception propagation.
+        {
+            var task = RunUntilComplete(ExceptionFlow());
+            Check(task.GetAwaiter().GetResult(), "async exception propagates to awaiter");
+        }
+
+        // 6. Cancellation: throw OCE, tracker drains to zero.
+        {
+            using (var cts = new CancellationTokenSource())
+            {
+                var flow = CanceledFlow(cts.Token);
+                Pump(1);
+                cts.Cancel();
+                Pump(2);
+                var ok = RunUntilComplete(flow).GetAwaiter().GetResult();
+                Check(!ok, "cancellation surfaces OperationCanceledException");
+                Check(TaskTracker.Snapshot().Count == 0, "tracker pending count == 0 after cancel");
+            }
+        }
+
+        // 7. WhenAll: heterogeneous + list.
+        {
+            var r4 = RunUntilComplete(WhenAll4()).GetAwaiter().GetResult();
+            Check(r4 == 10, "WhenAll 4-ary tuple result");
+            var r3 = RunUntilComplete(WhenAllTuples()).GetAwaiter().GetResult();
+            Check(r3 == 87, "WhenAll mixed (async+sync) 3-ary result");
+        }
+
+        // 8. WhenAll exception propagation.
+        {
+            var task = WhenAllFaultAsync();
+            RunUntilComplete(task);
+            bool threw = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (ApplicationException) { threw = true; }
+            Check(threw, "WhenAll propagates first exception");
+        }
+
+        // 9. WhenAny: typed + non-generic.
+        {
+            var win = RunUntilComplete(WhenAnyTyped()).GetAwaiter().GetResult();
+            Check(win == 0, "WhenAny<T> winner is fast task (index 0)");
+            var win2 = RunUntilComplete(WhenAnyNonGeneric()).GetAwaiter().GetResult();
+            Check(win2 == 1, "WhenAny non-generic winner is fast task (index 1)");
+        }
+
+        // 10. Unobserved exception hub (repeat: pooled source path).
+        {
+            Exception observed = null;
+            NextTaskScheduler.UnobservedTaskException += ex => observed = ex;
+            CreateUnobservedFaultOnFreshThread();
+            for (int attempt = 0; attempt < 10 && observed == null; attempt++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            Check(observed is ApplicationException, "unobserved exception published via finalizer");
+        }
+
+        // 11. Destroy cancellation.
+        {
+            var go = new GameObject();
+            var token = go.GetCancellationTokenOnDestroy();
+            Check(!token.IsCancellationRequested, "destroy token initially active");
+            go.SimulateDestroy();
+            Check(token.IsCancellationRequested, "destroy token canceled on destroy");
+
+            var task = NextTask.DelayFrame(10, PlayerLoopTiming.Update, token);
+            Pump(3);
+            Check(task.Status == NextTaskStatus.Canceled, "task canceled after GameObject destroyed");
+            bool threw = false;
+            try { RunUntilComplete(task).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { threw = true; }
+            Check(threw, "destroyed-cancelled task throws OCE");
+            Check(TaskTracker.Snapshot().Count == 0, "tracker pending count == 0 after destroy-cancel");
+        }
+
+        // 12. Pooled source: pending -> double-registration guard -> result -> reuse.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            Check(task.GetAwaiter().IsCompleted == false, "pending source not completed");
+            task.GetAwaiter().OnCompleted(() => { }); // register continuation #1
+            bool threw = false;
+            try { task.GetAwaiter().OnCompleted(() => { }); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "second continuation registration on same source throws");
+            source.TrySetResult(7);
+            Check(task.GetAwaiter().GetResult() == 7, "pooled source result delivered");
+
+            var auto2 = AutoResetNextTaskCompletionSource<int>.Create();
+            Check(ReferenceEquals(source, auto2), "consumed source returned to pool");
+            auto2.TrySetResult(2);
+            bool dirty = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { dirty = true; }
+            Check(dirty, "stale pooled await throws (no dirty value)");
+        }
+
+        // 13. AsyncOperation awaiter (completed event path), IEnumerator, WaitUntil.
+        {
+            var op = new AsyncOperation();
+            var task = AsyncOpFlow(op);
+            Pump(1);
+            Check(task.Status == NextTaskStatus.Pending, "AsyncOperation pending before done");
+            op.Complete();
+            Pump(1);
+            Check(RunUntilComplete(task).GetAwaiter().GetResult(), "AsyncOperation awaits via completed event");
+
+            bool ran = false;
+            SetFlag(false);
+            var fireAndForget = IEnumeratorTest(SetFlag);
+            fireAndForget.Forget();
+            Pump(2);
+            Check(flagRan, "IEnumerator await runs to completion");
+
+            int counter = 0;
+            var until = NextTask.WaitUntil(() => ++counter >= 3);
+            Pump(2);
+            Check(until.Status == NextTaskStatus.Pending && counter == 2, "WaitUntil keeps polling while false");
+            Pump(1);
+            Check(until.Status == NextTaskStatus.Succeeded && counter == 3, "WaitUntil completes when predicate true");
+            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after WaitUntil");
+        }
+
+        Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
+        return failures;
+    }
+
+    [System.Runtime.CompilerServices.MethodImplAttribute(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void CreateUnobservedFault()
+    {
+        NextTask.FromException(new ApplicationException("unobserved"));
+    }
+
+    // Creating the fault on a throwaway thread: the host JIT can keep objects alive via
+    // stale stack slots of long-lived frames, which would defeat the finalizer test.
+    static void CreateUnobservedFaultOnFreshThread()
+    {
+        var t = new Thread(CreateUnobservedFault);
+        t.Start();
+        t.Join();
+    }
+
+    [System.Runtime.CompilerServices.MethodImplAttribute(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void ClobberRegisters()
+    {
+        for (int i = 0; i < 64; i++) { GC.KeepAlive(new object()); }
+    }
+
+    static bool flagRan;
+    static void SetFlag() => flagRan = true;
+    static void SetFlag(bool _) => flagRan = true;
+
+    static System.Collections.IEnumerator CounterEnumerator(Action done)
+    {
+        yield return null;
+        yield return null;
+        done();
+    }
+
+    static async NextTask<bool> AsyncOpFlow(AsyncOperation op)
+    {
+        await op; // struct awaiter, zero-alloc continuation via pooled delegate
+        return true;
+    }
+
+    static async NextTaskVoid IEnumeratorTest(Action done)
+    {
+        await CounterEnumerator(done);
+    }
+
+    static async NextTaskVoid DelayCheckAsync(Action flag)
+    {
+        await NextTask.NextFrame();
+        flag();
+    }
+}

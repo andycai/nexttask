@@ -1,0 +1,66 @@
+using System;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+
+namespace Next.Tasks.Editor
+{
+    /// <summary>
+    /// Minimal diagnostics: lists pending (tracked) tasks, pending count and pool sizes.
+    /// </summary>
+    public class TaskTrackerWindow : EditorWindow
+    {
+        bool enableAutoReload;
+        double lastReloadTime;
+
+        [MenuItem("Window/NextTask/Task Tracker")]
+        static void Open()
+        {
+            GetWindow<TaskTrackerWindow>("NextTask Tracker").Show();
+        }
+
+        void OnEnable() => enableAutoReload = EditorPrefs.GetBool("NextTaskTrackerWindow_EnableAutoReload", true);
+
+        void Update()
+        {
+            if (enableAutoReload && EditorApplication.timeSinceStartup - lastReloadTime > 0.5)
+            {
+                Repaint();
+            }
+        }
+
+        void OnGUI()
+        {
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                enableAutoReload = EditorGUILayout.ToggleLeft("Auto Reload", enableAutoReload);
+                if (GUILayout.Button("Reload", GUILayout.Width(60)))
+                {
+                    Repaint();
+                }
+                if (GUILayout.Button("GC.Collect", GUILayout.Width(80)))
+                {
+                    GC.Collect(2, GCCollectionMode.Forced, true);
+                    lastReloadTime = EditorApplication.timeSinceStartup;
+                }
+            }
+
+            if (enableAutoReload) lastReloadTime = EditorApplication.timeSinceStartup;
+
+            var entries = TaskTracker.Snapshot();
+            EditorGUILayout.LabelField($"Pending Tasks: {entries.Count}", EditorStyles.boldLabel);
+
+            var sb = new StringBuilder();
+            foreach (var entry in entries)
+            {
+                var elapsed = DateTime.UtcNow - entry.AddTime;
+                var status = (entry.Source.Target as INextTaskSource)?.UnsafeGetStatus() ?? NextTaskStatus.Pending;
+                sb.AppendLine($"#{entry.TrackingId} {entry.Type} [{status}] {elapsed.TotalSeconds:F1}s");
+            }
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                EditorGUILayout.TextArea(sb.ToString(), GUILayout.ExpandHeight(true));
+            }
+        }
+    }
+}
