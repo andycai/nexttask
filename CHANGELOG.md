@@ -24,12 +24,17 @@
 - Unity cancellation bridges: `AsyncOperation`, `ResourceRequest`, `UnityWebRequestAsyncOperation`
   and `IEnumerator` each gained `WithCancellation(ct)`. Canceling a web request aborts it; canceling
   a coroutine disposes it so `finally` blocks run.
-- All of the above share one `RacePromise` implementation, so their cancellation ordering cannot
-  diverge: an available result wins, otherwise token-before-deadline.
+- All of the above share one `RacePromise` implementation, so their cancellation semantics cannot
+  diverge. An available result always wins; otherwise the one abort condition that API has
+  (`WithCancellation` watches a token, `Timeout` watches a budget — never both) takes effect.
 - Host regression tests for pending `GetResult()`, completed-but-unawaited `Status`, and the
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
-- `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 9, PlayMode 10).
+- `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 12, PlayMode 12).
+- `scripts/ci.sh` / `scripts/release-check.sh` — the CI command set, runnable locally, plus the
+  package/release invariants (version vs CHANGELOG vs tag, meta completeness, install paths).
+- `docs/MIGRATION.md` / `docs/RELEASING.md` — UniTask differences and the release procedure.
+- `Samples~/BasicUsage` — sample compiled by the host build, so it cannot drift from the API.
 - `scripts/bench.sh` — re-runnable allocation/timing benchmarks across sync, async, faulted,
   canceled, and combined scenarios.
 - Strongly-typed pooled combiners for 2/3/4-ary `WhenAll`: measured 160/192/224 → **0 B/op**.

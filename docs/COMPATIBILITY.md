@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 11 / PlayMode 10 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 12 / PlayMode 12 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -58,8 +58,10 @@ IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
 - **源仍在跑 → 取消/超时生效**，源被交给 fire-and-forget 路径消费；它**不会被停止**（不接收 token 的源无法停止）。
 - 时间预算用**游戏时间**（`Time.deltaTime`），与 `Delay` 同一条时钟。
 - 只有 `IEnumerator` 是取消优先：无法预知下一次 `MoveNext` 是否会结束协程，且取消后不应再执行用户代码。
+- `AsyncOperation` 家族同样是"结果优先"，且**已完成的 web request 不会被 `Abort()`**——同一 tick 内
+  操作完成与 token 触发同时发生时，交付结果。
 
-`实测`：宿主 120 项断言；Unity EditMode 11 项（含"被放弃的源必须从 tracker 排空"）+ PlayMode 10 项。
+`实测`：宿主 128 项断言；Unity EditMode 12 项（含"被放弃的源必须从 tracker 排空"）+ PlayMode 12 项（含真实 `Resources.LoadAsync` 与真实迭代器 `finally`）。
 
 ### 取消时序
 

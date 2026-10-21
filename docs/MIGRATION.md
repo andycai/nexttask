@@ -11,13 +11,13 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 
 | UniTask | NextTask | 备注 |
 | --- | --- | --- |
-| `UniTask` / `UniTask<T>` | `NextTask` / `NextTask<T>` | `NextTask` 可隐式转换为 `NextTask<T>` 之外的场景一致 |
+| `UniTask` / `UniTask<T>` | `NextTask` / `NextTask<T>` | `NextTask<T>` 可隐式转换为 `NextTask`（反向不可，会丢掉结果） |
 | `UniTask.CompletedTask` | `NextTask.CompletedTask` | |
 | `UniTask.FromResult/FromException/FromCanceled` | 同名 | |
-| `UniTask.Delay/DelayFrame/NextFrame/Yield` | 同名 | 参数顺序一致，`PlayerLoopTiming` 同值 |
+| `UniTask.Delay/DelayFrame/NextFrame/Yield` | 同名 | 参数形状一致；`PlayerLoopTiming` **只有 4 个成员**（Update / FixedUpdate / PostLateUpdate / LastPostLateUpdate），UniTask 的 EarlyUpdate/PreUpdate 等不存在 |
 | `UniTask.WaitUntil/WaitUntilValueChanged` | `WaitUntil`（含 `WaitUntil<T>(state, predicate)`） | 没有单独的 `WaitUntilValueChanged` |
 | `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | 时序见[已知限制](#已知限制) |
-| `UniTask.WhenAll/WhenAny` | 同名 | 变长与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元** |
+| `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
 | `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
 | `UniTask.SwitchToThreadPool/MainThread`、`Run` | **不存在** | 纯主线程模型，见下 |
 | `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 池化版 |
@@ -31,6 +31,11 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 
 ## 语义差异
 
+**0. `IEnumerator.WithCancellation(ct)` 会接管枚举器。** 取消时它调用 `Dispose()`（等价于 Unity 的
+`StopCoroutine` 习惯），因此不要把这个枚举器同时交给别处驱动，也不要在取消后再自己 `MoveNext`。
+`finally` 保证只对**编译器生成**的状态机成立——手写 `IEnumerator` 实现 `IDisposable` 与否不由你控制，
+桥接只在它确实实现 `IDisposable` 时才能 Dispose 它。
+
 **1. `WithCancellation` 不停止源。** 与 UniTask 的 `AttachExternalCancellation` 一样，它只停止**等待**：
 接受 token 的源（`Delay`、`WaitUntil` 等）会因 token 自己取消，而不接受 token 的源（如第三方回调式 API）
 会继续跑到完成。NextTask 额外保证被放弃的源**不被泄漏**——它被确定性地消费掉。
@@ -41,8 +46,9 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 **3. `Timeout` 用游戏时间**，与 `Delay` 同一条时钟（`Time.deltaTime`）。UniTask 的 `Timeout` 默认按
 真实时间。编辑器暂停或用 `Time.timeScale = 0` 时两者行为不同。
 
-**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配（`object[]` 装箱）。2/3/4 元强类型重载是零分配。
-UniTask 靠大量代码生成把 2–15 元都做成零分配，本项目只在 2–4 元做了这件事——**5 元以上请预期分配**。
+**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAny` 2 元
+实测 96 B/op，属于已知未优化项）。UniTask 靠代码生成把 2–15 元都做成零分配，本项目只在 2–4 元做了
+这件事——**5 元以上预期分配**。
 
 **5. 没有 `ConfigureAwait`。** 所有续体都在主线程 player loop 上执行，没有可切换的上下文。
 `await task.ConfigureAwait(false)` 在这里没有意义，也不提供。

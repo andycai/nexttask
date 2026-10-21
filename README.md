@@ -18,7 +18,9 @@
 
 ## 不做（明确排除）
 
-async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressables 集成、`UniTask.Run`/线程池、SynchronizationContext 泵、`WithCancellation`/`ToUniTask`（仅保留 struct awaiter）、`WaitUntil` 的 state 泛型重载、`Preserve`/`SuppressCancellationThrow`、进度回调（IProgress）。
+async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressables 集成、`UniTask.Run`/线程池、SynchronizationContext 泵、`ToUniTask`（仅保留 struct awaiter）、`Preserve`、进度回调（IProgress）。
+
+`WithCancellation` / `SuppressCancellationThrow` / `WaitUntil<T>(state, predicate)` 已在阶段 D 实现，不在排除之列。
 
 ## 关键语义（与 UniTask 对齐）
 
@@ -182,12 +184,14 @@ LoadLevelAsync().Forget();
 统一语义（`RacePromise` 一处实现，三个 API 共用，语义不会漂移）：
 
 1. **已有可交付结果优先**——源已完成就交付结果，不因同一 tick 的取消而丢弃数据。
-2. 否则按 **token → 超时** 的顺序放弃，放弃的源交给 fire-and-forget 路径消费，不进 Tracker 泄漏。
+2. 否则放弃，交给 fire-and-forget 路径消费，不进 Tracker 泄漏。
+   每个 API 只有一个放弃条件（`WithCancellation` 看 token，`Timeout` 看预算，二者不会同时存在），
+   所以"取消与超时谁先"在外部不可观测。
 3. 取消表现为 `OperationCanceledException`，携带触发的 token；异常原样传递（`ExceptionDispatchInfo`，不包装）。
 4. 取消在 player loop 上轮询，下一 tick 才观察到（与 `Delay`/`WhenAll` 一致）。
 
 非泛型 `SuppressCancellationThrow` 返回 `bool` 而非 UniTask 的 `(bool, AsyncUnit)` 元组——`AsyncUnit` 对调用方无信息，
-这是刻意的偏离，理由记录在 `.mozi/artifacts/phase-d-design.md`。
+这是刻意的偏离；阶段的取舍记录在 `.mozi/artifacts/phase-d-design.md`（设计草图，非契约）。
 
 ### Unity 对象取消桥接（`UnityAwaiters.cs`）
 
@@ -195,11 +199,16 @@ LoadLevelAsync().Forget();
 await UnityWebRequest.Get(url).SendWebRequest().WithCancellation(ct);  // 取消时 Abort()，真正停止传输
 await Resources.LoadAsync<Texture>(path).WithCancellation(ct);          // → Texture
 await someAsyncOperation.WithCancellation(ct);
-await SomeCoroutine().WithCancellation(ct);                             // 取消时 Dispose，finally 块照常执行
+await SomeCoroutine().WithCancellation(ct);                             // 取消时 Dispose：把枚举器所有权交给它
 ```
 
 `AsyncOperation` 家族用轮询而非 `completed` 事件：既然必须每 tick 检查 token，再订阅事件就会给同一操作两条
 独立的完成路径。代价是每帧一个 loop item。
+
+**枚举器所有权**：`IEnumerator.WithCancellation(ct)` 会接管枚举器——取消时对方会被 `Dispose()`。
+这等价于 Unity 的 `StopCoroutine` 习惯，但意味着**不要**把同一个枚举器同时交给别处驱动，也不要在取消后
+再自己 `MoveNext`。`finally` 保证只对**编译器生成**的状态机成立（它实现了 `IDisposable`）；
+手写 `IEnumerator` 没有 `finally`，桥接也无从执行它。
 
 ### 取消（`CancellationTokenExtensions.cs`）
 
