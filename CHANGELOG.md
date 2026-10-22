@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `WhenAll<T>(IEnumerable<NextTask<T>>)` over an empty sequence returned a task that stayed pending
+  forever; it now completes with an empty array, matching the `params` overload.
 - `await` on an `IEnumerator` ignored everything the coroutine yielded: a nested coroutine
   (`yield return OtherCoroutine()`) had its own frames collapsed into one, and `WaitForSeconds(1)`
   was indistinguishable from `yield return null`. The bridge now drives a nested-enumerator stack,

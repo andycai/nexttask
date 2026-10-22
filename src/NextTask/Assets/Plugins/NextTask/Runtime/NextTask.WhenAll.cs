@@ -19,7 +19,9 @@ namespace Next.Tasks
         public static NextTask<T[]> WhenAll<T>(IEnumerable<NextTask<T>> tasks)
         {
             if (tasks is NextTask<T>[] array) return WhenAll(array);
-            return WhenAllArrayPromise<T>.Create(Materialize(tasks), out _);
+            var materialized = Materialize(tasks);
+            if (materialized.Length == 0) return NextTask.FromResult(Array.Empty<T>());
+            return WhenAllArrayPromise<T>.Create(materialized, out _);
         }
 
         public static NextTask WhenAll(params NextTask[] tasks)

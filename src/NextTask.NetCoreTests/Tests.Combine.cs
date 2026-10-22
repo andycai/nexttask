@@ -170,6 +170,12 @@ static partial class Tests
             Check(emptyAll.Status == NextTaskStatus.Succeeded, "WhenAll of nothing is completed");
             Check(emptyAll.GetAwaiter().GetResult().Length == 0, "WhenAll of nothing delivers an empty array");
 
+            var emptyEnumerable = NextTask.WhenAll(new System.Collections.Generic.List<NextTask<int>>());
+            Check(emptyEnumerable.Status == NextTaskStatus.Succeeded,
+                "WhenAll of an empty IEnumerable is completed");
+            Check(emptyEnumerable.GetAwaiter().GetResult().Length == 0,
+                "WhenAll of an empty IEnumerable delivers an empty array");
+
             var emptyVoid = NextTask.WhenAll(Array.Empty<NextTask>());
             Check(emptyVoid.Status == NextTaskStatus.Succeeded, "WhenAll of nothing (void) is completed");
 
