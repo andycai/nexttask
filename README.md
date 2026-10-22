@@ -51,7 +51,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
 | `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op |
-| `WhenAll`/`WhenAny` 数组与异构版零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL |
+| `WhenAll`/`WhenAny` 组合器自身零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL |
 | IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 |
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
 
@@ -178,9 +178,10 @@ await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回�
 **分配语义（实测，见 `scripts/bench.sh`，超出预算即 FAIL）**：
 
 - 固定元数 `WhenAll` 2/3/4 元、`WhenAny` 2/3/4 元：**0 B/op**
-- 非泛型数组 `WhenAll` / `WhenAny`：**0 B/op**（含子任务未完成、订阅走池化节点的路径）
+- 非泛型数组 `WhenAll` / `WhenAny`：**0 B/op**（复用预分配输入数组；含子任务未完成、订阅走池化节点的路径）
 - `WhenAll<T>` 数组：只有**结果数组本身**（`int[3]` = 40 B/op），组合器自身 0
-- `WhenAll<T>(IEnumerable<T>)`：多一次物化（长度未知，必须先收集）——这是唯一的例外
+- `WhenAll<T>(IEnumerable<T>)`：需要额外物化（非数组输入长度未知，必须先收集）
+- 调用方自己写 `new[] { ... }`，或调用无返回值的 `WhenAll(a,b,c)`（`params` 重载），参数数组由调用方分配
 - `AsAsyncUnitNextTask()` 的包装也池化了：**0 B/op**
 
 实现见 `Runtime/NextTask.Combine.cs`（池化订阅节点）与 `Runtime/NextTask.Combine.Array.cs`（池化组合器）。
@@ -219,7 +220,7 @@ LoadLevelAsync().Forget();
 
 ```csharp
 await UnityWebRequest.Get(url).SendWebRequest().WithCancellation(ct);  // 取消时 Abort()，真正停止传输
-await Resources.LoadAsync<Texture>(path).WithCancellation(ct);          // → Texture
+await Resources.LoadAsync<Texture>(path).WithCancellation(ct);          // → UnityEngine.Object（需强转）
 await someAsyncOperation.WithCancellation(ct);
 await SomeCoroutine().WithCancellation(ct);                             // 取消时 Dispose：把枚举器所有权交给它
 ```

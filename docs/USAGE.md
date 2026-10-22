@@ -161,8 +161,8 @@ NextTask canceled = NextTask.FromCanceled(cancellationToken);
 | `NextTask.FromCanceled<T>(CancellationToken)` | 同上，带结果类型 |
 | `Status` | 当前状态；**池化 source 的任务被消费后读取会抛** `InvalidOperationException` |
 | `GetAwaiter()` | 编译器使用；通常不直接调用 |
-| `AsAsyncUnitNextTask()` | 把 `NextTask` 转成 `NextTask<AsyncUnit>`；已有结果时立即消费；未完成时与原任务共享 source |
-| `AsNextTask()` | 把 `NextTask<T>` 转成 `NextTask`；已有结果时立即消费，丢弃结果；未完成时与原任务共享 source |
+| `AsAsyncUnitNextTask()` | 把 `NextTask` 转成 `NextTask<AsyncUnit>`；成功完成时立即消费；Faulted/Canceled 会包一层 `AsyncUnitSource`；未完成时与原任务共享 source |
+| `AsNextTask()` | 把 `NextTask<T>` 转成 `NextTask`；成功完成时立即消费，丢弃结果；Faulted/Canceled 会包一层 source；未完成时与原任务共享 source |
 | `implicit operator NextTask(NextTask<T>)` | 同上，隐式转换 |
 | `NextTask(INextTaskSource source, short token)` | 高级用法：从一个 source 与版本 token 构造 |
 | `NextTask(T result)`（`NextTask<T>`） | 高级用法：包装一个已完成结果 |
@@ -531,8 +531,9 @@ await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回�
 - 异构元组重载只到 4 元；5 元以上请用同构数组或 `IEnumerable`。
 - 空输入（空 `params` 数组或空 `IEnumerable`）：有返回值版本返回 `FromResult(Array.Empty<T>())`；无返回值版本返回 `CompletedTask`。
 - 结果顺序与输入顺序一致，不按完成顺序。
-- 第一个失败/取消的子任务决定组合结果，异常原样传播（不会包成 `AggregateException`）；其余子任务**不会被停止**。它们的结果不再属于组合结果；如果还需要，请自己保存并 `await`，否则在不再需要时 `Forget()`。不要依赖失败后其余子任务的结果。
+- 第一个失败/取消的子任务决定组合结果，异常原样传播（不会包成 `AggregateException`）；其余子任务**不会被停止**，它们已经交给组合器。数组重载会在结算后静默消费剩余子任务；固定元数重载已经订阅它们，但失败后不保证消费。无论哪种情况，都**不要**在组合创建后再次 `await` / `Forget` 这些子任务（会抛 `Token version mismatch` 或 `Already continuation registered`），也不要依赖失败后它们的结果。
 - 同一个任务实例不能在一次组合里出现两次。固定元数重载可能**同步**抛 `InvalidOperationException: Already continuation registered, can not await twice.`；数组重载会把这个异常变成组合任务的 Faulted。
+- 固定元数 `WhenAll` 失败/取消后不保证消费剩余子任务；对 tracker 归零要求高的场景优先用数组重载，或确保每个子任务还有其他消费者。
 
 ### 7.2 `WhenAny`
 
@@ -562,25 +563,27 @@ var (win, r1, r2) = await NextTask.WhenAny(task1, task2); // 只保证获胜者�
 - `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛给调用方，不会变成 Faulted 任务。
 - `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛出。
 - 异构元组重载只到 4 元；5 元以上请用同构数组或 `IEnumerable`。
-- 第一个**成功**完成的任务获胜；如果先完成的是故障或取消，组合以该错误结束，不会返回下标。
+- 第一个**完成**的任务决定结果：成功则它获胜；故障或取消则组合以该错误结束，不会返回下标。
 - 结算后其余任务继续运行；它们完成时会被静默消费，之后的故障不会上报。`实测`：获胜后让失败者抛异常，`UnobservedTaskException` 不触发。
 - 空数组会同步抛 `ArgumentException`。
 - 同一个任务实例不能在一次 `WhenAny` 里出现两次。
 
 ### 7.3 分配语义
 
-以下数字来自 `./scripts/bench.sh`（Release，x64 macOS；基准带预算，超出即失败）。绝对值随机器变化，结论（是否为 0）稳定。
+以下数字是 Release 实测值（macOS arm64）；除特别标注外来自 `./scripts/bench.sh`。基准带预算，超出即失败；绝对值随机器变化，结论（是否为 0）稳定。
 
 | 路径 | 分配 |
 | --- | --- |
 | `await NextTask.Yield()` | 0 B/op |
 | `WhenAll` 2/3/4 元 | 0 B/op |
 | `WhenAny` 2/3/4 元 | 0 B/op |
-| 非泛型 `WhenAll` / `WhenAny` 数组 | 0 B/op |
-| `WhenAll<T>` 数组 | 40 B/op（`int[3]` 结果数组本身；组合器 0） |
+| 非泛型 `WhenAll` / `WhenAny` 数组 | 0 B/op（复用预分配输入数组；`WhenAll(a,b,c)` 的 params 数组由调用方分配） |
+| `WhenAll<T>` 数组 | 40 B/op（`int[3]` 结果数组本身；组合器 0；不含调用方构造的输入数组） |
 | `WhenAll<T>(IEnumerable<T>)` | 有分配（非数组输入需要先物化） |
-| `AsAsyncUnitNextTask()` | 0 B/op |
-| 异常路径 / 已取消 await | 632 / 544 B/op |
+| `AsAsyncUnitNextTask()` | 0 B/op（来自 `Tests.Combine` 的分配断言，不在 `bench.sh` 表中） |
+| 异常路径 / 已取消 await | 632 / 544 B/op（仅记录实测值，没有预算） |
+
+有返回值的固定元数 2/3/4 重载是独立的强类型重载，不涉及 `params` 数组；数组行使用调用方复用的预分配数组。若每次调用都写 `new[] { ... }`，或调用无返回值的 `WhenAll(...)` / `WhenAny(...)`（`params` 重载），参数数组由调用方分配。
 
 不要把 `Yield` 的零分配结论推广到所有 API。`IEnumerable` 重载对非数组输入会先物化；结果数组本身也是调用方要的分配。
 
@@ -606,7 +609,7 @@ await NextTask.WhenAll(
 
 ### 8.1 标准取消
 
-所有带 `CancellationToken` 参数的方法都会在每次 PlayerLoop tick 检查 token。已经取消的 token 创建任务时不会同步短路；任务先是 `Pending`，下一个 tick 变成 `Canceled`，`await` 抛 `OperationCanceledException`。
+大多数带 `CancellationToken` 的等待（`Delay` / `Yield` / `DelayFrame` / `WaitUntil`）在每次 PlayerLoop tick 检查 token。已经取消的 token 创建这些任务时不会同步短路；任务先是 `Pending`，下一个 tick 变成 `Canceled`，`await` 抛 `OperationCanceledException`。例外：`IEnumerator.WithCancellation(ct)` 在 token 已取消时会立即 `Dispose` 枚举器并返回一个 `Canceled` 任务；`NextTask.FromCanceled(ct)` 也立即是 `Canceled`。
 
 ```csharp
 using var cts = new CancellationTokenSource();
@@ -637,7 +640,7 @@ private async void OnEnable()
 ```
 
 - `GetCancellationTokenOnDestroy()` 可以用于 `GameObject` 或 `Component`。
-- 同一个对象重复调用返回同一个 token；内部只添加一个隐藏的 `GameObjectDestroyCanceller`。
+- 同一个对象重复调用返回同一个 token；内部只添加一个 `GameObjectDestroyCanceller` 组件。它只带 `[DisallowMultipleComponent]`，不是隐藏组件，不要手动添加。
 - `OnDestroy` 时 token 被取消，并且**保持取消状态**；销毁后再读也不会复活。
 - 已销毁对象（Unity 的 fake-null）再取 token 会返回一个共享的已取消 token，不抛异常。真 `null` 仍抛 `ArgumentNullException`。
 - 不要手动添加 `GameObjectDestroyCanceller`。
@@ -653,7 +656,7 @@ await NextTask.Delay(5000).WithCancellation(cts.Token);
 - 否则 token 在下一个 tick 生效：包装任务变成 `Canceled`，`await` 抛携带该 token 的 `OperationCanceledException`。
 - 源本身**不会被停止**（除非它自己接收 token）。被放弃的源会通过 `Forget` 路径确定性消费，不会泄漏 tracker。
 - 对 `IEnumerator` 和 `UnityWebRequestAsyncOperation`，取消会额外执行 `Dispose` / `Abort`。
-- `timing` 参数决定轮询时机，默认 `Update`。
+- `timing` 参数只存在于 `NextTask` / `NextTask<T>` 的 `WithCancellation` / `Timeout` / `SuppressCancellationThrow`；Unity 对象的 `WithCancellation` 重载没有这个参数，固定按 `Update` 轮询。
 
 ### 8.4 `Timeout`：游戏时间预算
 
@@ -707,7 +710,7 @@ LoadConfigAsync().Forget();         // NextTask<T>，结果被丢弃
 - 故障：走 `NextTaskScheduler.UnobservedTaskException`；`OperationCanceledException` 默认被过滤。
 - 对已经完成的任务调用 `Forget` 会立即消费它。
 - 对默认/已完成且没有 source 的任务调用 `Forget` 是 no-op。
-- 对池化 source 的任务，`Forget` 两次会抛 `InvalidOperationException: Token version mismatch`；`Forget` 后不要再 `await` 或读 `Status`。`FromResult` / `CompletedTask` 没有 source，`Forget` 是 no-op。
+- 对池化 source 的任务，`Forget` 两次：第一次还没完成时，第二次注册会抛 `Already continuation registered`；已经消费后再 `Forget` 则抛 `Token version mismatch`。`Forget` 后不要再 `await` 或读 `Status`。`FromResult` / `CompletedTask` 没有 source，`Forget` 是 no-op。
 
 ### 8.7 统一时序规则
 
@@ -716,7 +719,7 @@ LoadConfigAsync().Forget();         // NextTask<T>，结果被丢弃
 1. **已有结果优先**：源已完成就交付，不因同一 tick 的取消/超时丢掉结果。
 2. 否则取消/超时生效，源被交给 fire-and-forget 路径消费。
 3. 取消是 `OperationCanceledException`，携带触发的 token；异常原样传递，不包装。
-4. 取消/超时在 PlayerLoop 上轮询，下一个 tick 才观察到。
+4. 取消/超时在 PlayerLoop 上轮询，下一个 tick 才观察到（`IEnumerator.WithCancellation` 对创建时已取消的 token 立即返回 `Canceled`，是例外）。
 
 例外：`IEnumerator` 是取消优先，原因是无法预知下一次 `MoveNext` 是否会结束协程，而且取消后不应再运行用户代码。
 
@@ -741,9 +744,9 @@ var result = await task;
 | --- | --- |
 | `Create()` | 从池中租用一个 source；返回具体类型 |
 | `CreateFromCanceled(CancellationToken ct, out short token)` | 创建已经取消的 source；返回 `INextTaskSource<T>` |
-| `TrySetResult(T result)` | 第一次完成返回 `true`，之后返回 `false` |
+| `TrySetResult(T result)` | 同一个租约内第一次完成返回 `true`，之后返回 `false`；消费后不要再调用 |
 | `TrySetException(Exception exception)` | 同上；`OperationCanceledException` 会表现为 `Canceled` |
-| `TrySetCanceled(CancellationToken cancellationToken = default)` | 同上 |
+| `TrySetCanceled(CancellationToken cancellationToken = default)` | 同上；消费后不要再调用 |
 | `Version` | 当前版本 token；构造 `NextTask<T>` 时传入 |
 | `GetStatus(short token)` / `UnsafeGetStatus()` | 查询状态；通常不直接调用 |
 | `OnCompleted(Action<object>, object, short)` | 手动注册续体；通常不直接调用 |
@@ -754,7 +757,7 @@ var result = await task;
 - **只能被一个消费者 await 一次**。`GetResult` 成功后 source 回到池，旧 token 失效。
 - 未完成时调用 `GetResult` 会抛 `InvalidOperationException`，且不会消费。
 - 消费后不要再使用这个 source 引用；它可能已经被别的调用租走。
-- 回调晚到：`TrySetResult` / `TrySetException` / `TrySetCanceled` 返回 `false`，不会覆盖第一次完成。
+- 回调晚到：在 source **被消费前**，晚到的 `TrySetResult` / `TrySetException` / `TrySetCanceled` 返回 `false`，不会覆盖第一次完成。**消费后** source 可能已被重新租用，晚到回调不能再触碰它；桥接代码要用一次性标志（如上面的 `Interlocked.Exchange`）保证只完成一次。
 - 不想要结果时用 `Forget`；直接丢掉任务会让池化 source 迟迟不归还，故障也要等 finalizer 才可能上报。
 
 ### 9.1 无返回值
@@ -782,31 +785,40 @@ public static class CallbackBridge
         var source = AutoResetNextTaskCompletionSource<T>.Create();
         var task = new NextTask<T>(source, source.Version);
         CancellationTokenRegistration registration = default;
+        var completed = 0;
 
-        if (cancellationToken.CanBeCanceled)
+        void CompleteResult(T value)
         {
-            registration = cancellationToken.Register(
-                () => source.TrySetCanceled(cancellationToken));
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            registration.Dispose();
+            source.TrySetResult(value);
+        }
+
+        void CompleteError(Exception error)
+        {
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            registration.Dispose();
+            source.TrySetException(error);
+        }
+
+        void CompleteCanceled()
+        {
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            source.TrySetCanceled(cancellationToken);
         }
 
         try
         {
-            start(
-                value =>
-                {
-                    registration.Dispose();
-                    source.TrySetResult(value);
-                },
-                error =>
-                {
-                    registration.Dispose();
-                    source.TrySetException(error);
-                });
+            if (cancellationToken.CanBeCanceled)
+            {
+                registration = cancellationToken.Register(CompleteCanceled);
+            }
+
+            start(CompleteResult, CompleteError);
         }
         catch (Exception ex)
         {
-            registration.Dispose();
-            source.TrySetException(ex);
+            CompleteError(ex);
         }
 
         return task;
@@ -934,7 +946,7 @@ foreach (var stats in PlayerLoopHelper.GetStatistics())
 }
 ```
 
-`GetStatistics()` 在初始化后返回按 `PlayerLoopTiming` 枚举顺序排列的 4 项；未初始化时返回空数组。关闭 `TrackStatistics` 时计数为 0；打开后热路径多一次 bool 判断。
+`GetStatistics()` 在初始化后返回按 `PlayerLoopTiming` 枚举顺序排列的 4 项；未初始化时返回空数组。`PendingCount` 是实时队列长度，始终可用；`TotalAdded` / `TotalRuns` / `TotalItemsRun` / `PeakItemsInRun` 只在 `TrackStatistics = true` 时累加，关闭后保留已有值、不再更新。
 
 `TimingStatistics` 的字段：`Timing`、`PendingCount`（队列中等待下一轮的数量，不含正在运行的项）、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun`。
 
@@ -950,7 +962,7 @@ TaskPool.ClearAll();            // 丢弃所有保留实例；活跃租借不受
 
 `SetMaxPoolSize` 传负值会抛 `ArgumentOutOfRangeException`。它只影响之后的 `TryPush`；已经保留的实例不会立即被裁掉。超限时新完成的实例不会入池，会正常被 GC。
 
-`TaskPool<T>` 是给库内和自定义池化类型使用的底层结构，不会自动注册到 `TaskPool.ClearAll()` 的全局清理列表；全局统计与清理只覆盖库内部注册的池。
+`TaskPool<T>` 是给库内和自定义池化类型使用的底层结构，不会自动注册到 `TaskPool.ClearAll()` 的全局清理列表；全局统计与清理只覆盖库内部注册的池。`PooledDelegate<T>`（Unity awaiter 的 continuation 桥）目前也没有注册，因此 `PooledCount` / `ClearAll` 不包含它。
 
 高级用法：`TaskPool<T>` + `ITaskPoolNode<T>` 可以给自己的池化类型复用同一套有界池：
 
@@ -1147,31 +1159,40 @@ public static class CallbackBridge
         var source = AutoResetNextTaskCompletionSource<T>.Create();
         var task = new NextTask<T>(source, source.Version);
         CancellationTokenRegistration registration = default;
+        var completed = 0;
 
-        if (cancellationToken.CanBeCanceled)
+        void CompleteResult(T value)
         {
-            registration = cancellationToken.Register(
-                () => source.TrySetCanceled(cancellationToken));
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            registration.Dispose();
+            source.TrySetResult(value);
+        }
+
+        void CompleteError(Exception error)
+        {
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            registration.Dispose();
+            source.TrySetException(error);
+        }
+
+        void CompleteCanceled()
+        {
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            source.TrySetCanceled(cancellationToken);
         }
 
         try
         {
-            start(
-                value =>
-                {
-                    registration.Dispose();
-                    source.TrySetResult(value);
-                },
-                error =>
-                {
-                    registration.Dispose();
-                    source.TrySetException(error);
-                });
+            if (cancellationToken.CanBeCanceled)
+            {
+                registration = cancellationToken.Register(CompleteCanceled);
+            }
+
+            start(CompleteResult, CompleteError);
         }
         catch (Exception ex)
         {
-            registration.Dispose();
-            source.TrySetException(ex);
+            CompleteError(ex);
         }
 
         return task;
@@ -1301,7 +1322,7 @@ public static class NextTaskDiagnostics
 | `UnityAsyncExtensions` | `GetAwaiter(AsyncOperation)`、`GetAwaiter(ResourceRequest)`、`GetAwaiter(UnityWebRequestAsyncOperation)`、`GetAwaiter(IEnumerator)`；四个 `WithCancellation(...)` 重载 |
 | `AsyncOperationAwaiter` / `ResourceRequestAwaiter` / `UnityWebRequestAsyncOperationAwaiter` | 各自的构造函数、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)`；通常只通过 `await` 使用 |
 | `CancellationTokenExtensions` | `GetCancellationTokenOnDestroy(this GameObject)`、`GetCancellationTokenOnDestroy(this Component)` |
-| `GameObjectDestroyCanceller` | 自动添加的隐藏组件；不要手动添加 |
+| `GameObjectDestroyCanceller` | 自动添加的组件（public，但不要手动添加） |
 | `TaskTracker` | `Enabled`、`CaptureStacks`、`TimeoutThreshold`、`Count`、`TimedOutCount`、`TrackActiveTask(INextTaskSource, int)`、`RemoveTracking(INextTaskSource)`、`Snapshot()`、`DescribePending()`、`Clear()` |
 | `TaskTracker.Entry` | `Entry(WeakReference, string, int, DateTime, string)` 构造函数、`Source`、`Type`、`TrackingId`、`AddTime`、`StackTrace`、`PendingFor`、`IsTimedOut` |
 | `CompilerServices.AsyncNextTaskMethodBuilder` | `Create()`、`Task`、`SetResult()`、`SetException(Exception)`、`AwaitOnCompleted(...)`、`AwaitUnsafeOnCompleted(...)`、`Start(...)`、`SetStateMachine(...)`；编译器使用 |
@@ -1315,8 +1336,8 @@ public static class NextTaskDiagnostics
 | --- | --- | --- |
 | `Target playerLoopTiming is not injected` | 没有初始化 PlayerLoop，或在不支持的环境里调用 `AddAction` | 在 Unity 中通常自动初始化；宿主/自定义循环调用 `PlayerLoopHelper.Initialize(ref loop)` |
 | `Not yet completed, NextTask only allows await.` | 对未完成任务调用 `GetAwaiter().GetResult()` | 用 `await`；不要阻塞等待 |
-| `Token version mismatch, can not await twice or use after completion.` | 二次 `await`、`await` 后读 `Status`、二次 `Forget`、复用已消费的 source | 每个任务只消费一次；需要结果就先保存 |
-| `Already continuation registered, can not await twice.` | 同一个未完成任务被 `await` 两次，或在组合里出现两次 | 拆成两个任务；不要重复使用同一个实例 |
+| `Token version mismatch, can not await twice or use after completion.` | 二次 `await`、`await` 后读 `Status`、二次 `Forget`（已消费）、复用已消费的 source | 每个任务只消费一次；需要结果就先保存 |
+| `Already continuation registered, can not await twice.` | 同一个未完成任务被 `await` 两次、二次 `Forget`（仍在 pending），或在组合里出现两次 | 拆成两个任务；不要重复使用同一个实例 |
 | `TimeoutException` | `Timeout` 预算耗尽 | 检查游戏时间是否被暂停；必要时改用墙钟 `CancelAfter` + `WithCancellation` |
 | `OperationCanceledException` | token 取消或销毁 token 触发 | 正常路径可捕获；需要数据化时用 `SuppressCancellationThrow` |
 | `NotSupportedException: NextTask cannot drive the yield instruction ...` | 协程 `yield` 了桥接不认识的 `YieldInstruction` | 改用 `NextTask.Delay` / `WaitUntil`，或 yield `CustomYieldInstruction` |
