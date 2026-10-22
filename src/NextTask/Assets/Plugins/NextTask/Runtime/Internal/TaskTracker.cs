@@ -39,19 +39,25 @@ namespace Next.Tasks
                                       PendingFor > TaskTracker.TimeoutThreshold;
         }
 
-        sealed class ReferenceComparer : IEqualityComparer<INextTaskSource>
-        {
-            public static readonly ReferenceComparer Instance = new ReferenceComparer();
-
-            public bool Equals(INextTaskSource x, INextTaskSource y) => ReferenceEquals(x, y);
-
-            public int GetHashCode(INextTaskSource obj) => RuntimeHelpers.GetHashCode(obj);
-        }
-
         static readonly object gate = new object();
-        static readonly Dictionary<INextTaskSource, Entry> entries =
-            new Dictionary<INextTaskSource, Entry>(ReferenceComparer.Instance);
+
+        // Weak keys, on purpose. A Dictionary<INextTaskSource, Entry> keys strongly, so the tracker
+        // pinned every pending task it was watching: the finalizer-based "unobserved exception" test
+        // stopped firing the moment tracking was actually compiled in, i.e. the diagnostic created the
+        // leak it exists to find. ConditionalWeakTable keys by reference identity and drops an entry as
+        // soon as its task is collectable, which also removes the hand-written purge.
+        static readonly ConditionalWeakTable<INextTaskSource, Entry> entries =
+            new ConditionalWeakTable<INextTaskSource, Entry>();
         static int trackingId;
+
+        /// <summary>
+        /// Whether collecting is on. Off by default: in the editor every tracked task costs an Entry, a
+        /// WeakReference and a dictionary insert, which is real overhead for a diagnostic nobody is
+        /// looking at. The Tracker window turns it on while it is open; tests opt in explicitly.
+        /// In a player build the <see cref="TrackActiveTask"/> call sites are removed at compile time,
+        /// so this flag never costs anything there.
+        /// </summary>
+        public static bool Enabled { get; set; }
 
         /// <summary>Record the creation stack for each tracked task. Off by default: capturing a stack
         /// is the expensive part of tracking, so it must be an explicit opt-in.</summary>
@@ -64,7 +70,14 @@ namespace Next.Tasks
         /// <summary>Number of currently tracked tasks (live references only).</summary>
         public static int Count
         {
-            get { lock (gate) { Purge(); return entries.Count; } }
+            get { lock (gate) { return CountLocked(); } }
+        }
+
+        static int CountLocked()
+        {
+            var count = 0;
+            foreach (var pair in entries) count++;
+            return count;
         }
 
         /// <summary>Number of tracked tasks exceeding <see cref="TimeoutThreshold"/>.</summary>
@@ -74,57 +87,77 @@ namespace Next.Tasks
             {
                 lock (gate)
                 {
-                    Purge();
                     if (TimeoutThreshold <= TimeSpan.Zero) return 0;
                     var count = 0;
-                    foreach (var entry in entries.Values)
+                    foreach (var pair in entries)
                     {
-                        if (entry.IsTimedOut) count++;
+                        if (pair.Value.IsTimedOut) count++;
                     }
                     return count;
                 }
             }
         }
 
+        /// <summary>
+        /// Register a task. Two Conditional attributes because "editor" and "the host test suite" are
+        /// different builds: UNITY_EDITOR is defined by Unity, NEXTTASK_TASK_TRACKING by
+        /// scripts/verify.sh. Without the second one, the host suite's "tracker is empty" assertions
+        /// were compiled away and could never fail — a green check that proved nothing.
+        /// </summary>
         [Conditional("UNITY_EDITOR")]
+        [Conditional("NEXTTASK_TASK_TRACKING")]
         public static void TrackActiveTask(INextTaskSource task, int skipFrame)
         {
+            if (!Enabled) return;
+
             var stack = CaptureStacks ? Environment.StackTrace : null;
+            var entry = new Entry(
+                new WeakReference(task),
+                task.GetType().Name,
+                Interlocked.Increment(ref trackingId),
+                DateTime.UtcNow,
+                stack);
+
             lock (gate)
             {
-                entries[task] = new Entry(
-                    new WeakReference(task),
-                    task.GetType().Name,
-                    Interlocked.Increment(ref trackingId),
-                    DateTime.UtcNow,
-                    stack);
-
-                // Bounded cleanup: abandoned (never-removed) tasks would otherwise pin the table.
-                if (entries.Count > PurgeThreshold) Purge();
+                // Replace, not add: a pooled source can be rented and tracked again. ConditionalWeakTable
+                // has no indexer setter on every Unity profile, so remove-then-add is the portable form.
+                entries.Remove(task);
+                entries.Add(task, entry);
             }
         }
 
         [Conditional("UNITY_EDITOR")]
+        [Conditional("NEXTTASK_TASK_TRACKING")]
         public static void RemoveTracking(INextTaskSource task)
         {
+            // RemoveTracking is deliberately *not* gated on Enabled: a task tracked while the flag was
+            // on must still be removed after the flag goes off, otherwise stale entries pin the table.
             lock (gate)
             {
                 entries.Remove(task);
             }
         }
 
-        const int PurgeThreshold = 4096;
-
         /// <summary>Snapshot of currently tracked (pending) tasks. Only live weak references.</summary>
         public static List<Entry> Snapshot()
         {
             lock (gate)
             {
-                Purge();
-                var copy = new List<Entry>(entries.Count);
-                foreach (var entry in entries.Values) copy.Add(entry);
+                var copy = new List<Entry>(CountLocked());
+                foreach (var pair in entries) copy.Add(pair.Value);
                 return copy;
             }
+        }
+
+        /// <summary>Snapshot of what is pending, as "Type#id" strings; used by failure messages so a
+        /// leftover names itself instead of only raising a count.</summary>
+        public static string DescribePending()
+        {
+            var snapshot = Snapshot();
+            var parts = new List<string>(snapshot.Count);
+            for (var i = 0; i < snapshot.Count; i++) parts.Add(snapshot[i].Type + "#" + snapshot[i].TrackingId);
+            return string.Join(", ", parts);
         }
 
         /// <summary>Drop every tracked entry. Does not affect the tasks themselves.</summary>
@@ -132,24 +165,11 @@ namespace Next.Tasks
         {
             lock (gate)
             {
-                entries.Clear();
+                // ConditionalWeakTable.Clear is not on every Unity profile; enumerate instead.
+                var keys = new List<INextTaskSource>();
+                foreach (var pair in entries) keys.Add(pair.Key);
+                for (var i = 0; i < keys.Count; i++) entries.Remove(keys[i]);
             }
-        }
-
-        static void Purge()
-        {
-            // Collect dead keys first: mutating while enumerating is not allowed.
-            List<INextTaskSource> dead = null;
-            foreach (var pair in entries)
-            {
-                var reference = pair.Value.Source;
-                if (reference == null || !reference.IsAlive)
-                {
-                    (dead ?? (dead = new List<INextTaskSource>())).Add(pair.Key);
-                }
-            }
-            if (dead == null) return;
-            for (int i = 0; i < dead.Count; i++) entries.Remove(dead[i]);
         }
     }
 }

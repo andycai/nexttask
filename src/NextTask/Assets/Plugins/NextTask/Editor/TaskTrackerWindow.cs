@@ -19,7 +19,16 @@ namespace Next.Tasks.Editor
             GetWindow<TaskTrackerWindow>("NextTask Tracker").Show();
         }
 
-        void OnEnable() => enableAutoReload = EditorPrefs.GetBool("NextTaskTrackerWindow_EnableAutoReload", true);
+        // Tracking is opt-in (see TaskTracker.Enabled): collecting costs an Entry + WeakReference per
+        // task, so it is only paid while somebody is actually looking. The window turns it on for as
+        // long as it is open.
+        void OnEnable()
+        {
+            enableAutoReload = EditorPrefs.GetBool("NextTaskTrackerWindow_EnableAutoReload", true);
+            TaskTracker.Enabled = true;
+        }
+
+        void OnDisable() => TaskTracker.Enabled = false;
 
         void Update()
         {

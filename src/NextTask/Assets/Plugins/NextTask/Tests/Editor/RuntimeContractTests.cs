@@ -299,11 +299,23 @@ namespace Next.Task.Tests.Editor
         // consume one poisons the tracker assertions in every test that runs after it. That happened
         // twice; this teardown turns it into an immediate, local failure instead of a mystery two
         // tests later.
+        // Tracking is opt-in (TaskTracker.Enabled) because it allocates per task; this fixture is the
+        // consumer that needs it, so it is switched on for the duration of each test and restored after.
+        bool previousTrackingEnabled;
+
+        [SetUp]
+        public void EnableTracking()
+        {
+            previousTrackingEnabled = TaskTracker.Enabled;
+            TaskTracker.Enabled = true;
+        }
+
         [TearDown]
         public void TrackerHasNoLeftovers()
         {
             var pending = TaskTracker.Count;
             TaskTracker.Clear();
+            TaskTracker.Enabled = previousTrackingEnabled;
             Assert.AreEqual(0, pending,
                 "this test left tasks tracked: consume (GetResult/Forget) every task it creates");
         }

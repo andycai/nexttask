@@ -99,14 +99,27 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - `AsyncOperation` 家族同样是"结果优先"，且**已完成的 web request 不会被 `Abort()`**——同一 tick 内
   操作完成与 token 触发同时发生时，交付结果。
 
-`实测`：宿主 167 项断言；Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
+### 为什么 tracker 断言要单独跑一趟
+
+`TaskTracker.TrackActiveTask` 是 `[Conditional("UNITY_EDITOR")]`，宿主工程不定义该符号，于是"tracker 归 0"
+这类断言在默认构建里**被编译期删除、永远通过**。`./scripts/verify.sh` 因此多跑一趟
+`-p:DefineConstants=NEXTTASK_TASK_TRACKING`（`TrackActiveTask` 的第二个 `Conditional`），那一趟里：
+
+- 先跑正向对照：创建 source 必须出现在 tracker 里（`TaskTracker.Count >= 1`），消费后必须归零；
+- 每条"drained"断言与**本场景开始时的基线**比较，漏掉的条目会连类型一起打印；
+- 该构建按设计分配（`Entry` + `WeakReference`），所以"零分配"断言在这一趟标记为 `SKIP`，由默认趟负责。
+
+可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
+
+`实测`：宿主 168 项断言（默认构建 160 + tracker 构建 168，`./scripts/verify.sh` 三趟全绿）；Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
 
 ### 取消时序
 
 - 取消任务**不会**在创建时同步短路；promise 在每次 player loop tick 轮询 token，
   已取消的 token 在下一 tick 抛 `OperationCanceledException`。
 - 销毁取消：`GetCancellationTokenOnDestroy()` 返回的 token 在 `OnDestroy` 后**保持取消状态**；
-  在销毁后再次读取 token 仍为已取消，不会重建一个未取消的 source。
+  在销毁后再次读取 token 仍为已取消，不会重建一个未取消的 source。已销毁对象（fake-null）再取 token
+  返回一个共享的已取消 token，不抛异常；真 `null` 仍抛 `ArgumentNullException`。
 
 ### 未观察异常
 

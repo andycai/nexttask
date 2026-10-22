@@ -44,6 +44,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 19/19 |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
+| "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
@@ -55,7 +56,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 
 ```bash
 ./scripts/verify.sh            # 宿主测试
-./scripts/verify.sh il2cpp     # 宿主测试 + ENABLE_IL2CPP 条件编译分支
+./scripts/verify.sh il2cpp     # 宿主测试（含 tracker 真断言一趟）+ ENABLE_IL2CPP 条件编译分支
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```

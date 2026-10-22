@@ -271,6 +271,17 @@ namespace Next.Task.Tests
             Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
         }
 
+        // Tracking is opt-in (TaskTracker.Enabled) because it allocates per task; this fixture is the
+        // consumer that needs it. Without enabling it here the guard below would count zero forever.
+        bool previousTrackingEnabled;
+
+        [SetUp]
+        public void EnableTracking()
+        {
+            previousTrackingEnabled = Next.Tasks.TaskTracker.Enabled;
+            Next.Tasks.TaskTracker.Enabled = true;
+        }
+
         // Same guard as the EditMode fixture: a test that leaves tasks tracked should name itself,
         // not break the test that happens to run next.
         [TearDown]
@@ -278,6 +289,7 @@ namespace Next.Task.Tests
         {
             var pending = Next.Tasks.TaskTracker.Count;
             Next.Tasks.TaskTracker.Clear();
+            Next.Tasks.TaskTracker.Enabled = previousTrackingEnabled;
             Assert.AreEqual(0, pending,
                 "this test left tasks tracked: consume (GetResult/Forget) every task it creates");
         }

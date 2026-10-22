@@ -18,6 +18,39 @@ static partial class Tests
         if (!cond) failures++;
     }
 
+    /// <summary>A check that this build cannot make. Printed, never counted as a pass.</summary>
+    static void Skip(string name) => Console.WriteLine($"SKIP  {name}");
+
+    /// <summary>
+    /// "The tracker drained" can only be believed in a build where the tracker is compiled in.
+    /// TaskTracker.TrackActiveTask is [Conditional], so in the default host build these assertions used
+    /// to be compiled away and always passed; scripts/verify.sh runs a second pass with
+    /// NEXTTASK_TASK_TRACKING defined, where the same assertions actually measure something.
+    /// </summary>
+    static void MarkTrackerBaseline()
+    {
+#if NEXTTASK_TASK_TRACKING
+        trackerBaseline = TaskTracker.Snapshot().Count;
+#endif
+    }
+
+    static void CheckTrackerDrained(string what)
+    {
+#if NEXTTASK_TASK_TRACKING
+        var pending = TaskTracker.Snapshot().Count;
+        var leaked = pending - trackerBaseline;
+        // A negative delta means this scenario consumed something an earlier one left behind, which is
+        // fine; only entries this scenario added and failed to remove are a leak.
+        Check(leaked <= 0,
+            leaked <= 0
+                ? what
+                : $"{what} (this scenario leaked {leaked}; pending {pending}: {TaskTracker.DescribePending()})");
+        trackerBaseline = pending;
+#else
+        Skip($"{what} — NEXTTASK_TASK_TRACKING not defined: tracker calls are compiled out here");
+#endif
+    }
+
 
     static NextTask RunUntilComplete(NextTask task, int maxFrames = 100000)
     {
@@ -142,11 +175,40 @@ static partial class Tests
         throw new InvalidOperationException("boom");
     }
 
+    /// <summary>
+    /// Positive control for every "tracker drained" assertion below. Without it those checks are
+    /// unfalsifiable: if the tracker never registers anything, "count == 0" passes forever.
+    /// </summary>
+#if NEXTTASK_TASK_TRACKING
+    /// <summary>Entries present when the current scenario started; see MarkTrackerBaseline.</summary>
+    static int trackerBaseline;
+#endif
+
+    static void RunTrackerSelfCheck()
+    {
+#if NEXTTASK_TASK_TRACKING
+        TaskTracker.Enabled = true;
+        TaskTracker.Clear();
+
+        var source = AutoResetNextTaskCompletionSource<int>.Create();
+        Check(TaskTracker.Count >= 1, "positive control: creating a source registers a tracker entry");
+
+        var task = new NextTask<int>(source, source.Version);
+        source.TrySetResult(1);
+        task.GetAwaiter().GetResult();
+        Check(TaskTracker.Count == 0, $"positive control: consuming drains its own entry (got {TaskTracker.Count})");
+#else
+        Skip("tracker positive control — build without NEXTTASK_TASK_TRACKING compiles TrackActiveTask out");
+#endif
+    }
+
     internal static int Run()
     {
         // Initialize the real injection path over the stubbed player loop.
         var loop = PlayerLoop.GetCurrentPlayerLoop();
         PlayerLoopHelper.Initialize(ref loop);
+
+        RunTrackerSelfCheck();
 
         // 1. 100k Yield awaits: zero GC allocation.
         {
@@ -163,7 +225,13 @@ static partial class Tests
             HostLoop.Pump(100_500);
             long after = GC.GetAllocatedBytesForCurrentThread();
             Check(yieldLoopRan, "YieldLoop 100k completes");
+#if NEXTTASK_TASK_TRACKING
+            // With tracking compiled in, every task costs an Entry + WeakReference by design; the
+            // zero-allocation promise belongs to the shipping build, which the default pass measures.
+            Skip($"100k await Yield() GC alloc == 0 — tracking build allocates by design (measured {after - before})");
+#else
             Check(after - before == 0, $"100k await Yield() GC alloc == 0 (measured {after - before})");
+#endif
         }
 
         // 2. NextFrame timing.
@@ -206,6 +274,7 @@ static partial class Tests
 
         // 6. Cancellation: throw OCE, tracker drains to zero.
         {
+            MarkTrackerBaseline();
             using (var cts = new CancellationTokenSource())
             {
                 var flow = CanceledFlow(cts.Token);
@@ -214,7 +283,7 @@ static partial class Tests
                 HostLoop.Pump(2);
                 var ok = RunUntilComplete(flow).GetAwaiter().GetResult();
                 Check(!ok, "cancellation surfaces OperationCanceledException");
-                Check(TaskTracker.Snapshot().Count == 0, "tracker pending count == 0 after cancel");
+                CheckTrackerDrained("tracker pending count == 0 after cancel");
             }
         }
 
@@ -267,6 +336,7 @@ static partial class Tests
 
         // 11. Destroy cancellation.
         {
+            MarkTrackerBaseline();
             var go = new GameObject();
             var token = go.GetCancellationTokenOnDestroy();
             Check(!token.IsCancellationRequested, "destroy token initially active");
@@ -280,7 +350,7 @@ static partial class Tests
             try { RunUntilComplete(task).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { threw = true; }
             Check(threw, "destroyed-cancelled task throws OCE");
-            Check(TaskTracker.Snapshot().Count == 0, "tracker pending count == 0 after destroy-cancel");
+            CheckTrackerDrained("tracker pending count == 0 after destroy-cancel");
         }
 
         // 12. Pooled source: pending -> double-registration guard -> result -> reuse.
@@ -307,6 +377,7 @@ static partial class Tests
 
         // 13. AsyncOperation awaiter (completed event path), IEnumerator, WaitUntil.
         {
+            MarkTrackerBaseline();
             var op = new AsyncOperation();
             var task = AsyncOpFlow(op);
             HostLoop.Pump(1);
@@ -327,13 +398,14 @@ static partial class Tests
             Check(until.Status == NextTaskStatus.Pending && counter == 2, "WaitUntil keeps polling while false");
             HostLoop.Pump(1);
             Check(until.Status == NextTaskStatus.Succeeded && counter == 3, "WaitUntil completes when predicate true");
-            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after WaitUntil");
+            CheckTrackerDrained("tracker drained after WaitUntil");
         }
 
         // 14. A GetResult() on a still-pending source must be rejected without touching the pool.
         //     The live promise may still be awaited by its real consumer, so resetting or pooling
         //     it here corrupts that consumer's token and double-schedules the loop item.
         {
+            MarkTrackerBaseline();
             var task = NextTask.DelayFrame(3);
             bool rejected = false;
             try { task.GetAwaiter().GetResult(); }
@@ -342,7 +414,8 @@ static partial class Tests
             Check(task.Status == NextTaskStatus.Pending, "pending task is still pending after a rejected GetResult");
             RunUntilComplete(task);
             Check(task.Status == NextTaskStatus.Succeeded, "pending task still completes on the player loop after a rejected GetResult");
-            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after rejected GetResult + completion");
+            task.GetAwaiter().GetResult(); // consume: a completed-but-unconsumed task stays tracked by design
+            CheckTrackerDrained("tracker drained after rejected GetResult + completion");
 
             var source = AutoResetNextTaskCompletionSource<int>.Create();
             var manual = new NextTask<int>(source, source.Version);
@@ -366,6 +439,7 @@ static partial class Tests
 
         // 16. AsNextTask / AsAsyncUnitNextTask fast-path semantics.
         {
+            MarkTrackerBaseline();
             var slow = TypedDelay(2);
             var asTask = slow.AsNextTask();
             Check(asTask.Status == NextTaskStatus.Pending, "AsNextTask keeps pending status");
@@ -394,7 +468,7 @@ static partial class Tests
             RunUntilComplete(pendingUnitSource);
             Check(pendingUnit.Status == NextTaskStatus.Succeeded, "AsAsyncUnitNextTask reports Succeeded once the source completes");
             pendingUnit.GetAwaiter().GetResult();
-            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after AsNextTask/AsAsyncUnitNextTask flows");
+            CheckTrackerDrained("tracker drained after AsNextTask/AsAsyncUnitNextTask flows");
         }
 
         // 17. Destroy-cancel boundary: a token handed out before destroy must stay canceled, including
@@ -439,6 +513,7 @@ static partial class Tests
 
         // 19. Manual source completed from another thread: no corruption of a later rent.
         {
+            MarkTrackerBaseline();
             var source = AutoResetNextTaskCompletionSource<int>.Create();
             var task = new NextTask<int>(source, source.Version);
             int delivered = 0;
@@ -450,12 +525,13 @@ static partial class Tests
             worker.Join();
             Check(delivered == 1, "manual source continuation ran after cross-thread completion");
             Check(task.GetAwaiter().GetResult() == 42, "cross-thread completion delivers its value");
-            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after cross-thread completion");
+            CheckTrackerDrained("tracker drained after cross-thread completion");
         }
 
         // 20. A late callback that fires after its source was consumed and re-rented must be rejected
         //     by the token guard, never delivered to the new renter.
         {
+            MarkTrackerBaseline();
             var source = AutoResetNextTaskCompletionSource<int>.Create();
             var oldTask = new NextTask<int>(source, source.Version);
             var oldToken = source.Version;
@@ -481,7 +557,7 @@ static partial class Tests
             reused.TrySetResult(2);
             Check(newSink == 1, "the current renter's continuation still fires");
             Check(newTask.GetAwaiter().GetResult() == 2, "the reused instance delivers the new value only");
-            Check(TaskTracker.Snapshot().Count == 0, "tracker drained after reuse cycle");
+            CheckTrackerDrained("tracker drained after reuse cycle");
         }
 
         // 21. PlayerLoop statistics are opt-in: off by default, and they report real counts when on.

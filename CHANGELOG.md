@@ -28,6 +28,12 @@
 
 ### Added
 
+- `TaskTracker.Enabled` (default `false`): tracking is now opt-in, switched on by the Tracker window
+  while it is open and by tests that assert on it. In a player build the call sites stay compiled out.
+- `TaskTracker.DescribePending()`: names the pending entries (`Type#id`) so a leak report identifies
+  itself instead of only raising a count.
+- `scripts/verify.sh` runs a second host pass with `NEXTTASK_TASK_TRACKING` defined, where the
+  "tracker is empty" assertions actually measure something.
 - `NextTask.Forget()` / `NextTask<T>.Forget()`: deliberate fire-and-forget. Consumes the task
   deterministically, drains it from the tracker, and routes faults to
   `NextTaskScheduler.UnobservedTaskException` (previously only discovered at GC time).
@@ -65,6 +71,14 @@
 
 ### Changed
 
+- The tracker's "empty" assertions were unfalsifiable: `TrackActiveTask` is `[Conditional("UNITY_EDITOR")]`,
+  so in the host build every one of them was compiled away and passed without measuring anything. They now
+  run in a dedicated pass, are compared against a per-scenario baseline, and a positive control proves the
+  tracker registers at all. Verified by temporarily breaking `RemoveTracking`: 4 assertions go red.
+- Tracking no longer pins what it watches: entries are keyed by `ConditionalWeakTable` (weak keys) instead
+  of a strong-keyed dictionary. The strong keys kept every tracked-but-unconsumed task alive, which is why
+  enabling tracking broke the finalizer-based unobserved-exception test.
+- Unity EditMode / PlayMode fixtures enable tracking in `[SetUp]` and restore it in `[TearDown]`.
 - Unobserved exceptions are published on the player loop instead of on the finalizer thread.
 - Player-loop runner no longer runs user code under a lock, and reentrant pumps are no-ops;
   re-initialization reuses existing runners so queued work survives Editor play-mode re-entry.

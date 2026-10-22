@@ -11,7 +11,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "==> [1/4] host tests + ENABLE_IL2CPP conditional-compilation path"
+echo "==> [1/4] host tests + NEXTTASK_TASK_TRACKING pass + ENABLE_IL2CPP conditional-compilation path"
 ./scripts/verify.sh il2cpp
 
 echo
