@@ -1,0 +1,352 @@
+// Coroutine-bridge semantics (nested yields, yield instructions) and destroy-token behaviour.
+// Frame counts are compared against what Unity itself does for the same body; the numbers below
+// were measured in a real editor (2022.3, Time.captureDeltaTime = 1/60) and are recorded in
+// docs/COMPATIBILITY.md so a future change cannot quietly re-break them.
+#pragma warning disable CS1591
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+
+static partial class Tests
+{
+    const int MaxPumps = 500;
+
+    /// <summary>Drive a coroutine through the awaiter until it settles; one pump == one frame.</summary>
+    static int PumpsUntilCompleted(IEnumerator enumerator)
+    {
+        var awaiter = enumerator.GetAwaiter();
+        var pumps = 0;
+        while (!awaiter.IsCompleted)
+        {
+            if (++pumps > MaxPumps) return -1;
+            HostLoop.Pump();
+        }
+        awaiter.GetResult(); // consume: a completed-but-unconsumed task stays tracked by design
+        return pumps;
+    }
+
+    /// <summary>Pump until the task settles; returns the number of pumps (one pump == one frame).</summary>
+    static int PumpsToSettle(NextTask task)
+    {
+        var pumps = 0;
+        while (task.Status == NextTaskStatus.Pending)
+        {
+            if (++pumps > MaxPumps) return -1;
+            HostLoop.Pump();
+        }
+        return pumps;
+    }
+
+    static int RunUnityAwaiterSemantics()
+    {
+        // 40. The baseline offset: our first MoveNext runs on the frame after creation, Unity starts
+        //     a coroutine inside the frame it is started, so every frame count here is Unity's + 1.
+        //     Measuring the offset on a plain body keeps the nested assertions honest.
+        var baseline = PumpsUntilCompleted(ThreeNulls());
+        Check(baseline == 4, $"3x 'yield return null' takes 4 pumps (Unity: 3; got {baseline})");
+
+        // 41. Nested coroutine: driven to completion, not collapsed into one frame.
+        {
+            var pumps = PumpsUntilCompleted(OuterWithNested());
+            Check(pumps == 6, $"nested 'yield return Inner3()' waits for the child (Unity: 5; got {pumps})");
+            Check(pumps - baseline == 2, $"nesting costs the same deltas as Unity (got {pumps - baseline}, Unity 2)");
+        }
+
+        // 42. Two levels of nesting: the whole stack is driven, and each level's nulls are honoured.
+        {
+            var pumps = PumpsUntilCompleted(OuterWithNestedMid());
+            Check(pumps == 6, $"two-level nesting waits for the innermost (Unity: 5; got {pumps})");
+        }
+
+        // 43. WaitForSeconds must wait for the time, not one frame. 0.1s at a fixed 16ms tick means
+        //     the deadline lands 8 pumps in (encounter tick + 7 ticks of clock).
+        {
+            var pumps = PumpsUntilCompleted(WaitOneTenth());
+            Check(pumps == 8, $"WaitForSeconds(0.1) waits real time (Unity: 7; got {pumps})");
+            Check(pumps != 2, "WaitForSeconds is not collapsed into a single frame");
+        }
+
+        // 44. WaitForSecondsRealtime is honoured too (it is a CustomYieldInstruction in Unity, so this
+        //     also proves custom instructions are polled instead of skipped).
+        {
+            var pumps = PumpsUntilCompleted(WaitRealtimeTenth());
+            Check(pumps == 8, $"WaitForSecondsRealtime(0.1) waits real time (got {pumps})");
+        }
+
+        // 45. A custom yield instruction is polled once per frame and blocks the coroutine while
+        //     keepWaiting stays true.
+        {
+            var instruction = new PollCountedYield(truPolls: 2);
+            var pumps = PumpsUntilCompleted(AwaitCustom(instruction));
+            Check(pumps == 4, $"a custom yield instruction is polled each frame (got {pumps})");
+            Check(instruction.Polls == 3, $"keepWaiting is polled once per frame while pending (got {instruction.Polls})");
+        }
+
+        // 46. An already-finished custom instruction still costs one frame, which is what Unity's
+        //     WaitUntil(predicate already true) does (measured: 2 frames).
+        {
+            var pumps = PumpsUntilCompleted(AwaitCustom(new PollCountedYield(truPolls: 0)));
+            Check(pumps == 2, $"a ready custom instruction resumes on the next frame (Unity: 2; got {pumps})");
+            Check(pumps != 1, "a custom instruction is never evaluated in the frame it is yielded");
+        }
+
+        // 47. Marker instructions that we can only approximate must not throw and must not complete
+        //     in the yielding frame.
+        {
+            var pumps = PumpsUntilCompleted(AwaitEndOfFrame());
+            Check(pumps == 2, $"WaitForEndOfFrame waits at least one frame (got {pumps})");
+            var fixedPumps = PumpsUntilCompleted(AwaitFixedUpdate());
+            Check(fixedPumps == 2, $"WaitForFixedUpdate waits at least one frame (got {fixedPumps})");
+        }
+
+        // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently
+        //     mistiming: the coroutine faults with NotSupportedException.
+        {
+            var awaiter = AwaitUnknownInstruction().GetAwaiter();
+            var pumps = 0;
+            while (!awaiter.IsCompleted)
+            {
+                if (++pumps > MaxPumps) break;
+                HostLoop.Pump();
+            }
+            Console.WriteLine($"       settled after {pumps} pump(s)");
+            Exception fault = null;
+            try { awaiter.GetResult(); }
+            catch (Exception ex) { fault = ex; }
+            Check(fault is NotSupportedException, $"an unresolvable yield instruction faults with NotSupportedException (got {fault?.GetType().Name ?? "none"})");
+        }
+
+        // 49. Cancelling a nested coroutine unwinds the whole stack: every level is disposed, innermost
+        //     first, so `finally` blocks run in the same order Unity runs them.
+        {
+            var log = new List<string>();
+            var outer = new DisposableEnumerator("outer", 1, log, child: new DisposableEnumerator("inner", 100, log, child: null));
+            using var cts = new CancellationTokenSource();
+            var task = outer.WithCancellation(cts.Token);
+
+            HostLoop.Pump(4); // let the stack push both levels
+            Check(log.Count == 0, $"nothing is disposed while the coroutine runs (got {log.Count})");
+
+            cts.Cancel();
+            PumpsToSettle(task);
+            Check(task.Status == NextTaskStatus.Canceled, $"a canceled nested coroutine is canceled (got {task.Status})");
+            Check(log.Count == 2 && log[0] == "inner" && log[1] == "outer",
+                $"the stack is disposed innermost first (got [{string.Join(", ", log)}])");
+        }
+
+        // 50. A nested coroutine that finishes on its own leaves no enumerator behind and succeeds.
+        {
+            var log = new List<string>();
+            var outer = new DisposableEnumerator("outer", 2, log, child: new DisposableEnumerator("inner", 1, log, child: null));
+            var task = outer.WithCancellation(CancellationToken.None);
+            PumpsToSettle(task);
+            Check(task.Status == NextTaskStatus.Succeeded, $"a nested coroutine that finishes succeeds (got {task.Status})");
+            Check(log.Count == 0, "normal completion does not dispose the enumerators (only cancellation does)");
+        }
+
+        // 51. The stack is reset when the promise is reused from the pool: a later, unrelated coroutine
+        //     must not inherit a previous tenant's pending wait.
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                var first = PumpsUntilCompleted(WaitOneTenth());
+                Check(first == 8, $"pooled reuse #{i} keeps the time wait (got {first})");
+                var second = PumpsUntilCompleted(ThreeNulls());
+                Check(second == 4, $"pooled reuse #{i} does not inherit a pending wait (got {second})");
+            }
+        }
+
+        RunDestroyTokenSemantics();
+        return failures;
+    }
+
+    // ---- destroy token ----
+
+    static void RunDestroyTokenSemantics()
+    {
+        // 52. A token read from a live object is stable and active.
+        {
+            var go = new GameObject();
+            var first = go.GetCancellationTokenOnDestroy();
+            var second = go.GetCancellationTokenOnDestroy();
+            Check(!first.IsCancellationRequested, "a live object's destroy token is active");
+            Check(first == second, "the destroy token is stable across reads");
+        }
+
+        // 53. Reading the token *after* the object is destroyed must hand back a canceled token.
+        //     Unity's fake-null makes `gameObject == null` true here, which used to throw
+        //     ArgumentNullException — and a task started with the resurrected token then leaked.
+        {
+            var go = new GameObject();
+            var token = go.GetCancellationTokenOnDestroy();
+            go.SimulateDestroy();
+
+            Check(token.IsCancellationRequested, "a token captured before destroy is canceled");
+
+            var afterDestroy = default(CancellationToken);
+            var threw = false;
+            try { afterDestroy = go.GetCancellationTokenOnDestroy(); }
+            catch (Exception ex) { threw = true; Console.WriteLine($"       threw {ex.GetType().Name}"); }
+            Check(!threw, "reading the destroy token of a destroyed object does not throw");
+            Check(afterDestroy.IsCancellationRequested, "the token read after destroy is already canceled");
+
+            // A task started with it must not run: that is the leak this closes.
+            var task = NextTask.DelayFrame(1, PlayerLoopTiming.Update, afterDestroy);
+            PumpsToSettle(task);
+            Check(task.Status == NextTaskStatus.Canceled, $"a task started after destroy is canceled (got {task.Status})");
+        }
+
+        // 54. Same for the Component overload, which must not touch `gameObject` on a dead component
+        //     (the stub throws MissingReferenceException there, exactly like Unity).
+        {
+            var go = new GameObject();
+            var behaviour = go.AddComponent<Behaviour>();
+            var token = behaviour.GetCancellationTokenOnDestroy();
+            Check(!token.IsCancellationRequested, "a live component's destroy token is active");
+
+            go.SimulateDestroy();
+            Check(token.IsCancellationRequested, "a component token is canceled when its object is destroyed");
+
+            var threw = false;
+            var afterDestroy = default(CancellationToken);
+            try { afterDestroy = behaviour.GetCancellationTokenOnDestroy(); }
+            catch (Exception ex) { threw = true; Console.WriteLine($"       threw {ex.GetType().Name}: {ex.Message}"); }
+            Check(!threw, "reading a destroyed component's token does not throw");
+            Check(afterDestroy.IsCancellationRequested, "the component token read after destroy is canceled");
+        }
+
+        // 55. A real null reference is still a programming error, not a silent canceled token.
+        {
+            var goThrew = false;
+            try { ((GameObject)null).GetCancellationTokenOnDestroy(); }
+            catch (ArgumentNullException) { goThrew = true; }
+            Check(goThrew, "a null GameObject still throws ArgumentNullException");
+
+            var componentThrew = false;
+            try { ((Component)null).GetCancellationTokenOnDestroy(); }
+            catch (ArgumentNullException) { componentThrew = true; }
+            Check(componentThrew, "a null Component still throws ArgumentNullException");
+        }
+    }
+
+    // ---- bodies under test ----
+
+    static IEnumerator ThreeNulls()
+    {
+        yield return null;
+        yield return null;
+        yield return null;
+    }
+
+    static IEnumerator OuterWithNested()
+    {
+        yield return null;
+        yield return InnerThreeNulls();
+        yield return null;
+    }
+
+    static IEnumerator OuterWithNestedMid()
+    {
+        yield return null;
+        yield return MidLevel();
+        yield return null;
+    }
+
+    static IEnumerator MidLevel()
+    {
+        yield return InnerThreeNulls();
+    }
+
+    static IEnumerator InnerThreeNulls()
+    {
+        yield return null;
+        yield return null;
+        yield return null;
+    }
+
+    static IEnumerator WaitOneTenth()
+    {
+        yield return new WaitForSeconds(0.1f);
+    }
+
+    static IEnumerator WaitRealtimeTenth()
+    {
+        yield return new WaitForSecondsRealtime(0.1f);
+    }
+
+    static IEnumerator AwaitCustom(CustomYieldInstruction instruction)
+    {
+        yield return instruction;
+    }
+
+    static IEnumerator AwaitEndOfFrame()
+    {
+        yield return new WaitForEndOfFrame();
+    }
+
+    static IEnumerator AwaitFixedUpdate()
+    {
+        yield return new WaitForFixedUpdate();
+    }
+
+    static IEnumerator AwaitUnknownInstruction()
+    {
+        yield return new UnsupportedYieldInstruction();
+    }
+
+    /// <summary>Stand-in for an engine yield instruction we cannot interpret.</summary>
+    sealed class UnsupportedYieldInstruction : YieldInstruction { }
+
+    /// <summary>Custom instruction whose keepWaiting is true for the first <c>truPolls</c> polls.</summary>
+    sealed class PollCountedYield : CustomYieldInstruction
+    {
+        readonly int truePolls;
+        public int Polls { get; private set; }
+
+        public PollCountedYield(int truPolls) => truePolls = truPolls;
+
+        public override bool keepWaiting => ++Polls <= truePolls;
+    }
+
+    /// <summary>
+    /// Coroutine double: runs its own frames, then its child's, and records Dispose order. Implements
+    /// IDisposable because compiler-generated iterators do — that is how the bridge reaches `finally`.
+    /// </summary>
+    sealed class DisposableEnumerator : IEnumerator, IDisposable
+    {
+        readonly string name;
+        readonly int frames;
+        readonly List<string> log;
+        readonly IEnumerator child;
+        int step;
+        bool childYielded;
+
+        public DisposableEnumerator(string name, int frames, List<string> log, IEnumerator child)
+        {
+            this.name = name;
+            this.frames = frames;
+            this.log = log;
+            this.child = child;
+        }
+
+        public object Current { get; private set; }
+
+        // Runs its own `frames` null yields, then yields the child once, then finishes — the same shape
+        // as a coroutine that awaits a nested coroutine.
+        public bool MoveNext()
+        {
+            Current = null;
+            if (step < frames) { step++; return true; }
+            if (!childYielded && child != null) { childYielded = true; Current = child; return true; }
+            return false;
+        }
+
+        public void Reset() { }
+
+        public void Dispose() => log.Add(name);
+    }
+}

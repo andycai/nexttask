@@ -1,0 +1,38 @@
+# Agent Note: 协程桥接的 yield 语义
+
+Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
+
+## 问题
+
+`await someEnumerator` 的 promise 每 tick 只调一次 `IEnumerator.MoveNext()`，从不读 `Current`。于是：
+
+- `yield return OtherCoroutine()` 被当成一帧：子协程的 `yield` 全部丢失，父协程在下一步就继续；
+- `yield return new WaitForSeconds(1)` 与 `yield return null` 无法区分，时序静默错 1 秒；
+- `yield return customYieldInstruction` 的 `keepWaiting` 从未被轮询。
+
+宿主探针实测（修前）：外层 `null + 内部 5 帧 + null` 只用 2 帧就结束，Unity 需要 7 帧。
+
+## 决策
+
+照 Unity 的调度实现，而不是照直觉：
+
+1. 维护一个嵌套 `IEnumerator` 栈，子协程被推到栈顶后先被驱动，父协程不前进。
+2. `yield return null` 恰好占一个 tick；时间等待用**绝对时间戳比较**（`Time.timeAsDouble`），不累加 delta。
+3. 判断顺序固定为 `CustomYieldInstruction` → `IEnumerator` → `WaitForSeconds` → 阶段标记 → 未知值。`CustomYieldInstruction` 必须排在 `IEnumerator` 前，因为它本身就是 `IEnumerator`。
+4. `WaitForSeconds` 只能读私有字段 `m_Seconds`（Unity 无公开访问器）。读不到时抛 `NotSupportedException`。
+5. 取消时由内向外 `Dispose` 整个栈，每层 `finally` 都执行。
+6. 帧数对照 Unity 2022.3 实测（`Time.captureDeltaTime = 1/60`），数字与唯一的已知偏差记在 [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)：我们统一比 Unity 晚 1 帧开始（首次 `MoveNext` 在创建后的下一 tick），因此断言比较的是**相对同一基线的增量**；例外是“子协程第一步就结束”时 Unity 多花 1 帧而我不留。
+
+## 曾考虑的替代方案
+
+- **保持原样 + 文档警告**：这是 UniTask 的行为，文档里写清楚即可。否决：`README` 里的示例 `await transform.MoveCoroutine()` 正好踩着这个坑，`WaitForSeconds` 静默变一帧是正确性缺陷，不是风格选择。
+- **读不到 `m_Seconds` 时降级为一帧 + `Debug.LogWarning`**：否决。静默降级正是原缺陷的形态；“看起来在跑、时序是错的”比直接失败更难查。因此选择 `NotSupportedException`，把失败留给调用栈。
+- **自己维护一套协程调度表（不注入 player loop）**：否决，会与现有 `LoopPromise` 生命周期、池化和取消语义分叉。
+- **精确复刻 Unity 的“首步即结束多一帧”**：否决。这是引擎内部队列行为的产物，复刻它只会让代码更脆；我们早一帧恢复，方向上是更快而不是更慢。
+
+## 后果
+
+- `Runtime/UnityAwaiters.cs::EnumeratorPromise` 成为唯一的 yield 解释点：新增引擎指令只改这里。
+- 反射读 `m_Seconds` 每次 `WaitForSeconds` yield 装箱一个 `float`（不是每帧）；字段被裁剪时行为是明确失败。
+- `WaitForEndOfFrame` / `WaitForFixedUpdate` 按“至少一个 tick”近似，不承诺“渲染之后”——该边界仍标为 `猜测`，见 [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)。
+- 拒行器（执行者）：宿主 `src/NextTask.NetCoreTests/Tests.UnityAwaiters.cs` 钉死 tick 数；PlayMode `EnumeratorSemanticsTests` 在同一帧序里同时跑 Unity 协程与我们的 `await` 并比较。改语义必须同时改这两处。

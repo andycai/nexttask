@@ -1,0 +1,228 @@
+#pragma warning disable CS1591
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Threading;
+using NUnit.Framework;
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.TestTools;
+
+namespace Next.Task.Tests
+{
+    /// <summary>
+    /// Semantics of the coroutine bridge, checked against the engine rather than against our own
+    /// expectations: each test measures what Unity's own coroutine does with the same body and
+    /// compares. Frame counts are pinned with Time.captureDeltaTime so a batchmode run (where the
+    /// per-frame delta is microseconds) cannot turn a time assertion into a frame-count lottery.
+    /// </summary>
+    public class EnumeratorSemanticsTests
+    {
+        const float FixedDelta = 1f / 60f;
+
+        /// <summary>Our promise starts its first MoveNext on the tick after creation, while Unity starts a
+        /// coroutine inside the frame it is started. Every comparison carries that one-frame offset.</summary>
+        const int StartOffset = 1;
+
+        [SetUp]
+        public void PinDelta() => Time.captureDeltaTime = FixedDelta;
+
+        [TearDown]
+        public void RestoreDelta() => Time.captureDeltaTime = 0f;
+
+        [UnityTest]
+        public IEnumerator NestedCoroutine_IsDrivenToCompletion()
+        {
+            var unityFrames = -1;
+            yield return MeasureUnityFrames(NestedBody(), f => unityFrames = f);
+
+            var ourFrames = -1;
+            yield return MeasureOurFrames(NestedBody(), f => ourFrames = f);
+
+            Debug.Log($"MEASURED nested: unity={unityFrames} ours={ourFrames}");
+            Assert.Greater(unityFrames, 3, "the body is genuinely more than three frames long");
+            Assert.Greater(ourFrames, 3, "a nested coroutine must not be collapsed into a frame");
+            Assert.AreEqual(unityFrames + StartOffset, ourFrames,
+                $"nested coroutine frames: ours {ourFrames}, Unity {unityFrames}");
+        }
+
+        [UnityTest]
+        public IEnumerator WaitForSeconds_WaitsForItsDuration()
+        {
+            // Proves the private m_Seconds reflection path works against the real type.
+            var unityFrames = -1;
+            yield return MeasureUnityFrames(WaitSecondsBody(), f => unityFrames = f);
+
+            var ourFrames = -1;
+            yield return MeasureOurFrames(WaitSecondsBody(), f => ourFrames = f);
+
+            Debug.Log($"MEASURED waitforseconds(0.1): unity={unityFrames} ours={ourFrames}");
+            Assert.Greater(unityFrames, 2, "the body is genuinely longer than three frames");
+            Assert.Greater(ourFrames, 2, "a WaitForSeconds must not become a single frame");
+            Assert.AreEqual(unityFrames + StartOffset, ourFrames,
+                $"WaitForSeconds(0.1) frames: ours {ourFrames}, Unity {unityFrames}");
+        }
+
+        [UnityTest]
+        public IEnumerator CustomYieldInstruction_IsPolledWhileKeepWaiting()
+        {
+            var polls = 0;
+            var frames = -1;
+            yield return MeasureOurFrames(WaitUntilBody(() => ++polls >= 3), f => frames = f);
+
+            Assert.AreEqual(3, polls, "keepWaiting is polled once per frame until it turns false");
+            Assert.GreaterOrEqual(frames, 3, "the coroutine waits for the instruction, not one frame");
+        }
+
+        [UnityTest]
+        public IEnumerator PhaseMarkers_DoNotHangWithoutRendering()
+        {
+            // WaitForEndOfFrame never completes inside a batchmode coroutine; the bridge treats the
+            // markers as "next tick", which must work with and without a renderer.
+            var outer = -1;
+            yield return MeasureOurFrames(EndOfFrameBody(), f => outer = f);
+            Assert.GreaterOrEqual(outer, 1, "WaitForEndOfFrame resumes on a later frame");
+
+            var fixedUpdate = -1;
+            yield return MeasureOurFrames(FixedUpdateBody(), f => fixedUpdate = f);
+            Assert.GreaterOrEqual(fixedUpdate, 1, "WaitForFixedUpdate resumes on a later frame");
+        }
+
+        [UnityTest]
+        public IEnumerator Cancellation_UnwindsTheNestedStack()
+        {
+            var log = new List<string>();
+            var body = OuterWithFinally(log);
+            using var cts = new CancellationTokenSource();
+            var task = body.WithCancellation(cts.Token);
+
+            for (var i = 0; i < 3; i++) yield return null;
+            Assert.AreEqual(0, log.Count, "nothing is disposed while the coroutine runs");
+
+            cts.Cancel();
+            while (task.Status == NextTaskStatus.Pending) yield return null;
+
+            Assert.AreEqual(NextTaskStatus.Canceled, task.Status);
+            CollectionAssert.AreEqual(new[] { "inner", "outer" }, log,
+                "every level's finally runs, innermost first");
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+        }
+
+        [UnityTest]
+        public IEnumerator CompletedCoroutine_RunsFinallyBlocks()
+        {
+            var log = new List<string>();
+            var task = CompletedBody(log).WithCancellation(CancellationToken.None);
+            while (task.Status == NextTaskStatus.Pending) yield return null;
+
+            Assert.AreEqual(NextTaskStatus.Succeeded, task.Status);
+            Assert.AreEqual("done", string.Join(",", log), "a coroutine that ends still runs its finally block");
+            task.GetAwaiter().GetResult();
+        }
+
+        // ---- measurement helpers ----
+
+        static IEnumerator MeasureUnityFrames(IEnumerator body, Action<int> report)
+        {
+            var host = new GameObject("coroutine-measure");
+            try
+            {
+                var runner = host.AddComponent<CoroutineHost>();
+                yield return null;
+                var start = Time.frameCount;
+                yield return runner.StartCoroutine(body);
+                report(Time.frameCount - start);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
+        static IEnumerator MeasureOurFrames(IEnumerator body, Action<int> report)
+        {
+            yield return null;
+            var start = Time.frameCount;
+            var task = body.WithCancellation(CancellationToken.None);
+            while (task.Status == NextTaskStatus.Pending) yield return null;
+            report(Time.frameCount - start);
+            task.GetAwaiter().GetResult();
+        }
+
+        /// <summary>Needs a MonoBehaviour: StartCoroutine lives there, not on the test fixture.</summary>
+        sealed class CoroutineHost : MonoBehaviour { }
+
+        // ---- bodies ----
+
+        static IEnumerator NestedBody()
+        {
+            yield return null;
+            yield return InnerThreeFrames();
+            yield return null;
+        }
+
+        static IEnumerator InnerThreeFrames()
+        {
+            yield return null;
+            yield return null;
+            yield return null;
+        }
+
+        static IEnumerator WaitSecondsBody()
+        {
+            yield return new WaitForSeconds(0.1f);
+        }
+
+        static IEnumerator WaitUntilBody(Func<bool> until)
+        {
+            yield return new WaitUntil(until);
+        }
+
+        static IEnumerator EndOfFrameBody()
+        {
+            yield return new WaitForEndOfFrame();
+        }
+
+        static IEnumerator FixedUpdateBody()
+        {
+            yield return new WaitForFixedUpdate();
+        }
+
+        static IEnumerator OuterWithFinally(List<string> log)
+        {
+            try
+            {
+                yield return InnerWithFinally(log);
+            }
+            finally
+            {
+                log.Add("outer");
+            }
+        }
+
+        static IEnumerator InnerWithFinally(List<string> log)
+        {
+            try
+            {
+                while (true) yield return null;
+            }
+            finally
+            {
+                log.Add("inner");
+            }
+        }
+
+        static IEnumerator CompletedBody(List<string> log)
+        {
+            try
+            {
+                yield return InnerThreeFrames();
+            }
+            finally
+            {
+                log.Add("done");
+            }
+        }
+    }
+}

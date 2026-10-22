@@ -16,6 +16,9 @@
 
 - [2026-10-21｜缺陷] **测试污染全局 tracker：** 取消/放弃类测试留下未消费任务，打挂后续用例的 tracker 断言（已发生两次） -> EditMode 加 `[TearDown]` 断言 `TaskTracker.Count == 0` ｜ 执行者: test
 - [2026-10-21｜用户纠正] **测量方式错当成结论：** 管道后取 `$?` 得到的是 `tail` 的状态；`timeout` 在 macOS 不存在，导致"解析失败"是假的 -> 退出码单独取或读 `${PIPESTATUS[0]}`，探针先自证可用 ｜ 执行者: doc
+- [2026-10-22｜缺陷] **fake-null 当成真 null：** `== null` 判空把已销毁对象当成调用错误抛 ArgumentNullException，销毁后启动的任务泄漏 -> 先 `(object)x == null` 认真 null，再 `x == null` 认已销毁、返回已取消 token ｜ 执行者: test
+- [2026-10-22｜缺陷] **把 `yield` 当成一帧：** `await IEnumerator` 只调 `MoveNext()` 不看 `Current`，嵌套协程与 `WaitForSeconds` 被静默压成一帧 -> 协程语义对着引擎量：PlayMode 里同一条协程分别交给 Unity 协程与我们的 await 再比帧数 ｜ 执行者: test
+- [2026-10-22｜命令失败] **batchmode 里的假基准：** `-batchmode -nographics` 下真实 `WaitForEndOfFrame` 永不返回，且帧 delta 只有几十微秒 -> 按帧断言前设 `Time.captureDeltaTime`，且不拿 `WaitForEndOfFrame` 当基准 ｜ 执行者: test
 
 ## 什么时候写
 

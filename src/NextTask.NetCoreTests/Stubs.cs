@@ -10,15 +10,45 @@ namespace UnityEngine
     public class Object
     {
         public string name;
-        public static bool operator ==(Object a, Object b) => ReferenceEquals(a, b);
-        public static bool operator !=(Object a, Object b) => !ReferenceEquals(a, b);
-        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+
+        // Test-only: mirrors Unity's "fake null" — a destroyed object compares equal to null while
+        // the reference is still non-null. Code that guards `if (x == null)` must therefore also be
+        // tested against a destroyed-but-referenced instance, not just a real null.
+        internal bool destroyedByStub;
+
+        static bool IsNull(Object o) => ReferenceEquals(o, null) || o.destroyedByStub;
+
+        public static bool operator ==(Object a, Object b)
+        {
+            var aNull = IsNull(a);
+            var bNull = IsNull(b);
+            if (aNull || bNull) return aNull && bNull;
+            return ReferenceEquals(a, b);
+        }
+
+        public static bool operator !=(Object a, Object b) => !(a == b);
+
+        public override bool Equals(object obj) => obj is Object other && this == other;
+
         public override int GetHashCode() => base.GetHashCode();
     }
 
     public class Component : Object
     {
-        public GameObject gameObject { get; internal set; }
+        GameObject owner;
+
+        // Unity throws MissingReferenceException when a destroyed component's gameObject is read.
+        // Keeping that here means a test can prove our code checks the component first instead of
+        // walking into a dead object.
+        public GameObject gameObject
+        {
+            get
+            {
+                if (this == null) throw new InvalidOperationException("MissingReferenceException: the component was destroyed");
+                return owner;
+            }
+            internal set => owner = value;
+        }
         public T GetComponent<T>() where T : Component => gameObject != null ? gameObject.GetComponent<T>() : null;
         public bool TryGetComponent<T>(out T component) where T : Component
         {
@@ -53,13 +83,16 @@ namespace UnityEngine
             return component != null;
         }
 
-        // test-only: simulate engine destroy (calls OnDestroy via reflection).
+        // test-only: simulate engine destroy (calls OnDestroy via reflection, then makes the object —
+        // and its components — compare equal to null the way Unity does).
         public void SimulateDestroy()
         {
             foreach (var c in components)
             {
                 c.GetType().GetMethod("OnDestroy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(c, null);
             }
+            destroyedByStub = true;
+            foreach (var c in components) c.destroyedByStub = true;
             components.Clear();
         }
     }
@@ -100,7 +133,46 @@ namespace UnityEngine
         public static int frameCount;
         public static float deltaTime;
         public static float unscaledDeltaTime;
+
+        // Double-precision clocks: delay/deadline maths compares absolute timestamps instead of
+        // accumulating float deltas, so a long wait cannot drift and a dropped frame cannot shrink it.
+        public static double timeAsDouble;
+        public static double unscaledTimeAsDouble;
+        public static double realtimeSinceStartupAsDouble;
     }
+
+    /// <summary>Base class of the built-in (engine-supplied) yield instructions.</summary>
+    public class YieldInstruction { }
+
+    public class WaitForSeconds : YieldInstruction
+    {
+        // Same shape as the real type: no public accessor, so a coroutine bridge has to read the
+        // private field. Kept private here so the host tests exercise that exact path.
+        readonly float m_Seconds;
+        public WaitForSeconds(float seconds) => m_Seconds = seconds;
+    }
+
+    public class WaitForSecondsRealtime : CustomYieldInstruction
+    {
+        // Real Unity starts the deadline when the instruction is first evaluated; starting it in the
+        // constructor keeps the host loop deterministic (one frame of difference at most) while still
+        // going through the same keepWaiting poll the bridge uses for every custom instruction.
+        readonly double waitUntil;
+
+        public float waitTime { get; set; }
+
+        public WaitForSecondsRealtime(float time)
+        {
+            waitTime = time;
+            waitUntil = Time.realtimeSinceStartupAsDouble + time;
+        }
+
+        public override bool keepWaiting => Time.realtimeSinceStartupAsDouble < waitUntil;
+    }
+
+    public class WaitForEndOfFrame : YieldInstruction { }
+
+    public class WaitForFixedUpdate : YieldInstruction { }
 
     public class AsyncOperation : Object
     {

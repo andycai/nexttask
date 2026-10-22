@@ -8,17 +8,32 @@ namespace Next.Tasks
 {
     public static class CancellationTokenExtensions
     {
+        // Shared, allocation-free token for "this object is already gone".
+        static readonly CancellationToken CanceledToken = new CancellationToken(canceled: true);
+
         /// <summary>CancellationToken that is canceled when the GameObject is destroyed.</summary>
         public static CancellationToken GetCancellationTokenOnDestroy(this GameObject gameObject)
         {
-            if (gameObject == null) throw new ArgumentNullException(nameof(gameObject));
+            // A real null is a caller bug. A destroyed-but-referenced object is Unity's fake null: it
+            // compares equal to null while the reference is still alive. The two cases must be treated
+            // apart — throwing for the second one is what used to leak every task started after a
+            // destroy (and is exactly what UniTask avoids by returning an already-canceled token).
+            if ((object)gameObject == null) throw new ArgumentNullException(nameof(gameObject));
+            if (gameObject == null) return CanceledToken;
             return GetCanceller(gameObject).Token;
         }
 
         public static CancellationToken GetCancellationTokenOnDestroy(this Component component)
         {
-            if (component == null) throw new ArgumentNullException(nameof(component));
-            return GetCanceller(component.gameObject).Token;
+            if ((object)component == null) throw new ArgumentNullException(nameof(component));
+            // Checked before touching `gameObject`: reading it on a dead component throws
+            // MissingReferenceException in Unity, which would surface as a random crash instead of a
+            // canceled token.
+            if (component == null) return CanceledToken;
+
+            var gameObject = component.gameObject;
+            if (gameObject == null) return CanceledToken;
+            return GetCanceller(gameObject).Token;
         }
 
         static GameObjectDestroyCanceller GetCanceller(GameObject gameObject)

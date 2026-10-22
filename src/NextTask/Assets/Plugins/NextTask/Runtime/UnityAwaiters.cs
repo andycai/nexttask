@@ -224,14 +224,36 @@ namespace Next.Tasks
         }
 
         // IEnumerator / CustomYieldInstruction have no completion event; poll via player loop.
+        //
+        // `yield return` of a nested coroutine or an instruction used to be ignored: the promise called
+        // MoveNext() once per tick and never looked at Current, so a nested coroutine's own yields and a
+        // WaitForSeconds(1) both collapsed into a single frame. Unity does not do that, so neither do we:
+        //   * a nested IEnumerator is pushed onto a stack and driven before its parent advances;
+        //   * `yield return null` costs exactly one tick;
+        //   * a CustomYieldInstruction is polled once per tick (WaitForSecondsRealtime is one);
+        //   * WaitForSeconds waits on the game clock for its duration;
+        //   * anything we cannot interpret fails loudly instead of silently mistiming.
+        // Frame accounting was measured against Unity 2022.3 (see docs/COMPATIBILITY.md). The one known
+        // deviation: a child that finishes on its very first step does not cost Unity's extra frame, so
+        // we resume one frame earlier in that degenerate case.
         sealed class EnumeratorPromise : LoopPromise<EnumeratorPromise, AsyncUnit>
         {
-            IEnumerator enumerator;
+            enum WaitKind { None, Frame, Custom, GameTime }
+
+            // Scratch buffer, reused across rentals. Deep nesting grows it only while it lasts.
+            IEnumerator[] stack = new IEnumerator[4];
+            int depth; // live enumerators; stack[depth - 1] is the innermost
+
+            WaitKind waitKind;
+            int waitFrames;
+            double waitDeadline;
+            CustomYieldInstruction customWait;
 
             public static INextTaskSource Create(IEnumerator enumerator, CancellationToken cancellationToken, out short token)
             {
                 var result = Rent();
-                result.enumerator = enumerator;
+                result.stack[0] = enumerator;
+                result.depth = 1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, result);
                 token = result.core.Version;
@@ -240,33 +262,156 @@ namespace Next.Tasks
 
             // Cancellation is checked before MoveNext on purpose: after the caller gives up we must not
             // run one more step of user code, and we cannot know whether that step would have ended the
-            // coroutine. Disposing stops it the way Unity does, so `finally` blocks still run.
-            protected override void OnCancellationRequested()
-            {
-                var target = enumerator;
-                enumerator = null;
-                (target as IDisposable)?.Dispose();
-            }
+            // coroutine. The whole stack is unwound innermost-first, the way Unity stops a coroutine, so
+            // every level's `finally` blocks run.
+            protected override void OnCancellationRequested() => ReleaseStack(dispose: true);
 
             protected override bool MoveNextCore()
             {
-                if (enumerator == null) return false;
+                if (depth == 0) return false;
 
                 try
                 {
-                    if (enumerator.MoveNext()) return true;
+                    // 1. Consume the wait this promise is parked on. Time waits compare absolute
+                    //    timestamps, so a long wait cannot drift and a dropped frame cannot shorten it.
+                    switch (waitKind)
+                    {
+                        case WaitKind.Frame:
+                            if (--waitFrames > 0) return true;
+                            break;
+                        case WaitKind.Custom:
+                            if (customWait.keepWaiting) return true;
+                            break;
+                        case WaitKind.GameTime:
+                            if (Time.timeAsDouble < waitDeadline) return true;
+                            break;
+                    }
+                    waitKind = WaitKind.None;
+                    customWait = null;
+
+                    // 2. Drive the innermost enumerator. A child that finishes hands control back to its
+                    //    parent in this same tick (Unity does the same; measured, not assumed).
+                    while (true)
+                    {
+                        var current = stack[depth - 1];
+                        if (!current.MoveNext())
+                        {
+                            stack[--depth] = null;
+                            if (depth == 0)
+                            {
+                                core.TrySetResult(AsyncUnit.Default);
+                                return false;
+                            }
+                            continue;
+                        }
+
+                        var yielded = current.Current;
+                        if (yielded == null)
+                        {
+                            Park(1);
+                            return true;
+                        }
+
+                        // Order matters: CustomYieldInstruction *is* an IEnumerator.
+                        if (yielded is CustomYieldInstruction instruction)
+                        {
+                            customWait = instruction;
+                            waitKind = WaitKind.Custom;
+                            return true;
+                        }
+
+                        if (yielded is IEnumerator nested)
+                        {
+                            if (depth == stack.Length) Array.Resize(ref stack, stack.Length * 2);
+                            stack[depth++] = nested;
+                            continue; // the child's first step runs now, not next tick
+                        }
+
+                        if (yielded is WaitForSeconds seconds)
+                        {
+                            waitDeadline = Time.timeAsDouble + SecondsOf(seconds);
+                            waitKind = WaitKind.GameTime;
+                            return true;
+                        }
+
+                        if (yielded is WaitForEndOfFrame || yielded is WaitForFixedUpdate)
+                        {
+                            // Both are phase markers and this promise is polled from Update, so the
+                            // earliest honest answer is the next tick.
+                            Park(1);
+                            return true;
+                        }
+
+                        if (yielded is YieldInstruction)
+                        {
+                            throw new NotSupportedException(
+                                "NextTask cannot drive the yield instruction " + yielded.GetType().FullName +
+                                ". Use NextTask.Delay / NextTask.WaitUntil, or yield a CustomYieldInstruction.");
+                        }
+
+                        // Unity warns about a value it cannot interpret and waits a frame. Match that.
+                        Park(1);
+                        return true;
+                    }
                 }
                 catch (Exception ex)
                 {
                     core.TrySetException(ex);
+                    ReleaseStack(dispose: false);
                     return false;
                 }
-
-                core.TrySetResult(AsyncUnit.Default);
-                return false;
             }
 
-            protected override void ResetState() => enumerator = default;
+            void Park(int frames)
+            {
+                waitKind = WaitKind.Frame;
+                waitFrames = frames;
+            }
+
+            void ReleaseStack(bool dispose)
+            {
+                for (var i = depth - 1; i >= 0; i--)
+                {
+                    var level = stack[i];
+                    stack[i] = null;
+                    if (dispose) (level as IDisposable)?.Dispose();
+                }
+                depth = 0;
+                waitKind = WaitKind.None;
+                waitFrames = 0;
+                waitDeadline = 0;
+                customWait = null;
+            }
+
+            // Unity exposes no accessor for WaitForSeconds' duration, so the private field is the only
+            // source. Resolved once per process; note it boxes one float per WaitForSeconds yield (not
+            // per frame). If reflection is stripped we throw rather than guess a frame, because
+            // "one frame" is exactly the silent mistiming this replaced.
+            static System.Reflection.FieldInfo waitForSecondsField;
+
+            static double SecondsOf(WaitForSeconds waitForSeconds)
+            {
+                var field = waitForSecondsField;
+                if (field == null)
+                {
+                    field = typeof(WaitForSeconds).GetField("m_Seconds",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    if (field == null || field.FieldType != typeof(float))
+                    {
+                        throw new NotSupportedException(
+                            "Cannot read WaitForSeconds.m_Seconds (stripped or renamed). " +
+                            "Use NextTask.Delay(seconds) instead of yielding a WaitForSeconds.");
+                    }
+                    waitForSecondsField = field;
+                }
+                return (float)field.GetValue(waitForSeconds);
+            }
+
+            protected override void ResetState()
+            {
+                // A rented instance must never inherit the previous tenant's stack or pending wait.
+                ReleaseStack(dispose: false);
+            }
         }
     }
 }

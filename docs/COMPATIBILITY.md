@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 12 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 19 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -18,6 +18,44 @@
 IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
 
 ## 已知语义边界
+
+### 协程桥接：`await IEnumerator` 的 `yield` 语义
+
+`yield` 的对象不再被忽略。下表是**对着引擎量出来的**（PlayMode，`Time.captureDeltaTime = 1/60`，
+Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCoroutine` 和 `NextTask` 的
+`await`。
+
+| 协程体 | Unity 帧数 | NextTask 帧数 |
+| --- | --- | --- |
+| `yield return null` ×3 | 3 | 4 |
+| `null` + 嵌套协程(3×`null`) + `null` | 5 | 6 |
+| `null` + 两层嵌套（同为 3×`null`） + `null` | 5 | 6 |
+| `WaitForSeconds(0.1)` | 6 | 7 |
+| `WaitUntil(已经为 true)` | 2 | 2 |
+
+差 1 帧是**起始偏移**，不是语义差：Unity 在启动协程的那一帧就调用第一次 `MoveNext`，
+而 `NextTask` 的第一次 `MoveNext` 发生在创建后的下一个 tick。所以比较的是**增量**：两者
+相对同一基线（`3× null`）的差在每一行都相等——`EditMode/PlayMode` 测试里断言的正是这个关系
+（`EnumeratorSemanticsTests`：`ours == unity + 1`）。
+
+已知唯一偏差：**子协程在第一步就结束**（如 `yield return EmptyCoroutine()`）时，Unity 多花 1 帧，
+我们不留这一帧（即比 Unity 早一帧恢复）。这是测量出来的差异，不是推断。
+
+其它约定：
+
+- `CustomYieldInstruction`（`WaitUntil` / `WaitWhile` / `WaitForSecondsRealtime`）按 Unity 的方式
+  每 tick 轮询一次 `keepWaiting`，因此一个已经满足的条件仍会占用一帧。
+- `WaitForSeconds` 的时长只能读其私有字段 `m_Seconds`（Unity 没有公开访问器）。反射失败
+  （被裁剪/改名）时抛 `NotSupportedException`，**不**降级成“一帧”——静默降级正是这个缺陷
+  原来的形态。
+- `WaitForEndOfFrame` / `WaitForFixedUpdate` 是阶段标记，而 promise 在 `Update` 轮询，所以两者
+  都按“至少一个 tick”实现：不挂起、不撕裂，但不等价于“渲染之后”。
+- 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都执行（PlayMode
+  `Cancellation_UnwindsTheNestedStack`）。
+
+测量的两个坑（会误导后来者）：`-batchmode -nographics` 下真实的 `yield return new WaitForEndOfFrame()`
+**永不返回**，所以不能用它做基准；且 batchmode 的帧 delta 只有几十微秒，不设
+`Time.captureDeltaTime` 时按帧计数的断言毫无意义。
 
 ### `WaitForEndOfFrame` 与 Unity 的等价性
 
@@ -61,7 +99,7 @@ IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
 - `AsyncOperation` 家族同样是"结果优先"，且**已完成的 web request 不会被 `Abort()`**——同一 tick 内
   操作完成与 token 触发同时发生时，交付结果。
 
-`实测`：宿主 130 项断言；Unity EditMode 13 项（含"被放弃的源必须从 tracker 排空"）+ PlayMode 12 项（含真实 `Resources.LoadAsync` 与真实迭代器 `finally`）。
+`实测`：宿主 167 项断言；Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
 
 ### 取消时序
 

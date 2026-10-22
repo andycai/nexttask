@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- `await` on an `IEnumerator` ignored everything the coroutine yielded: a nested coroutine
+  (`yield return OtherCoroutine()`) had its own frames collapsed into one, and `WaitForSeconds(1)`
+  was indistinguishable from `yield return null`. The bridge now drives a nested-enumerator stack,
+  polls `CustomYieldInstruction.keepWaiting` once per tick, and reads `WaitForSeconds.m_Seconds`.
+  Frame counts were measured against Unity 2022.3 rather than assumed; the table and the single
+  known deviation (a child that finishes on its first step) are in `docs/COMPATIBILITY.md`.
+- A yield instruction whose duration cannot be resolved (stripped `m_Seconds`) now faults with
+  `NotSupportedException` instead of silently waiting one frame.
+- Cancelling a coroutine awaits now unwinds the whole nested stack innermost-first, so every level's
+  `finally` block runs; previously only the outer enumerator was disposed.
+- `GetCancellationTokenOnDestroy()` threw `ArgumentNullException` when read from a destroyed object,
+  because Unity's fake null makes a dead object compare equal to null. It now returns an
+  already-canceled token, so a task started after a destroy is canceled instead of leaking; a real
+  null reference still throws. The `Component` overload no longer touches `gameObject` on a dead
+  component (which throws `MissingReferenceException` in Unity).
 - `GetResult()` on a still-pending `NextTask` / `NextTask<T>` threw `InvalidOperationException`
   and *then* returned the live source to the pool, resetting its version token and letting the
   still-scheduled player-loop item overwrite the next rented instance. Consuming now validates
@@ -29,6 +44,9 @@
   (`WithCancellation` watches a token, `Timeout` watches a budget — never both) takes effect.
 - Host regression tests for pending `GetResult()`, completed-but-unawaited `Status`, and the
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
+- Coroutine-bridge semantics tests on both sides: the host suite pins exact tick counts, and the
+  PlayMode suite compares our frame counts against Unity's own coroutine running the same body
+  (`EnumeratorSemanticsTests`, 6 cases), plus a real `Destroy` + fake-null token case.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
 - `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 13, PlayMode 12).
 - `scripts/ci.sh` / `scripts/release-check.sh` — the CI command set, runnable locally, plus the

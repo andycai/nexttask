@@ -28,6 +28,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 - **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。
 - **pending 不被消费**：对未完成的任务调 `GetResult()`（即 `GetAwaiter().GetResult()`）抛 `InvalidOperationException`，且**不**归还对象池——活跃 promise 的 token 保持有效，任务照常完成，池里也不会出现被后续租用者复写的实例。
 - **取消**：promise 在每次 player loop tick 轮询 token；已取消的 token 创建任务 → 下一 tick 抛 `OperationCanceledException`（无同步短路）。
+- **销毁 token**：对象销毁后（Unity 的 fake-null）再取 `GetCancellationTokenOnDestroy()` 会得到一个**已取消**的 token，不抛异常——销毁后才启动的任务立即取消，而不是拿到一个永不到期的 token 泄漏下去。真 `null` 引用仍抛 `ArgumentNullException`。
 - **未观察异常**：`ExceptionHolder` finalizer → `NextTaskScheduler.UnobservedTaskException`（默认 `Debug.LogException`，OCE 默认不传播）。
 
 ## 验收状态
@@ -40,7 +41,9 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 12/12 |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 19/19 |
+| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
+| 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
@@ -142,7 +145,15 @@ var web = await UnityWebRequest.Get(url).SendWebRequest(); // 返回 webRequest�
 await transform.MoveCoroutine();                 // IEnumerator / CustomYieldInstruction
 ```
 
-注意：`AsyncOperation` awaiter 注册在 `op.completed`（完成事件，零轮询）；`IEnumerator` 用 player loop 轮询 `MoveNext`。
+注意：`AsyncOperation` awaiter 注册在 `op.completed`（完成事件，零轮询）；`IEnumerator` 由 player loop 轮询，并且**按 Unity 的语义驱动 `yield`**：
+
+- 嵌套协程（`yield return OtherCoroutine()`）会被推进到结束，父协程在子协程结束的同一 tick 恢复；
+- `yield return null` 恰好一帧；
+- `WaitForSeconds` 读真实时长并等游戏时钟，`WaitForSecondsRealtime` / `WaitUntil` / `WaitWhile` 走 `CustomYieldInstruction.keepWaiting` 每帧轮询；
+- 解释不了的 `YieldInstruction` 以 `NotSupportedException` 失败，**不**会悄悄当成一帧；
+- 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都跑。
+
+逐帧数字见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)（对着 Unity 2022.3 量的，不是推的）。
 
 ### 组合（`NextTask.WhenAll.cs`）
 

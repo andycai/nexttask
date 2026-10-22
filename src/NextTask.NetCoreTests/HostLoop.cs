@@ -17,6 +17,11 @@ static class HostLoop
             Time.frameCount = ++pumpedFrames;
             Time.deltaTime = 0.016f;
             Time.unscaledDeltaTime = 0.016f;
+            // Double-precision clocks advance by the same step, so deadline-based waits (Delay,
+            // WaitForSeconds, Timeout) are deterministic in the host loop.
+            Time.timeAsDouble += Time.deltaTime;
+            Time.unscaledTimeAsDouble += Time.deltaTime;
+            Time.realtimeSinceStartupAsDouble += Time.deltaTime;
 
             var loop = PlayerLoop.currentLoop;
             foreach (var header in loop.subSystemList)

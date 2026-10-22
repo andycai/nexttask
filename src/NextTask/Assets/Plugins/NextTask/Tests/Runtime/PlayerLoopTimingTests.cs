@@ -127,6 +127,29 @@ namespace Next.Task.Tests
         }
 
         [UnityTest]
+        public IEnumerator DestroyToken_ReadAfterDestroyIsCanceledNotThrown()
+        {
+            // Unity's fake null makes `gameObject == null` true for a destroyed-but-referenced object.
+            // Throwing ArgumentNullException there is what used to leak every task started after a
+            // destroy; UniTask hands back an already-canceled token instead, and so do we.
+            var go = new GameObject("nexttask-destroy-token");
+            Assert.IsFalse(go.GetCancellationTokenOnDestroy().IsCancellationRequested, "token starts active");
+
+            UnityEngine.Object.Destroy(go);
+            yield return null;
+            Assert.IsTrue(go == null, "Unity reports the destroyed object as null (fake null)");
+
+            CancellationToken afterDestroy = default;
+            Assert.DoesNotThrow(() => afterDestroy = go.GetCancellationTokenOnDestroy(),
+                "reading the destroy token of a destroyed object must not throw");
+            Assert.IsTrue(afterDestroy.IsCancellationRequested, "the token read after destroy is already canceled");
+
+            var task = NextTask.DelayFrame(1, PlayerLoopTiming.Update, afterDestroy);
+            while (task.Status == NextTaskStatus.Pending) yield return null;
+            CheckCanceled(task);
+        }
+
+        [UnityTest]
         public IEnumerator Pooled_Reuse_KeepsValuesIsolated()
         {
             int first = -1, second = -1;
