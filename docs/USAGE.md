@@ -1,0 +1,1344 @@
+# NextTask 使用指南
+
+> 面向调用方的完整参考。覆盖 `Next.Tasks` 的全部公开接口，并给出可以直接放进 Unity 工程的完整示例。
+>
+> - 包版本：`com.andy.nexttask` 0.1.0
+> - 最低 Unity 版本：2022.3（需要 C# 9 与 `AsyncMethodBuilderAttribute`）
+> - 命名空间：`Next.Tasks`
+> - 线程模型：只在 Unity 主线程上运行
+>
+> 约定：本文用 `实测` 表示已在宿主机测试或 Unity PlayMode 跑过；`推断` 表示从源码追溯得出；`猜测` 表示尚未验证。没有标签的说明属于接口契约。
+
+## 目录
+
+- [1. 安装与最小示例](#1-安装与最小示例)
+- [2. 运行模型](#2-运行模型)
+- [3. 核心类型](#3-核心类型)
+- [4. 编写异步方法](#4-编写异步方法)
+- [5. 等待一帧或一段时间](#5-等待一帧或一段时间)
+- [6. 等待 Unity 对象](#6-等待-unity-对象)
+- [7. 组合任务](#7-组合任务)
+- [8. 取消、超时与放弃](#8-取消超时与放弃)
+- [9. 手动完成源](#9-手动完成源)
+- [10. fire-and-forget 与未观察异常](#10-fire-and-forget-与未观察异常)
+- [11. 诊断与调优](#11-诊断与调优)
+- [12. 完整示例](#12-完整示例)
+- [13. 公共 API 索引](#13-公共-api-索引)
+- [14. 常见错误与排查](#14-常见错误与排查)
+- [15. 验证与维护](#15-验证与维护)
+
+## 1. 安装与最小示例
+
+### 1.1 安装
+
+包根是 `src/NextTask/Assets/Plugins/NextTask/`，其下就是 `package.json`。三选一：
+
+**Git URL（UPM）**：在 `Packages/manifest.json` 中加入
+
+```json
+{
+  "dependencies": {
+    "com.andy.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"
+  }
+}
+```
+
+**本地路径**：把包根整个目录放进工程的 `Packages/`，或者写
+
+```json
+{
+  "dependencies": {
+    "com.andy.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"
+  }
+}
+```
+
+**HybridCLR 热更程序集**：直接引用 `NextTask.Runtime` asmdef，不需要 Editor 依赖。
+
+注意：`src/NextTask/` 本身是一个用于跑真实 PlayerLoop 测试的 Unity 工程，**不要**把整个目录拷进 `Packages/`。
+
+安装后可以从 Package Manager 的包详情页导入 **Basic Usage** 样例。样例源码在 `Samples~/BasicUsage/BasicUsageSample.cs`。
+
+### 1.2 最小示例
+
+```csharp
+using System;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+
+public sealed class HelloNextTask : MonoBehaviour
+{
+    private async void Start()
+    {
+        await NextTask.Delay(TimeSpan.FromSeconds(0.5));
+        Debug.Log("half a second later");
+
+        var (a, b) = await NextTask.WhenAll(FetchAsync("a"), FetchAsync("b"));
+        Debug.Log($"got {a}, {b}");
+    }
+
+    private async NextTask<string> FetchAsync(string value)
+    {
+        await NextTask.DelayFrame(1);
+        return value;
+    }
+}
+```
+
+需要记住三件事：
+
+1. `await` 的续体在主线程的 PlayerLoop 上执行，不涉及线程池。
+2. 一个 `NextTask` / `NextTask<T>` 只能被消费一次；池化对象在 `await` 时归还。
+3. 不需要手动初始化；Unity 通过 `[RuntimeInitializeOnLoadMethod]` 自动注入 4 个 PlayerLoop 时机。
+
+## 2. 运行模型
+
+### 2.1 主线程与 PlayerLoop
+
+NextTask 不创建线程，也不提供 `ConfigureAwait`、`SwitchToThreadPool` 或 `Task.Run` 等价物。库自身的等待/延时续体都由注入的 `PlayerLoopSystem` 在主线程泵出。
+
+库注入 4 个时机：
+
+| `PlayerLoopTiming` | 注入位置 | 适合做什么 |
+| --- | --- | --- |
+| `Update` | `Update` 子系统的**最前面**，早于普通 `MonoBehaviour.Update` | 默认时机；每帧逻辑 |
+| `FixedUpdate` | `FixedUpdate` 子系统的**末尾** | 等价协程 `WaitForFixedUpdate`；物理节奏 |
+| `PostLateUpdate` | `PostLateUpdate` 的末尾 | LateUpdate 之后的工作 |
+| `LastPostLateUpdate` | `PostLateUpdate` 中追加在 `PostLateUpdate` runner 之后 | `WaitForEndOfFrame` 的近似；截屏时序 |
+
+初始化由 `PlayerLoopHelper` 自动完成：库在 `[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]` 阶段取出当前 PlayerLoop 并调用 `PlayerLoopHelper.Initialize(ref loop)`。这段代码在库内部，你不需要自己写。
+
+只有在宿主测试、自定义 PlayerLoop 或运行时回调不会触发的环境里，才需要手动调用：
+
+```csharp
+var loop = PlayerLoop.GetCurrentPlayerLoop();
+PlayerLoopHelper.Initialize(ref loop);
+```
+
+`Initialize` 是幂等的：重复调用不会重复注入，也不会丢掉已经排队的任务。`AddAction` / `AddContinuation` 之前必须已经初始化，否则会抛：
+
+```text
+InvalidOperationException: Target playerLoopTiming is not injected.
+```
+
+### 2.2 线程与域重载
+
+- 所有公开 API 都假定在主线程调用；库不做跨线程同步承诺。
+- `TaskPool`、`TaskTracker` 与统计计数都只在主线程读写。
+- `NextTaskScheduler.UnobservedTaskException` 的处理器也在 PlayerLoop 上调用，不在 finalizer 线程。
+- Unity 域重载会清空托管状态，未完成的任务不会跨域恢复；这是 Unity 的语义，不是库能修复的。
+
+### 2.3 查询当前线程
+
+```csharp
+if (PlayerLoopHelper.IsMainThread)
+{
+    Debug.Log($"main thread id = {PlayerLoopHelper.MainThreadId}");
+}
+```
+
+## 3. 核心类型
+
+### 3.1 `NextTask` 与 `NextTask<T>`
+
+`NextTask` 是 `readonly struct`，内部只有 `INextTaskSource source` 与 `short token` 两个字段。`NextTask<T>` 额外保存一个结果值，用于 `FromResult` 这类没有 source 的完成任务。
+
+```csharp
+NextTask fireAndForget = NextTask.CompletedTask;   // default，已完成
+NextTask<int> ready = NextTask.FromResult(42);     // 没有 source，可重复 await
+NextTask failed = NextTask.FromException(new InvalidOperationException("boom"));
+NextTask canceled = NextTask.FromCanceled(cancellationToken);
+```
+
+| 成员 | 说明 |
+| --- | --- |
+| `NextTask.CompletedTask` | 默认值，已完成；不分配，可重复 `await` |
+| `NextTask.FromResult<T>(T value)` | 包装一个立即完成的结果；没有 source |
+| `NextTask.FromException(Exception)` | 故障任务；如果异常是 `OperationCanceledException`，状态为 `Canceled` |
+| `NextTask.FromException<T>(Exception)` | 同上，带结果类型 |
+| `NextTask.FromCanceled(CancellationToken)` | 已取消任务；`await` 抛 `OperationCanceledException` |
+| `NextTask.FromCanceled<T>(CancellationToken)` | 同上，带结果类型 |
+| `Status` | 当前状态；**池化 source 的任务被消费后读取会抛** `InvalidOperationException` |
+| `GetAwaiter()` | 编译器使用；通常不直接调用 |
+| `AsAsyncUnitNextTask()` | 把 `NextTask` 转成 `NextTask<AsyncUnit>`；已有结果时立即消费；未完成时与原任务共享 source |
+| `AsNextTask()` | 把 `NextTask<T>` 转成 `NextTask`；已有结果时立即消费，丢弃结果；未完成时与原任务共享 source |
+| `implicit operator NextTask(NextTask<T>)` | 同上，隐式转换 |
+| `NextTask(INextTaskSource source, short token)` | 高级用法：从一个 source 与版本 token 构造 |
+| `NextTask(T result)`（`NextTask<T>`） | 高级用法：包装一个已完成结果 |
+| `NextTask(INextTaskSource<T> source, short token)`（`NextTask<T>`） | 高级用法：从 source 与版本 token 构造 |
+
+`Status` 的四个值：
+
+```csharp
+public enum NextTaskStatus
+{
+    Pending = 0,
+    Succeeded = 1,
+    Faulted = 2,
+    Canceled = 3
+}
+```
+
+扩展方法：`status.IsCompleted()`、`IsCompletedSuccessfully()`、`IsCanceled()`、`IsFaulted()`。
+
+**单次消费**是最重要的契约：
+
+```csharp
+var source = AutoResetNextTaskCompletionSource<int>.Create();
+var task = new NextTask<int>(source, source.Version);
+source.TrySetResult(1);
+
+var value = task.GetAwaiter().GetResult(); // 1，同时把 source 归还对象池
+
+// 下面两行都会抛 InvalidOperationException: Token version mismatch
+// var again = task.GetAwaiter().GetResult();
+// var status = task.Status;
+```
+
+例外：`NextTask.FromResult`、`NextTask.CompletedTask` 和 `default(NextTask<T>)` 没有 source，可以重复 `await`，每次返回同一个值/default。`FromException` / `FromCanceled` 仍然使用池化 source，只能消费一次。
+
+对**未完成**的任务调用 `GetAwaiter().GetResult()` 会抛 `InvalidOperationException: Not yet completed, NextTask only allows await.`，并且**不会**消费该任务；之后仍然可以正常 `await`。
+
+### 3.2 `NextTaskVoid`
+
+`NextTaskVoid` 是 `async NextTaskVoid` 方法的返回类型，不能 `await`，只能 fire-and-forget：
+
+```csharp
+async NextTaskVoid WarmUpAsync()
+{
+    await NextTask.Yield();
+    throw new InvalidOperationException("reported, not swallowed");
+}
+
+WarmUpAsync();          // 异常走 NextTaskScheduler.UnobservedTaskException
+WarmUpAsync().Forget(); // 语义相同；Forget 只是把意图写清楚
+```
+
+`NextTaskVoid.Forget()` 是空方法。真正的异常路由发生在方法 builder 里，不需要额外动作。
+
+### 3.3 `AsyncUnit`
+
+`AsyncUnit` 是没有信息的占位结果，用于把“无返回值”的任务放进需要 `T` 的组合器：
+
+```csharp
+var source = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
+var task = new NextTask(source, source.Version);
+source.TrySetResult(AsyncUnit.Default);
+```
+
+`AsyncUnit.Default` 是唯一的公开成员。
+
+### 3.4 自定义 `INextTaskSource`
+
+`INextTaskSource` 是 IValueTaskSource 风格的接口：
+
+```csharp
+public interface INextTaskSource
+{
+    NextTaskStatus GetStatus(short token);
+    NextTaskStatus UnsafeGetStatus();
+    void OnCompleted(Action<object> continuation, object state, short token);
+    void GetResult(short token);
+}
+
+public interface INextTaskSource<out T> : INextTaskSource
+{
+    new T GetResult(short token);
+}
+```
+
+只有在你需要自己实现池化任务对象时才直接实现它。必须遵守：
+
+- 每次重新租用/重置时递增 `short token`；旧 token 的 `GetResult` / `OnCompleted` 必须抛 `InvalidOperationException`，不能返回脏值。
+- 一个 source 只允许一个消费者；`OnCompleted` 第二次注册应抛异常。
+- `GetResult` 在未完成时抛异常，且不能重置/归还对象。
+- 完成后的 `OnCompleted` 要立即调用 continuation；池化对象不能在未完成时归还。
+
+日常使用请优先用 `AutoResetNextTaskCompletionSource<T>`，不要自己写 source。
+
+## 4. 编写异步方法
+
+### 4.1 返回类型选择
+
+| 写法 | 适用场景 | 异常去向 |
+| --- | --- | --- |
+| `async NextTask` | 需要被 `await` / 组合的异步方法 | 返回的任务 Faulted，由调用方 `await` 时抛出 |
+| `async NextTask<T>` | 需要返回值的异步方法 | 同上 |
+| `async NextTaskVoid` | 明确的 fire-and-forget，不需要等待 | `NextTaskScheduler.UnobservedTaskException` |
+| `async void` | 只用于 Unity 消息入口（`Start`、`OnEnable` 等） | Unity 的全局异常处理 |
+
+示例：
+
+```csharp
+private async NextTask<int> LoadAsync(CancellationToken ct)
+{
+    await NextTask.Yield(ct);
+    return 42;
+}
+```
+
+`async NextTask` 方法和普通 `async Task` 方法一样，在第一个未完成的 `await` 之前是同步执行的。第一个 `await` 之后的续体回到主线程 PlayerLoop。
+
+### 4.2 异常
+
+`async NextTask` / `async NextTask<T>` 方法里抛出的异常会存进返回的任务：
+
+```csharp
+async NextTask FailsAsync()
+{
+    await NextTask.Yield();
+    throw new InvalidOperationException("boom");
+}
+
+try
+{
+    await FailsAsync();
+}
+catch (InvalidOperationException ex)
+{
+    Debug.Log(ex.Message);
+}
+```
+
+`async NextTaskVoid` 和 `async void` 没有调用方可以 `await`，异常分别走 `NextTaskScheduler` 与 Unity 全局处理。
+
+### 4.3 编译器集成
+
+`NextTask`、`NextTask<T>`、`NextTaskVoid` 已经带有 `[AsyncMethodBuilder]`。下面的类型是编译器使用的，**不要直接调用**：
+
+- `Next.Tasks.CompilerServices.AsyncNextTaskMethodBuilder`
+- `Next.Tasks.CompilerServices.AsyncNextTaskMethodBuilder<T>`
+- `Next.Tasks.CompilerServices.AsyncNextTaskVoidMethodBuilder`
+
+状态机 runner 是池化的。任务完成后会被归还，因此不要保存任务的内部 source，也不要在完成后再 `await` 同一个任务。
+
+### 4.4 不要混用线程
+
+下面这些写法会破坏“续体在主线程”的前提：
+
+```csharp
+await Task.Run(() => 1);                 // 续体可能在线程池
+await Task.Delay(100).ConfigureAwait(false);
+```
+
+`async NextTask` 的 builder 不负责把线程池续体搬回主线程。`AutoResetNextTaskCompletionSource<T>` 也不会自动编组线程：如果在后台线程调用 `TrySetResult`，`await` 的续体就在那个后台线程上执行。需要后台工作时，请先把结果排队，再在主线程（例如你自己的主线程队列或 Unity 的主线程调度器）调用 `TrySetResult`。
+
+## 5. 等待一帧或一段时间
+
+### 5.1 API 一览
+
+| API | 返回 | 语义 |
+| --- | --- | --- |
+| `NextTask.Yield()` | `YieldAwaitable` | 下一个 `Update`；最快路径，实测 0 B/op |
+| `NextTask.Yield(PlayerLoopTiming timing)` | `YieldAwaitable` | 下一个指定时机 |
+| `NextTask.Yield(CancellationToken ct)` | `NextTask` | 下一个 `Update`；可取消 |
+| `NextTask.Yield(PlayerLoopTiming timing, CancellationToken ct)` | `NextTask` | 下一个指定时机；可取消 |
+| `NextTask.NextFrame()` | `NextTask` | 保证下一帧 |
+| `NextTask.NextFrame(PlayerLoopTiming timing)` | `NextTask` | 下一帧的指定时机 |
+| `NextTask.NextFrame(CancellationToken ct)` | `NextTask` | 保证下一帧；可取消 |
+| `NextTask.NextFrame(PlayerLoopTiming timing, CancellationToken ct)` | `NextTask` | 下一帧 + 时机 + 取消 |
+| `NextTask.WaitForEndOfFrame()` | `YieldAwaitable` | `LastPostLateUpdate`；`WaitForEndOfFrame` 的近似 |
+| `NextTask.WaitForEndOfFrame(CancellationToken ct)` | `NextTask` | 同上；可取消 |
+| `NextTask.WaitForFixedUpdate()` | `YieldAwaitable` | 下一个 `FixedUpdate` 末尾；没有取消重载，需要取消时用 `Yield(PlayerLoopTiming.FixedUpdate, ct)` |
+| `NextTask.Delay(int millisecondsDelay, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 按游戏时间延时 |
+| `NextTask.Delay(TimeSpan delayTimeSpan, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 按游戏时间延时 |
+| `NextTask.DelayFrame(int delayFrameCount, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 等待若干帧 |
+| `NextTask.WaitUntil(Func<bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 每个 tick 轮询谓词 |
+| `NextTask.WaitUntil<T>(T state, Func<T, bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 同上，state 重载避免闭包 |
+
+`YieldAwaitable` 的成员：
+
+| 成员 | 说明 |
+| --- | --- |
+| `GetAwaiter()` | 编译器使用 |
+| `ToNextTask()` | 转成 `NextTask`，方便保存、组合；它使用 `CancellationToken.None`，本身不可取消。需要取消请直接用 `Yield(ct)` |
+| `Awaiter.IsCompleted` | 始终为 `false`，所以一定会让出这一帧 |
+| `Awaiter.GetResult()` | 空实现 |
+| `Awaiter.OnCompleted` / `UnsafeOnCompleted` | 把续体排到指定时机 |
+
+### 5.2 帧与时间语义
+
+- `Delay` 使用**游戏时间**：`ignoreTimeScale: false` 时累加 `Time.deltaTime`，`true` 时累加 `Time.unscaledDeltaTime`。编辑器暂停或 `Time.timeScale = 0` 时，默认 `Delay` 不会前进。
+- `Delay` 会跳过创建它的那一帧。因此 `await NextTask.Delay(0)` 至少等到下一帧的 `delayTiming` tick 才完成，而不是同步完成；它可能比 `Yield` 多等一帧（取决于创建时机）。
+- `DelayFrame(0)` 等价于 `Yield`（下一个 tick）；`DelayFrame(1)` 跳过创建帧后，在下一帧的第一个匹配 tick 完成。
+- `NextFrame` 保证跨过当前帧；它同样跳过创建帧。
+- `delayTiming` 只决定**检查/推进的时机**。即使传入 `FixedUpdate`，`Delay` 仍然用 `Time.deltaTime` 累加，而不是 `Time.fixedDeltaTime`。需要严格固定步长时请自己计数，或使用 `DelayFrame` 配合 `FixedUpdate`。
+- 负数延时/帧数会抛 `ArgumentOutOfRangeException`。
+- 取消在下一个 tick 才被观察到；已取消的 token 创建的任务在创建时仍是 `Pending`。
+
+### 5.3 示例：冷却与倒计时
+
+```csharp
+private async NextTask CooldownAsync(CancellationToken ct)
+{
+    // 受 timeScale 影响的 1.5 秒
+    await NextTask.Delay(TimeSpan.FromSeconds(1.5), cancellationToken: ct);
+    Debug.Log("skill ready");
+}
+
+private async NextTask CountdownAsync(CancellationToken ct)
+{
+    for (var i = 3; i > 0; i--)
+    {
+        Debug.Log(i);
+        await NextTask.Delay(1000, cancellationToken: ct);
+    }
+    Debug.Log("go");
+}
+```
+
+### 5.4 示例：等待条件
+
+```csharp
+// 闭包版本：简单，但每次创建会分配一个闭包
+await NextTask.WaitUntil(() => player.IsDead);
+
+// state 重载：把状态作为参数传入，避免闭包
+await NextTask.WaitUntil(player, p => p.IsDead);
+
+// 谓词异常会让任务 Faulted；取消优先于下一次谓词调用
+await NextTask.WaitUntil(() => target != null && target.Health <= 0, cancellationToken: ct);
+```
+
+`WaitUntil` 从**下一个 tick** 开始求值，不会在创建时同步调用谓词。`predicate` 为 `null` 会同步抛 `ArgumentNullException`；谓词内部抛出的异常会让任务 Faulted。
+
+## 6. 等待 Unity 对象
+
+### 6.1 可等待的 Unity 类型
+
+`UnityAsyncExtensions` 提供这些 `GetAwaiter`：
+
+| 类型 | `await` 的返回值 | 完成方式 |
+| --- | --- | --- |
+| `AsyncOperation` | 无 | 订阅 `completed` 事件（Unity 2023.1+ 由 Unity 自己提供 `GetAwaiter`） |
+| `ResourceRequest` | `UnityEngine.Object`（asset） | 订阅 `completed` 事件 |
+| `UnityWebRequestAsyncOperation` | `UnityWebRequest` | 订阅 `completed` 事件 |
+| `IEnumerator` | 无 | PlayerLoop 每 tick 驱动 |
+| `CustomYieldInstruction` | 无 | 它本身是 `IEnumerator`，走同一桥接 |
+
+```csharp
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.SceneManagement;
+
+// AsyncOperation
+await SceneManager.LoadSceneAsync("Level01");
+
+// ResourceRequest：await 得到 UnityEngine.Object，需要强转
+var asset = await Resources.LoadAsync<Texture2D>("UI/Logo");
+var texture = asset as Texture2D;
+
+// UnityWebRequestAsyncOperation：await 得到 UnityWebRequest
+var request = UnityWebRequest.Get("https://example.com");
+using (request)
+{
+    var result = await request.SendWebRequest();
+    if (result.result == UnityWebRequest.Result.Success)
+    {
+        Debug.Log(result.downloadHandler.text);
+    }
+}
+
+// IEnumerator / CustomYieldInstruction
+await FadeOutAsync();
+await new WaitUntil(() => Input.anyKeyDown);
+```
+
+注意：`await UnityWebRequest` 不会自动把 HTTP 错误抛成异常。它只等待操作完成；请检查 `result.result`、`result.error` 或 `responseCode`。
+
+### 6.2 协程 `yield` 的语义
+
+`await IEnumerator` 不是“每帧调用一次 `MoveNext` 并忽略 `Current`”。桥接按 Unity 的协程语义驱动：
+
+- 嵌套协程（`yield return OtherCoroutine()`）会被压栈，子协程先推进；子协程结束的同一 tick 恢复父协程。
+- `yield return null` 恰好一帧。
+- `WaitForSeconds` 按游戏时钟等待真实时长；时长通过反射读取私有字段 `m_Seconds`。
+- `WaitForSecondsRealtime`、`WaitUntil`、`WaitWhile` 等 `CustomYieldInstruction` 每个 tick 轮询 `keepWaiting`。
+- 在 `await IEnumerator` 的桥接里（从 `Update` 轮询），`WaitForEndOfFrame`、`WaitForFixedUpdate` 只能按“至少一个 tick”处理。
+- 无法解释的 `YieldInstruction` 抛 `NotSupportedException`，不会静默当成一帧。
+- 其它无法解释的值按 Unity 的警告行为等待一帧。
+
+PlayMode 实测的帧数（Unity 2022.3.60f1，`Time.captureDeltaTime = 1/60`）：
+
+| 协程体 | Unity 自身帧数 | NextTask 帧数 |
+| --- | --- | --- |
+| `yield return null` × 3 | 3 | 4 |
+| `null` + 嵌套协程（3×`null`）+ `null` | 5 | 6 |
+| `null` + 两层嵌套（同为 3×`null`）+ `null` | 5 | 6 |
+| `WaitForSeconds(0.1)` | 6 | 7 |
+| `WaitUntil(已经为 true)` | 2 | 2 |
+
+差 1 帧来自**起始偏移**：Unity 在启动协程的那一帧就调用第一次 `MoveNext`，NextTask 在创建后的下一个 tick 才第一次推进。把同一基线（`3× null`）对齐后，增量一致。已知唯一偏差：子协程在第一步就结束时，Unity 多花 1 帧，NextTask 不留这一帧。
+
+### 6.3 协程的取消与所有权
+
+`IEnumerator.WithCancellation(ct)` 会接管枚举器：
+
+```csharp
+await FadeOutAsync().WithCancellation(ct);
+```
+
+- 取消时从内到外 `Dispose()` 整个嵌套栈；编译器生成的状态机的 `finally` 会执行。
+- 取消后不会再调用 `MoveNext`。
+- 不要把同一个枚举器同时交给 `StartCoroutine` 和 `WithCancellation`。
+- 手写 `IEnumerator` 如果没有实现 `IDisposable`，桥接无法执行它的 `finally`；这是 C# 迭代器的限制，不是库能补齐的。
+- 直接 `await enumerator` 没有取消入口；要取消就用 `WithCancellation`。
+
+### 6.4 Unity 对象的取消桥接
+
+```csharp
+await SceneManager.LoadSceneAsync("Level01").WithCancellation(ct); // NextTask
+var asset = await Resources.LoadAsync<Texture2D>(path).WithCancellation(ct); // NextTask<UnityEngine.Object>
+var web = await UnityWebRequest.Get(url).SendWebRequest().WithCancellation(ct); // NextTask<UnityWebRequest>
+await FadeOutAsync().WithCancellation(ct); // NextTask，取消时 Dispose 枚举器
+```
+
+语义：
+
+- `AsyncOperation` / `ResourceRequest`：每 tick 轮询 `isDone` 与 token；取消时**不会**停止操作，只是放弃等待。已完成的操作先交付结果，不会被同一 tick 的取消丢掉。
+- `UnityWebRequestAsyncOperation`：取消时调用 `Abort()`，真正停止传输；已完成的请求不会被 Abort。
+- `IEnumerator`：取消优先；在运行下一次 `MoveNext` 之前检查 token，并 `Dispose` 整个栈。
+- 这些 `WithCancellation` 都返回包装任务；源任务本身的所有权被转移，不要再单独 await 同一个源。
+
+## 7. 组合任务
+
+`WhenAll` / `WhenAny` 会接管传入的任务：有 source 的子任务只能被组合消费一次。组合创建后，不要再用同一个任务实例做别的操作（单独 `await`、再次组合、`Forget`），否则会得到 `Token version mismatch` 或 `Already continuation registered`。
+
+### 7.1 `WhenAll`
+
+| 重载 | 返回 | 说明 |
+| --- | --- | --- |
+| `WhenAll<T>(params NextTask<T>[] tasks)` | `NextTask<T[]>` | 等全部完成，结果按输入顺序 |
+| `WhenAll<T>(IEnumerable<NextTask<T>> tasks)` | `NextTask<T[]>` | 非数组输入先物化成数组 |
+| `WhenAll(params NextTask[] tasks)` | `NextTask` | 等全部完成，无结果 |
+| `WhenAll(IEnumerable<NextTask> tasks)` | `NextTask` | 非数组输入先物化成数组 |
+| `WhenAll<T1, T2>(...)` | `NextTask<(T1, T2)>` | 异构 2 元 |
+| `WhenAll<T1, T2, T3>(...)` | `NextTask<(T1, T2, T3)>` | 异构 3 元 |
+| `WhenAll<T1, T2, T3, T4>(...)` | `NextTask<(T1, T2, T3, T4)>` | 异构 4 元 |
+
+```csharp
+var (hp, bag) = await NextTask.WhenAll(LoadHpAsync(), LoadBagAsync());
+var all = await NextTask.WhenAll(LoadMeshAsync(), LoadTextureAsync(), LoadAudioAsync(), LoadConfigAsync());
+var list = await NextTask.WhenAll(dynamicTasks); // NextTask<T[]>
+
+await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回值混排
+```
+
+- 即使两个任务类型相同，`WhenAll(t1, t2)` 也会优先匹配 2 元异构重载并返回元组；需要数组结果请显式传 `new[] { t1, t2 }`。
+- `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛给调用方，不会变成 Faulted 任务。
+- 异构元组重载只到 4 元；5 元以上请用同构数组或 `IEnumerable`。
+- 空输入（空 `params` 数组或空 `IEnumerable`）：有返回值版本返回 `FromResult(Array.Empty<T>())`；无返回值版本返回 `CompletedTask`。
+- 结果顺序与输入顺序一致，不按完成顺序。
+- 第一个失败/取消的子任务决定组合结果，异常原样传播（不会包成 `AggregateException`）；其余子任务**不会被停止**。它们的结果不再属于组合结果；如果还需要，请自己保存并 `await`，否则在不再需要时 `Forget()`。不要依赖失败后其余子任务的结果。
+- 同一个任务实例不能在一次组合里出现两次。固定元数重载可能**同步**抛 `InvalidOperationException: Already continuation registered, can not await twice.`；数组重载会把这个异常变成组合任务的 Faulted。
+
+### 7.2 `WhenAny`
+
+| 重载 | 返回 | 说明 |
+| --- | --- | --- |
+| `WhenAny(params NextTask[] tasks)` | `NextTask<int>` | 第一个完成的任务下标 |
+| `WhenAny(IEnumerable<NextTask> tasks)` | `NextTask<int>` | 非数组输入先物化成数组 |
+| `WhenAny<T>(params NextTask<T>[] tasks)` | `NextTask<(int winArgumentIndex, T result)>` | 第一个成功任务的下标与值 |
+| `WhenAny<T>(IEnumerable<NextTask<T>> tasks)` | `NextTask<(int winArgumentIndex, T result)>` | 非数组输入先物化成数组 |
+| `WhenAny<T1, T2>(...)` | `NextTask<(int winArgumentIndex, T1 result1, T2 result2)>` | 异构 2 元 |
+| `WhenAny<T1, T2, T3>(...)` | `NextTask<(int winArgumentIndex, T1 result1, T2 result2, T3 result3)>` | 异构 3 元 |
+| `WhenAny<T1, T2, T3, T4>(...)` | `NextTask<(int winArgumentIndex, T1 result1, T2 result2, T3 result3, T4 result4)>` | 异构 4 元 |
+
+```csharp
+var (win, result) = await NextTask.WhenAny(new[] { LoadFromCacheAsync(), LoadFromServerAsync() }); // 同构数组
+var index = await NextTask.WhenAny(taskA, taskB, taskC);
+var (win, r1, r2) = await NextTask.WhenAny(task1, task2); // 只保证获胜者的值
+```
+
+类型相同时，`WhenAny(t1, t2)` 也会优先匹配 2 元异构重载并返回 3 元组；需要 `(winArgumentIndex, T)` 请显式传 `new[] { t1, t2 }`。
+
+**异构重载只返回获胜者的值，其他位置是 `default`。** 例如上面的 `r2` 在 `task1` 获胜时是 `default(T2)`，不是 `task2` 的结果。需要所有结果时请用 `WhenAll`，或自己对每个任务单独 `await`。
+
+其余语义：
+
+- 即使两个任务类型相同，`WhenAll(t1, t2)` 也会优先匹配 2 元异构重载并返回元组；需要数组结果请显式传 `new[] { t1, t2 }`。
+- `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛给调用方，不会变成 Faulted 任务。
+- `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛出。
+- 异构元组重载只到 4 元；5 元以上请用同构数组或 `IEnumerable`。
+- 第一个**成功**完成的任务获胜；如果先完成的是故障或取消，组合以该错误结束，不会返回下标。
+- 结算后其余任务继续运行；它们完成时会被静默消费，之后的故障不会上报。`实测`：获胜后让失败者抛异常，`UnobservedTaskException` 不触发。
+- 空数组会同步抛 `ArgumentException`。
+- 同一个任务实例不能在一次 `WhenAny` 里出现两次。
+
+### 7.3 分配语义
+
+以下数字来自 `./scripts/bench.sh`（Release，x64 macOS；基准带预算，超出即失败）。绝对值随机器变化，结论（是否为 0）稳定。
+
+| 路径 | 分配 |
+| --- | --- |
+| `await NextTask.Yield()` | 0 B/op |
+| `WhenAll` 2/3/4 元 | 0 B/op |
+| `WhenAny` 2/3/4 元 | 0 B/op |
+| 非泛型 `WhenAll` / `WhenAny` 数组 | 0 B/op |
+| `WhenAll<T>` 数组 | 40 B/op（`int[3]` 结果数组本身；组合器 0） |
+| `WhenAll<T>(IEnumerable<T>)` | 有分配（非数组输入需要先物化） |
+| `AsAsyncUnitNextTask()` | 0 B/op |
+| 异常路径 / 已取消 await | 632 / 544 B/op |
+
+不要把 `Yield` 的零分配结论推广到所有 API。`IEnumerable` 重载对非数组输入会先物化；结果数组本身也是调用方要的分配。
+
+### 7.4 混合有返回值与无返回值
+
+异构元组重载只接受有返回值的任务。需要把 void 任务混进异构元组时，把 void 任务转成 `AsyncUnit`：
+
+```csharp
+var (text, _) = await NextTask.WhenAll(
+    LoadTextAsync(),                            // NextTask<string>
+    NextTask.Delay(100).AsAsyncUnitNextTask()); // NextTask<AsyncUnit>
+```
+
+需要同构数组且不关心结果时，把所有任务转成 void：
+
+```csharp
+await NextTask.WhenAll(
+    NextTask.Delay(100),
+    LoadTextAsync().AsNextTask());
+```
+
+## 8. 取消、超时与放弃
+
+### 8.1 标准取消
+
+所有带 `CancellationToken` 参数的方法都会在每次 PlayerLoop tick 检查 token。已经取消的 token 创建任务时不会同步短路；任务先是 `Pending`，下一个 tick 变成 `Canceled`，`await` 抛 `OperationCanceledException`。
+
+```csharp
+using var cts = new CancellationTokenSource();
+cts.CancelAfter(1000); // BCL 定时器；token 线程安全，任务在主线程轮询
+
+await NextTask.Delay(5000, cancellationToken: cts.Token);
+```
+
+`CancellationTokenSource.CancelAfter` 是墙钟时间；`NextTask.Timeout` 是游戏时间。需要墙钟超时并真正停止传输时，用 `CancelAfter` 加 `WithCancellation`。
+
+### 8.2 对象销毁 token
+
+```csharp
+private async void OnEnable()
+{
+    var ct = this.GetCancellationTokenOnDestroy();
+
+    try
+    {
+        await NextTask.Delay(5000, cancellationToken: ct);
+        await LoadAsync(ct);
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+        // 对象在等待期间被销毁，正常退出
+    }
+}
+```
+
+- `GetCancellationTokenOnDestroy()` 可以用于 `GameObject` 或 `Component`。
+- 同一个对象重复调用返回同一个 token；内部只添加一个隐藏的 `GameObjectDestroyCanceller`。
+- `OnDestroy` 时 token 被取消，并且**保持取消状态**；销毁后再读也不会复活。
+- 已销毁对象（Unity 的 fake-null）再取 token 会返回一个共享的已取消 token，不抛异常。真 `null` 仍抛 `ArgumentNullException`。
+- 不要手动添加 `GameObjectDestroyCanceller`。
+
+### 8.3 `WithCancellation`：停止等待，不停止源
+
+```csharp
+await LoadAsync().WithCancellation(cts.Token);
+await NextTask.Delay(5000).WithCancellation(cts.Token);
+```
+
+- 如果源在调用时已经完成，直接交付结果，即使 token 同时已取消。
+- 否则 token 在下一个 tick 生效：包装任务变成 `Canceled`，`await` 抛携带该 token 的 `OperationCanceledException`。
+- 源本身**不会被停止**（除非它自己接收 token）。被放弃的源会通过 `Forget` 路径确定性消费，不会泄漏 tracker。
+- 对 `IEnumerator` 和 `UnityWebRequestAsyncOperation`，取消会额外执行 `Dispose` / `Abort`。
+- `timing` 参数决定轮询时机，默认 `Update`。
+
+### 8.4 `Timeout`：游戏时间预算
+
+```csharp
+try
+{
+    await LoadAsync().Timeout(TimeSpan.FromSeconds(2));
+    await SaveAsync().Timeout(2000);
+}
+catch (TimeoutException)
+{
+    Debug.Log("too slow");
+}
+```
+
+- 超时结果是 `Faulted`，异常类型是 `TimeoutException`，不是 `Canceled`。
+- 预算按 `Time.deltaTime` 计算，与 `Delay` 同一条时钟。`Time.timeScale = 0` 或编辑器暂停时不会超时。
+- 源已经完成时，结果优先于超时；同一个 tick 完成也不会被丢弃。
+- 超时后源被放弃并消费；它不会收到取消信号，也不会被停止。
+- 负的 `TimeSpan` 或负的毫秒数抛 `ArgumentOutOfRangeException`。
+
+### 8.5 `SuppressCancellationThrow`：取消变成数据
+
+```csharp
+var (canceled, value) = await LoadAsync(ct).SuppressCancellationThrow();
+if (canceled)
+{
+    Debug.Log("request was canceled");
+}
+
+if (await SaveAsync(ct).SuppressCancellationThrow())
+{
+    Debug.Log("save was canceled");
+}
+```
+
+- 泛型返回 `(bool IsCanceled, T Result)`；非泛型返回 `bool`（`true` == 已取消）。
+- 返回的任务本身是 `Succeeded`；取消不再是异常。
+- 故障不会被吞掉：真正的异常仍然抛出。
+- 已取消的源返回 `(true, default)` / `true`。
+
+### 8.6 `Forget`：确定性 fire-and-forget
+
+```csharp
+LoadLevelAsync().Forget();          // NextTask
+LoadConfigAsync().Forget();         // NextTask<T>，结果被丢弃
+```
+
+- 立即注册一个消费 continuation；任务完成时调用 `GetResult`，把池化对象归还。
+- 成功：静默丢弃结果。
+- 故障：走 `NextTaskScheduler.UnobservedTaskException`；`OperationCanceledException` 默认被过滤。
+- 对已经完成的任务调用 `Forget` 会立即消费它。
+- 对默认/已完成且没有 source 的任务调用 `Forget` 是 no-op。
+- 对池化 source 的任务，`Forget` 两次会抛 `InvalidOperationException: Token version mismatch`；`Forget` 后不要再 `await` 或读 `Status`。`FromResult` / `CompletedTask` 没有 source，`Forget` 是 no-op。
+
+### 8.7 统一时序规则
+
+`WithCancellation`、`Timeout`、`SuppressCancellationThrow` 共用同一套赛跑语义：
+
+1. **已有结果优先**：源已完成就交付，不因同一 tick 的取消/超时丢掉结果。
+2. 否则取消/超时生效，源被交给 fire-and-forget 路径消费。
+3. 取消是 `OperationCanceledException`，携带触发的 token；异常原样传递，不包装。
+4. 取消/超时在 PlayerLoop 上轮询，下一个 tick 才观察到。
+
+例外：`IEnumerator` 是取消优先，原因是无法预知下一次 `MoveNext` 是否会结束协程，而且取消后不应再运行用户代码。
+
+## 9. 手动完成源
+
+`AutoResetNextTaskCompletionSource<T>` 用于桥接回调式 API：
+
+```csharp
+var source = AutoResetNextTaskCompletionSource<int>.Create();
+var task = new NextTask<int>(source, source.Version);
+
+someApi.OnFinished += value => source.TrySetResult(value);
+someApi.OnFailed += error => source.TrySetException(error);
+someApi.OnCanceled += () => source.TrySetCanceled();
+
+var result = await task;
+```
+
+成员：
+
+| 成员 | 说明 |
+| --- | --- |
+| `Create()` | 从池中租用一个 source；返回具体类型 |
+| `CreateFromCanceled(CancellationToken ct, out short token)` | 创建已经取消的 source；返回 `INextTaskSource<T>` |
+| `TrySetResult(T result)` | 第一次完成返回 `true`，之后返回 `false` |
+| `TrySetException(Exception exception)` | 同上；`OperationCanceledException` 会表现为 `Canceled` |
+| `TrySetCanceled(CancellationToken cancellationToken = default)` | 同上 |
+| `Version` | 当前版本 token；构造 `NextTask<T>` 时传入 |
+| `GetStatus(short token)` / `UnsafeGetStatus()` | 查询状态；通常不直接调用 |
+| `OnCompleted(Action<object>, object, short)` | 手动注册续体；通常不直接调用 |
+| `GetResult(short token)` | 消费结果；通常由 `await` 调用 |
+
+规则：
+
+- **只能被一个消费者 await 一次**。`GetResult` 成功后 source 回到池，旧 token 失效。
+- 未完成时调用 `GetResult` 会抛 `InvalidOperationException`，且不会消费。
+- 消费后不要再使用这个 source 引用；它可能已经被别的调用租走。
+- 回调晚到：`TrySetResult` / `TrySetException` / `TrySetCanceled` 返回 `false`，不会覆盖第一次完成。
+- 不想要结果时用 `Forget`；直接丢掉任务会让池化 source 迟迟不归还，故障也要等 finalizer 才可能上报。
+
+### 9.1 无返回值
+
+```csharp
+var source = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
+var task = new NextTask(source, source.Version);
+source.TrySetResult(AsyncUnit.Default);
+await task;
+```
+
+### 9.2 完整回调桥接
+
+```csharp
+using System;
+using System.Threading;
+using Next.Tasks;
+
+public static class CallbackBridge
+{
+    public static NextTask<T> FromCallback<T>(
+        Action<Action<T>, Action<Exception>> start,
+        CancellationToken cancellationToken = default)
+    {
+        var source = AutoResetNextTaskCompletionSource<T>.Create();
+        var task = new NextTask<T>(source, source.Version);
+        CancellationTokenRegistration registration = default;
+
+        if (cancellationToken.CanBeCanceled)
+        {
+            registration = cancellationToken.Register(
+                () => source.TrySetCanceled(cancellationToken));
+        }
+
+        try
+        {
+            start(
+                value =>
+                {
+                    registration.Dispose();
+                    source.TrySetResult(value);
+                },
+                error =>
+                {
+                    registration.Dispose();
+                    source.TrySetException(error);
+                });
+        }
+        catch (Exception ex)
+        {
+            registration.Dispose();
+            source.TrySetException(ex);
+        }
+
+        return task;
+    }
+}
+```
+
+这个桥接只负责“回调 → 任务”。底层 API 是否真的停止，取决于它是否提供取消入口；`TrySetCanceled` 不会替你停止一个不接收取消的 API。
+
+如果 `start` 的回调不在主线程，`TrySetResult` 会让 `await` 的续体在回调线程执行。请先把结果排到主线程，再完成 source；库不做线程编组。
+
+### 9.3 `CreateFromCanceled`
+
+```csharp
+var source = AutoResetNextTaskCompletionSource<int>.CreateFromCanceled(ct, out var token);
+var task = new NextTask<int>(source, token);
+// await task 抛 OperationCanceledException
+```
+
+注意 `CreateFromCanceled` 的返回类型是 `INextTaskSource<T>`，不是具体类；不要继续调用 `TrySetResult`（它不在接口上）。
+
+## 10. fire-and-forget 与未观察异常
+
+### 10.1 四种写法
+
+| 写法 | 异常去向 | 建议 |
+| --- | --- | --- |
+| `async void` | Unity 全局异常处理 | 只用于 Unity 消息入口 |
+| `async NextTaskVoid` | `NextTaskScheduler.UnobservedTaskException` | 明确的 fire-and-forget |
+| `NextTask` 被丢弃 | 成功结果被丢弃且池化 source 不会及时归还；故障要等 finalizer 才发现，时机不确定 | 不要这样 |
+| `.Forget()` | `NextTaskScheduler.UnobservedTaskException`，确定性消费 | 推荐 |
+
+### 10.2 订阅未观察异常
+
+```csharp
+private void OnEnable()
+{
+    NextTaskScheduler.UnobservedTaskException += OnUnobserved;
+}
+
+private void OnDisable()
+{
+    NextTaskScheduler.UnobservedTaskException -= OnUnobserved;
+}
+
+private static void OnUnobserved(Exception ex)
+{
+    Debug.LogError(ex);
+}
+```
+
+- 默认没有订阅者时调用 `Debug.LogException`。
+- `OperationCanceledException` 默认不上报；把 `NextTaskScheduler.PropagateOperationCanceledException` 设为 `true` 可以改变。
+- 发布发生在 PlayerLoop 的 `Update`，不在 finalizer 线程；`PendingUnobservedCount` 是等待发布的异常数。
+- `ExceptionHolder` 的 finalizer 也会走同一条路径；但 `Forget` 让时机变成确定的。
+
+### 10.3 `async void` 的安全写法
+
+```csharp
+private async void Start()
+{
+    try
+    {
+        await RunAsync();
+    }
+    catch (Exception ex)
+    {
+        Debug.LogException(ex);
+    }
+}
+
+private async NextTask RunAsync()
+{
+    await NextTask.Delay(100);
+}
+```
+
+`async void` 的异常无法被调用方捕获；在消息入口内部包一层 `try/catch`，或者把逻辑放进 `async NextTask` 再用 `Forget`。
+
+## 11. 诊断与调优
+
+### 11.1 `TaskTracker`
+
+`TaskTracker` 只在 Editor 或定义了 `NEXTTASK_TASK_TRACKING` 的构建里工作；Release Player 里调用点是编译期删除的。
+
+`Count` / `Snapshot()` 统计的是**仍被跟踪、尚未消费**的任务：已完成但还没有 `await` 或 `Forget` 的任务也会计入，因此它不严格等于“Pending 任务数”。
+
+```csharp
+TaskTracker.Enabled = true; // 默认 false；Editor 窗口打开时会自动打开
+TaskTracker.CaptureStacks = true;
+TaskTracker.TimeoutThreshold = TimeSpan.FromSeconds(5); // 默认 TimeSpan.Zero（关闭超时标记）
+
+Debug.Log(TaskTracker.Count);
+Debug.Log(TaskTracker.TimedOutCount);
+
+foreach (var entry in TaskTracker.Snapshot())
+{
+    Debug.Log($"{entry.Type}#{entry.TrackingId} pending {entry.PendingFor.TotalSeconds:F1}s");
+    if (entry.IsTimedOut && entry.StackTrace != null)
+    {
+        Debug.Log(entry.StackTrace);
+    }
+}
+
+Debug.Log(TaskTracker.DescribePending()); // "Type#id, Type#id"
+TaskTracker.Clear();                      // 只清登记，不影响任务
+```
+
+`Entry` 的公开成员：`Source`（`WeakReference`）、`Type`、`TrackingId`、`AddTime`、`StackTrace`、`PendingFor`、`IsTimedOut`。
+
+`TrackActiveTask` / `RemoveTracking` 是公开的底层入口，通常由库内部调用；`skipFrame` 目前不参与行为。
+
+Editor 菜单：`Window/NextTask/Task Tracker`。窗口打开期间自动启用跟踪，显示 tracked 任务、状态、挂起时长；`GC.Collect` 按钮用于触发 finalizer 路径的排查。
+
+### 11.2 PlayerLoop 统计
+
+```csharp
+PlayerLoopHelper.TrackStatistics = true;
+
+foreach (var stats in PlayerLoopHelper.GetStatistics())
+{
+    Debug.Log($"{stats.Timing}: pending={stats.PendingCount} " +
+              $"added={stats.TotalAdded} runs={stats.TotalRuns} " +
+              $"items={stats.TotalItemsRun} peak={stats.PeakItemsInRun}");
+}
+```
+
+`GetStatistics()` 在初始化后返回按 `PlayerLoopTiming` 枚举顺序排列的 4 项；未初始化时返回空数组。关闭 `TrackStatistics` 时计数为 0；打开后热路径多一次 bool 判断。
+
+`TimingStatistics` 的字段：`Timing`、`PendingCount`（队列中等待下一轮的数量，不含正在运行的项）、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun`。
+
+### 11.3 对象池
+
+```csharp
+TaskPool.GetMaxPoolSize();      // 每个池类型默认 65536
+TaskPool.SetMaxPoolSize(4096);  // 启动时按项目调小
+TaskPool.PooledCount;           // 所有池类型当前保留的实例总数
+TaskPool.PoolTypeCount;         // 已使用的池类型数
+TaskPool.ClearAll();            // 丢弃所有保留实例；活跃租借不受影响
+```
+
+`SetMaxPoolSize` 传负值会抛 `ArgumentOutOfRangeException`。它只影响之后的 `TryPush`；已经保留的实例不会立即被裁掉。超限时新完成的实例不会入池，会正常被 GC。
+
+`TaskPool<T>` 是给库内和自定义池化类型使用的底层结构，不会自动注册到 `TaskPool.ClearAll()` 的全局清理列表；全局统计与清理只覆盖库内部注册的池。
+
+高级用法：`TaskPool<T>` + `ITaskPoolNode<T>` 可以给自己的池化类型复用同一套有界池：
+
+```csharp
+public sealed class MyPooledNode : ITaskPoolNode<MyPooledNode>
+{
+    private MyPooledNode next;
+    public ref MyPooledNode NextNode => ref next;
+
+    public static TaskPool<MyPooledNode> Pool; // 可变 struct：不要用 readonly 字段
+}
+```
+
+### 11.4 自定义 PlayerLoop 项
+
+```csharp
+private sealed class CountdownItem : IPlayerLoopItem
+{
+    private int remaining;
+
+    public CountdownItem(int frames) => remaining = frames;
+
+    public bool MoveNext()
+    {
+        if (--remaining > 0) return true;
+        Debug.Log("countdown done");
+        return false;
+    }
+}
+
+PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, new CountdownItem(3));
+PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => Debug.Log("next tick"));
+```
+
+`MoveNext` 返回 `true` 表示下一轮继续，`false` 表示结束。抛出的异常会被 runner 捕获并 `Debug.LogException`，该项被丢弃。这些 API 仍然只在主线程使用。
+
+## 12. 完整示例
+
+下面的示例按 Unity 2022.3 的 API 编写，可以直接作为 `MonoBehaviour` 脚本使用。
+
+### 12.1 场景流程：延时、加载、组合、销毁取消
+
+```csharp
+using System;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+public sealed class GameFlowController : MonoBehaviour
+{
+    [SerializeField] private float introSeconds = 1.0f;
+    [SerializeField] private string sceneName = "Level01";
+
+    private CancellationTokenSource restartCts;
+
+    private void Start()
+    {
+        restartCts = new CancellationTokenSource();
+        RunAsync(restartCts.Token).Forget();
+    }
+
+    private void OnDestroy()
+    {
+        restartCts.Cancel();
+        restartCts.Dispose();
+        restartCts = null;
+    }
+
+    private async NextTask RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            await NextTask.Delay(TimeSpan.FromSeconds(introSeconds), cancellationToken: ct);
+            await SceneManager.LoadSceneAsync(sceneName).WithCancellation(ct);
+            await WarmUpAsync(ct);
+            Debug.Log("game flow ready");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // 对象销毁或流程被重启，正常退出
+        }
+    }
+
+    private async NextTask WarmUpAsync(CancellationToken ct)
+    {
+        var (texture, audio) = await NextTask.WhenAll(
+            LoadTextureAsync("UI/Logo", ct),
+            LoadAudioAsync("Audio/Theme", ct));
+
+        Debug.Log($"loaded {texture}, {audio}");
+    }
+
+    private async NextTask<Texture2D> LoadTextureAsync(string path, CancellationToken ct)
+    {
+        var asset = await Resources.LoadAsync<Texture2D>(path).WithCancellation(ct);
+        return asset as Texture2D;
+    }
+
+    private async NextTask<AudioClip> LoadAudioAsync(string path, CancellationToken ct)
+    {
+        var asset = await Resources.LoadAsync<AudioClip>(path).WithCancellation(ct);
+        return asset as AudioClip;
+    }
+}
+```
+
+### 12.2 网络请求：取消、超时与错误检查
+
+```csharp
+using System;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+using UnityEngine.Networking;
+
+public sealed class HttpRequestController : MonoBehaviour
+{
+    private CancellationTokenSource requestCts;
+
+    private async void Start()
+    {
+        requestCts = new CancellationTokenSource();
+
+        var text = await FetchTextAsync("https://example.com", requestCts.Token);
+        if (text != null)
+        {
+            Debug.Log(text.Substring(0, Math.Min(120, text.Length)));
+        }
+    }
+
+    private void OnDestroy()
+    {
+        requestCts?.Cancel();
+        requestCts?.Dispose();
+        requestCts = null;
+    }
+
+    private async NextTask<string> FetchTextAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using (var request = UnityWebRequest.Get(url))
+            {
+                // Timeout 是游戏时间预算；超时后请求会被放弃。
+                // 如果要超时时真正 Abort，请用 CancelAfter + WithCancellation。
+                var result = await request.SendWebRequest()
+                    .WithCancellation(ct)
+                    .Timeout(TimeSpan.FromSeconds(5));
+
+                if (result.result != UnityWebRequest.Result.Success)
+                {
+                    Debug.LogWarning($"request failed: {result.error}");
+                    return null;
+                }
+
+                return result.downloadHandler.text;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (TimeoutException)
+        {
+            Debug.LogWarning("request timed out");
+            return null;
+        }
+    }
+}
+```
+
+如果希望超时真的停止传输，用墙钟方案：
+
+```csharp
+using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+var result = await request.SendWebRequest().WithCancellation(timeoutCts.Token);
+```
+
+### 12.3 回调桥接：把旧 API 包成 `NextTask`
+
+```csharp
+using System;
+using System.Threading;
+using Next.Tasks;
+
+public static class CallbackBridge
+{
+    public static NextTask<T> FromCallback<T>(
+        Action<Action<T>, Action<Exception>> start,
+        CancellationToken cancellationToken = default)
+    {
+        var source = AutoResetNextTaskCompletionSource<T>.Create();
+        var task = new NextTask<T>(source, source.Version);
+        CancellationTokenRegistration registration = default;
+
+        if (cancellationToken.CanBeCanceled)
+        {
+            registration = cancellationToken.Register(
+                () => source.TrySetCanceled(cancellationToken));
+        }
+
+        try
+        {
+            start(
+                value =>
+                {
+                    registration.Dispose();
+                    source.TrySetResult(value);
+                },
+                error =>
+                {
+                    registration.Dispose();
+                    source.TrySetException(error);
+                });
+        }
+        catch (Exception ex)
+        {
+            registration.Dispose();
+            source.TrySetException(ex);
+        }
+
+        return task;
+    }
+}
+```
+
+使用：
+
+```csharp
+var value = await CallbackBridge.FromCallback<int>(
+    (onSuccess, onError) => LegacyApi.Load(onSuccess, onError),
+    ct);
+```
+
+### 12.4 诊断开关
+
+```csharp
+using System;
+using Next.Tasks;
+using UnityEngine;
+
+public static class NextTaskDiagnostics
+{
+    public static void EnableTracking()
+    {
+        TaskTracker.Enabled = true;
+        TaskTracker.CaptureStacks = true;
+        TaskTracker.TimeoutThreshold = TimeSpan.FromSeconds(2);
+    }
+
+    public static void DumpPending()
+    {
+        foreach (var entry in TaskTracker.Snapshot())
+        {
+            Debug.Log($"{entry.Type}#{entry.TrackingId} {entry.PendingFor.TotalSeconds:F1}s");
+        }
+    }
+
+    public static void TrimPools()
+    {
+        TaskPool.SetMaxPoolSize(4096);
+        TaskPool.ClearAll();
+    }
+
+    public static void EnableStatistics()
+    {
+        PlayerLoopHelper.TrackStatistics = true;
+
+        foreach (var stats in PlayerLoopHelper.GetStatistics())
+        {
+            Debug.Log($"{stats.Timing}: pending={stats.PendingCount}, " +
+                      $"added={stats.TotalAdded}, runs={stats.TotalRuns}, " +
+                      $"items={stats.TotalItemsRun}, peak={stats.PeakItemsInRun}");
+        }
+    }
+}
+```
+
+## 13. 公共 API 索引
+
+> `NextTaskCompletionSourceCore<T>`、`LoopPromise`、`ExceptionHolder`、组合器内部类型等是 `internal` 实现，不属于公开 API，因此不在下面的索引中。
+
+### 13.1 `NextTask`
+
+构造与状态：`NextTask(INextTaskSource source, short token)`、`Status`、`CompletedTask`。
+
+转换：`AsAsyncUnitNextTask()`、`GetAwaiter()`。
+
+工厂：`FromResult<T>(T)`、`FromException(Exception)`、`FromException<T>(Exception)`、`FromCanceled(CancellationToken)`、`FromCanceled<T>(CancellationToken)`。
+
+等待与延时：
+
+- `Yield()`、`Yield(PlayerLoopTiming)`、`Yield(CancellationToken)`、`Yield(PlayerLoopTiming, CancellationToken)`
+- `NextFrame()`、`NextFrame(PlayerLoopTiming)`、`NextFrame(CancellationToken)`、`NextFrame(PlayerLoopTiming, CancellationToken)`
+- `WaitForEndOfFrame()`、`WaitForEndOfFrame(CancellationToken)`
+- `WaitForFixedUpdate()`
+- `Delay(int, bool, PlayerLoopTiming, CancellationToken)`、`Delay(TimeSpan, bool, PlayerLoopTiming, CancellationToken)`
+- `DelayFrame(int, PlayerLoopTiming, CancellationToken)`
+- `WaitUntil(Func<bool>, PlayerLoopTiming, CancellationToken)`
+- `WaitUntil<T>(T, Func<T, bool>, PlayerLoopTiming, CancellationToken)`
+
+组合：
+
+- `WhenAll<T>(params NextTask<T>[])`、`WhenAll<T>(IEnumerable<NextTask<T>>)`
+- `WhenAll(params NextTask[])`、`WhenAll(IEnumerable<NextTask>)`
+- `WhenAll<T1, T2>(...)`、`WhenAll<T1, T2, T3>(...)`、`WhenAll<T1, T2, T3, T4>(...)`
+- `WhenAny(params NextTask[])`、`WhenAny(IEnumerable<NextTask>)`
+- `WhenAny<T>(params NextTask<T>[])`、`WhenAny<T>(IEnumerable<NextTask<T>>)`
+- `WhenAny<T1, T2>(...)`、`WhenAny<T1, T2, T3>(...)`、`WhenAny<T1, T2, T3, T4>(...)`
+
+取消与放弃：`WithCancellation(CancellationToken, PlayerLoopTiming = Update)`、`Timeout(TimeSpan, PlayerLoopTiming = Update)`、`Timeout(int, PlayerLoopTiming = Update)`、`SuppressCancellationThrow(PlayerLoopTiming = Update)`、`Forget()`。
+
+嵌套 `NextTask.Awaiter`：`Awaiter(in NextTask)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)`、`SourceOnCompleted(Action<object>, object)`。
+
+### 13.2 `NextTask<T>`
+
+构造：`NextTask(T result)`、`NextTask(INextTaskSource<T> source, short token)`。
+
+成员：`Status`、`GetAwaiter()`、`AsNextTask()`、`implicit operator NextTask(NextTask<T>)`。
+
+取消与放弃：`WithCancellation(...)`、`Timeout(...)`（`TimeSpan` / `int`）、`SuppressCancellationThrow(...)`、`Forget()`。
+
+嵌套 `NextTask<T>.Awaiter`：`Awaiter(in NextTask<T>)`、`IsCompleted`、`T GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)`、`SourceOnCompleted(Action<object>, object)`。
+
+### 13.3 其他运行时类型
+
+| 类型 | 公开成员 |
+| --- | --- |
+| `NextTaskVoid` | `Forget()` |
+| `NextTaskStatus` | `Pending`、`Succeeded`、`Faulted`、`Canceled` |
+| `NextTaskStatusExtensions` | `IsCompleted(this NextTaskStatus)`、`IsCompletedSuccessfully(...)`、`IsCanceled(...)`、`IsFaulted(...)` |
+| `AsyncUnit` | `Default` |
+| `INextTaskSource` | `GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, short)`、`GetResult(short)` |
+| `INextTaskSource<T>` | `new T GetResult(short)` |
+| `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount` |
+| `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateFromCanceled(CancellationToken, out short)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(short)`、`NextNode` |
+| `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |
+| `TaskPool<T>` | `Size`、`Clear()`、`TryPop(out T)`、`TryPush(T)`；自行持有可变字段，不要放在 `readonly` 字段里调用 |
+| `ITaskPoolNode<T>` | `ref T NextNode { get; }` |
+| `PlayerLoopTiming` | `Update`、`FixedUpdate`、`PostLateUpdate`、`LastPostLateUpdate` |
+| `IPlayerLoopItem` | `bool MoveNext()` |
+| `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
+| `PlayerLoopHelper.TimingStatistics` | `TimingStatistics(...)` 构造函数、`Timing`、`PendingCount`、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun` |
+| `NextTaskLoopRunners` | 嵌套空结构体：`NextTaskLoopRunnerUpdate`、`NextTaskLoopRunnerYieldUpdate`、`NextTaskLoopRunnerFixedUpdate`、`NextTaskLoopRunnerYieldFixedUpdate`、`NextTaskLoopRunnerPostLateUpdate`、`NextTaskLoopRunnerYieldPostLateUpdate`、`NextTaskLoopRunnerLastPostLateUpdate`、`NextTaskLoopRunnerLastYieldPostLateUpdate`；`Yield*` 变体当前未注入，仅保留为标记类型 |
+| `YieldAwaitable` | `YieldAwaitable(PlayerLoopTiming)`、`GetAwaiter()`、`ToNextTask()`；嵌套 `Awaiter`：`Awaiter(PlayerLoopTiming)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
+| `UnityAsyncExtensions` | `GetAwaiter(AsyncOperation)`、`GetAwaiter(ResourceRequest)`、`GetAwaiter(UnityWebRequestAsyncOperation)`、`GetAwaiter(IEnumerator)`；四个 `WithCancellation(...)` 重载 |
+| `AsyncOperationAwaiter` / `ResourceRequestAwaiter` / `UnityWebRequestAsyncOperationAwaiter` | 各自的构造函数、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)`；通常只通过 `await` 使用 |
+| `CancellationTokenExtensions` | `GetCancellationTokenOnDestroy(this GameObject)`、`GetCancellationTokenOnDestroy(this Component)` |
+| `GameObjectDestroyCanceller` | 自动添加的隐藏组件；不要手动添加 |
+| `TaskTracker` | `Enabled`、`CaptureStacks`、`TimeoutThreshold`、`Count`、`TimedOutCount`、`TrackActiveTask(INextTaskSource, int)`、`RemoveTracking(INextTaskSource)`、`Snapshot()`、`DescribePending()`、`Clear()` |
+| `TaskTracker.Entry` | `Entry(WeakReference, string, int, DateTime, string)` 构造函数、`Source`、`Type`、`TrackingId`、`AddTime`、`StackTrace`、`PendingFor`、`IsTimedOut` |
+| `CompilerServices.AsyncNextTaskMethodBuilder` | `Create()`、`Task`、`SetResult()`、`SetException(Exception)`、`AwaitOnCompleted(...)`、`AwaitUnsafeOnCompleted(...)`、`Start(...)`、`SetStateMachine(...)`；编译器使用 |
+| `CompilerServices.AsyncNextTaskMethodBuilder<T>` | 同上，`SetResult(T)`、`Task` 为 `NextTask<T>`；编译器使用 |
+| `CompilerServices.AsyncNextTaskVoidMethodBuilder` | 同上，`Task` 为 `NextTaskVoid`；编译器使用 |
+| `Next.Tasks.Editor.TaskTrackerWindow` | Editor 窗口；菜单 `Window/NextTask/Task Tracker` |
+
+## 14. 常见错误与排查
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `Target playerLoopTiming is not injected` | 没有初始化 PlayerLoop，或在不支持的环境里调用 `AddAction` | 在 Unity 中通常自动初始化；宿主/自定义循环调用 `PlayerLoopHelper.Initialize(ref loop)` |
+| `Not yet completed, NextTask only allows await.` | 对未完成任务调用 `GetAwaiter().GetResult()` | 用 `await`；不要阻塞等待 |
+| `Token version mismatch, can not await twice or use after completion.` | 二次 `await`、`await` 后读 `Status`、二次 `Forget`、复用已消费的 source | 每个任务只消费一次；需要结果就先保存 |
+| `Already continuation registered, can not await twice.` | 同一个未完成任务被 `await` 两次，或在组合里出现两次 | 拆成两个任务；不要重复使用同一个实例 |
+| `TimeoutException` | `Timeout` 预算耗尽 | 检查游戏时间是否被暂停；必要时改用墙钟 `CancelAfter` + `WithCancellation` |
+| `OperationCanceledException` | token 取消或销毁 token 触发 | 正常路径可捕获；需要数据化时用 `SuppressCancellationThrow` |
+| `NotSupportedException: NextTask cannot drive the yield instruction ...` | 协程 `yield` 了桥接不认识的 `YieldInstruction` | 改用 `NextTask.Delay` / `WaitUntil`，或 yield `CustomYieldInstruction` |
+| `Cannot read WaitForSeconds.m_Seconds` | IL2CPP 裁剪或字段改名 | 用 `NextTask.Delay(seconds)` 替代 `yield return new WaitForSeconds(...)` |
+| `MissingReferenceException` | 访问了已销毁的组件 | 用 `GetCancellationTokenOnDestroy()` 提前取消；先判 `(object)obj == null` 再判 `obj == null` |
+| `async void` 的异常没有进 `UnobservedTaskException` | `async void` 走 Unity 全局处理 | 改为 `async NextTask` + `Forget`，或在入口内 `try/catch` |
+| `TaskTracker.Count` 一直是 0 | `TaskTracker.Enabled` 默认 false | 打开 Editor 窗口或手动 `TaskTracker.Enabled = true` |
+| 任务一直 `Pending`，`Delay` 不走 | `Time.timeScale = 0`、编辑器暂停，或 `delayTiming` 没有被泵 | 用 `ignoreTimeScale: true`；检查 PlayerLoop 是否注入 |
+| `WhenAny` 的非获胜结果不是预期值 | 异构 `WhenAny` 只返回获胜者的值 | 用 `WhenAll`，或分别 `await` 每个任务 |
+
+## 15. 验证与维护
+
+本文的语义以源码和以下命令为准：
+
+```bash
+./scripts/verify.sh            # 宿主行为测试（含 tracker 真断言一趟）
+./scripts/verify.sh il2cpp     # 追加 ENABLE_IL2CPP 条件编译分支
+./scripts/bench.sh             # 分配与耗时基准
+./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
+python3 docs/mozi/scripts/check.py
+```
+
+平台验证矩阵见 [`COMPATIBILITY.md`](COMPATIBILITY.md)；从 UniTask 迁移的差异见 [`MIGRATION.md`](MIGRATION.md)；发版流程见 [`RELEASING.md`](RELEASING.md)。
+
+当公共 API 变化时，请同步更新本文件的「公共 API 索引」与对应章节；示例应保持可编译，至少覆盖 `Samples~/BasicUsage` 之外的主要路径。

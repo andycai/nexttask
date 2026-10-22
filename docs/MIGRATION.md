@@ -1,7 +1,7 @@
 # 从 UniTask 迁移
 
 NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文件只讲**会影响迁移决策的差异**：
-哪些名字怎么换、哪些语义不一样、哪些功能不存在。API 的完整用法见 [README](../README.md)。
+哪些名字怎么换、哪些语义不一样、哪些功能不存在。API 的完整用法见 [USAGE](USAGE.md) 或 [README](../README.md)。
 
 改动前请先读[已知限制](#已知限制)，那里列的是"能编译但结果与 UniTask 不同"的部分。
 

@@ -123,7 +123,7 @@ public class Demo : MonoBehaviour
 await NextTask.Yield();                          // 下一 Update（YieldAwaitable，最快路径，0 GC）
 await NextTask.Yield(PlayerLoopTiming.FixedUpdate);
 await NextTask.Yield(ct);                        // 返回 NextTask，可取消
-await NextTask.NextFrame();                      // 同 Yield(Update)，语义更明确
+await NextTask.NextFrame();                      // 跳过创建帧，保证下一帧
 await NextTask.Delay(500);                       // 500ms，受 timeScale 影响
 await NextTask.Delay(TimeSpan.FromSeconds(1.5), ignoreTimeScale: true); // 真实时间
 await NextTask.DelayFrame(3);                    // 3 帧
@@ -166,11 +166,11 @@ var (hp, bag) = await NextTask.WhenAll(LoadHpAsync(), LoadBagAsync());   // 异�
 var all   = await NextTask.WhenAll(taskA, taskB, taskC, taskD);          // 最多元 4
 var list  = await NextTask.WhenAll(dynamicTasks);                        // IEnumerable<T> → T[]
 
-var (win, result) = await NextTask.WhenAny(opA, opB);       // 元组 (winArgumentIndex, T)
+var (win, result) = await NextTask.WhenAny(new[] { opA, opB }); // 同构数组 → (winArgumentIndex, T)
 var idx = await NextTask.WhenAny(a, b, c);                  // 无返回值版 → 最快者下标
 var (win, r1, r2) = await NextTask.WhenAny(t1, t2);         // 异构版：只有获胜者的值，另一个是 default
 
-await NextTask.WhenAll(NextTask.Yield(), NextTask.Delay(100)); // 无返回值混排
+await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回值混排
 ```
 
 任一子任务异常/取消 → 组合任务立即传播该异常（首个到达者）。
@@ -267,13 +267,13 @@ NextTaskScheduler.UnobservedTaskException += ex => Debug.LogError(ex); // 默认
 
 ### 诊断
 
-Editor 菜单 `Window/NextTask/Task Tracker`：实时列出挂起的任务（类型、加入时间、状态；弱引用不泄漏）。挂起数归 0 = 无泄漏。
+Editor 菜单 `Window/NextTask/Task Tracker`：实时列出仍被跟踪（未消费）的任务（类型、加入时间、状态；弱引用不泄漏）。跟踪数归 0 = 无泄漏。
 
 登记与移除是 O(1)（按引用身份索引），不再在每次完成时线性扫表。昂贵的诊断默认关，按需开启：
 
 ```csharp
 TaskTracker.Enabled = true;     // 默认 false；Editor 窗口打开时会自动打开
-TaskTracker.Count;              // 当前挂起任务数
+TaskTracker.Count;              // 当前仍被跟踪（未消费）的任务数
 TaskTracker.Clear();            // 清空登记（不影响任务本身）
 
 TaskTracker.CaptureStacks = true;                       // 采集创建堆栈（默认关：这是跟踪里最贵的一步）
