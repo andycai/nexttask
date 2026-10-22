@@ -12,6 +12,7 @@
             的路径（`tests/`、`mozi.py`）——目标项目跑不动那些命令；`seed:cut` 标记块内的
             上游专有内容不算在内（`copy` 发布时会把它们剪掉），标记不配对则报错
   notes     Agent Note 的路径、状态、固定章节与取代标记
+  notes-candidates  列出 Agent Note 归档候选（满 60 天、30 天未动、无入站链接；不自动处置）
   lessons   `local/LESSONS.md` 的条目格式、来源与执行者闭集、活跃条数与单条长度
 
 退出码：0 全部通过，1 存在违规，2 用法错误。
@@ -394,10 +395,63 @@ def check_lessons(root: Path, report: Report) -> None:
     report.ok("lessons", entries)
 
 
+def note_candidates(root: Path) -> list[str]:
+    """列出 Agent Note 归档候选，不自动处置。
+
+    归档是人的决定（README 明示），本命令只把「可能过时」的候选举出来给人审：
+    创建满 60 天、近 30 天未被修改、且没有任何活跃记录或文档入站链接指向它。
+    入站链接是「仍被当权威引用」的信号；无入站 + 久未动 = 该人工看一眼是否归档。
+    """
+    notes_dir = root / "docs/mozi/agent-notes"
+    if not notes_dir.is_dir():
+        return []
+    candidates: list[str] = []
+    active = [path for path, _ in note_records(notes_dir) if path.parts[-3] == "implemented"]
+    all_md = markdown_files(root / "docs/mozi")
+    for path in active:
+        rel = path.relative_to(root / "docs/mozi").as_posix()
+        m = NOTE_NAME.match(path.name)
+        if not m:
+            continue
+        try:
+            created = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        if (date.today() - created).days < 60:
+            continue
+        import os as _os
+        try:
+            mtime = date.fromtimestamp(path.stat().st_mtime)
+        except OSError:
+            continue
+        if (date.today() - mtime).days < 30:
+            continue
+        linked = any(
+            rel in text or path.name in text
+            for p in all_md
+            if p != path
+            for text in [p.read_text(encoding="utf-8", errors="ignore")]
+        )
+        if not linked:
+            candidates.append(rel)
+    return candidates
+
+
+def check_note_candidates(root: Path, report: Report) -> None:
+    candidates = note_candidates(root)
+    if candidates:
+        for rel in candidates:
+            print(f"CANDIDATE {rel}（满 60 天、30 天未动、无入站链接；归档与否由人决定）")
+        report.ok("notes-candidates", len(candidates))
+    else:
+        report.ok("notes-candidates", 0)
+
+
 CHECKS = {
     "links": check_links,
     "knowledge": check_knowledge,
     "notes": check_notes,
+    "notes-candidates": check_note_candidates,
     "lessons": check_lessons,
 }
 
