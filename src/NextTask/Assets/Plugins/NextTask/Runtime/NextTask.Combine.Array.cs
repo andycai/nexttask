@@ -1,0 +1,470 @@
+#pragma warning disable CS1591 // Missing XML comment for publicly visible type or member
+
+using System;
+using System.Threading;
+
+namespace Next.Tasks
+{
+    // Pooled combiners for the array/vector overloads and the fixed-arity WhenAny fast paths.
+    //
+    // These replace the old CombineCorePromise / WhenAnyCorePromise engines, which allocated a promise, an
+    // object[] for the results and one boxed (this, awaiter, index) tuple per child, then ran the outcome
+    // through a second async state machine to cast the values back out. Measured before/after on the host:
+    // typed array 304 -> 40 B/op (that 40 is the int[3] the caller asked for), void array 264 -> 0, three
+    // pending children 480 -> 0, WhenAny array 168 -> 0, WhenAny 2/3/4-ary 96 -> 0.
+    //
+    // Each subclass writes its own subscribe loop on purpose: routing the "already finished child" case
+    // through a delegate would allocate one per call and undo the point of the exercise.
+    //
+    // Two invariants this class exists to keep:
+    //   * a losing WhenAny child is still CONSUMED when it finishes, or every loser leaks its pooled
+    //     instance and its tracker entry;
+    //   * a callback from a previous tenant of a pooled instance (stale generation) is dropped, but its child
+    //     is still consumed.
+    internal abstract class ArrayCombinePromiseBase<TSelf, TResult> : ICombineSink, INextTaskSource<TResult>, ITaskPoolNode<TSelf>
+        where TSelf : ArrayCombinePromiseBase<TSelf, TResult>, new()
+    {
+        static TaskPool<TSelf> pool;
+        static bool poolRegistered;
+
+        TSelf nextNode;
+        public ref TSelf NextNode => ref nextNode;
+
+        protected NextTaskCompletionSourceCore<TResult> core;
+        protected int count;
+        protected int completed;  // Interlocked: children can finish on different threads
+        protected int settled;    // 0/1, claimed with Interlocked.Exchange
+
+        // Staleness guard, deliberately NOT core.Version: a fresh instance starts at version 0 and Return
+        // resets it to 0, so "sitting in the pool" and "the very first tenant" would share a value. A stale
+        // node then passed the guard and wrote its result into the pooled instance's already-reset core,
+        // which the next tenant observed as its own result. This counter is monotonic and never issued as 0.
+        static long generationCounter;
+        protected long generation;
+
+        static long NextGeneration() => Interlocked.Increment(ref generationCounter);
+
+        protected static TSelf Rent(int count)
+        {
+            if (!poolRegistered)
+            {
+                poolRegistered = true;
+                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+            }
+            if (!pool.TryPop(out var result))
+            {
+                result = new TSelf();
+            }
+            TaskTracker.TrackActiveTask(result, 3);
+            result.count = count;
+            result.completed = 0;
+            result.settled = 0;
+            result.generation = NextGeneration();
+            return result;
+        }
+
+        public NextTask<TResult> Task => new NextTask<TResult>(this, core.Version);
+
+        /// <summary>Called once per child, whether it was already finished or completed later.</summary>
+        public void OnSourceCompleted(INextTaskSource source, short token, int index, long subscribedGeneration)
+        {
+            // A stale callback belongs to a previous tenant of this pooled instance: consume the child
+            // (it still owns a pooled instance) but never touch the new tenant's state.
+            if (subscribedGeneration != generation)
+            {
+                ConsumeQuietly(source, token);
+                return;
+            }
+
+            // WhenAny: after settlement the remaining children are still running and still have to be
+            // consumed when they finish, otherwise every loser leaks.
+            if (IsSettled)
+            {
+                ConsumeQuietly(source, token);
+                return;
+            }
+
+            Exception error = null;
+            try
+            {
+                OnOneCompleted(source, token, index);
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+
+            if (error != null)
+            {
+                SettleWithFault(error);
+                return;
+            }
+
+            Bump();
+        }
+
+        public void OnSourceCompletedFailure(Exception exception, long subscribedGeneration)
+        {
+            // Same staleness rule as above: a failure that belongs to a previous tenant is not this
+            // tenant's problem. (This guard previously compared the field with itself and never fired.)
+            if (subscribedGeneration != generation) return;
+            SettleWithFault(exception);
+        }
+
+        protected bool IsSettled => Volatile.Read(ref settled) != 0;
+
+        /// <summary>Deliver this outcome if nobody has delivered one yet. One winner per promise.</summary>
+        protected void SettleWith(TResult result)
+        {
+            if (Interlocked.Exchange(ref settled, 1) != 0) return;
+            core.TrySetResult(result);
+        }
+
+        protected void SettleWithFault(Exception exception)
+        {
+            if (Interlocked.Exchange(ref settled, 1) != 0) return;
+            core.TrySetException(exception);
+        }
+
+        /// <summary>One more child is done. When it is the last one, deliver.</summary>
+        protected void Bump()
+        {
+            if (Interlocked.Increment(ref completed) == count && Interlocked.Exchange(ref settled, 1) == 0)
+            {
+                Deliver();
+            }
+        }
+
+        // Reads one child's result into the promise's own storage. May throw (propagated as a fault).
+        protected abstract void OnOneCompleted(INextTaskSource source, short token, int index);
+
+        // Delivers the combined result. Called only by the thread that claimed settlement.
+        protected abstract void Deliver();
+
+        /// <summary>Consume a child nobody is waiting for any more, so it returns to its pool.</summary>
+        protected static void ConsumeQuietly(INextTaskSource source, short token)
+        {
+            if (source == null) return;
+            try
+            {
+                source.GetResult(token);
+            }
+            catch
+            {
+                // Already consumed, or cancelled with nothing to hand out. This path exists only so the
+                // child goes back to its pool; there is no consumer left to report a failure to.
+            }
+        }
+
+        public TResult GetResult(short token)
+        {
+            if (core.GetStatus(token) == NextTaskStatus.Pending)
+            {
+                // Same contract as the loop promises: never return a live combiner to the pool.
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+            }
+            try
+            {
+                return core.GetResult(token);
+            }
+            finally
+            {
+                Return(token);
+            }
+        }
+
+        void INextTaskSource.GetResult(short token) => GetResult(token);
+
+        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+
+        public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
+
+        public void OnCompleted(Action<object> continuation, object state, short token) =>
+            core.OnCompleted(continuation, state, token);
+
+        void Return(short token)
+        {
+            if (token != core.Version) return; // stale token: already returned to the pool.
+            TaskTracker.RemoveTracking(this);
+            core.Reset();
+            count = 0;
+            completed = 0;
+            settled = 0;
+            generation = 0; // 0 is never issued, so no registered node can match a pooled instance
+            ResetState();
+            pool.TryPush((TSelf)(object)this);
+        }
+
+        protected virtual void ResetState() { }
+
+        /// <summary>The typed self, for handing to <see cref="CombineSubscribe"/>.</summary>
+        protected TSelf Self => (TSelf)(object)this;
+    }
+
+    /// <summary>WhenAll over a typed array. Waits for all, then delivers the caller's array.</summary>
+    internal sealed class WhenAllArrayPromise<T> : ArrayCombinePromiseBase<WhenAllArrayPromise<T>, T[]>
+    {
+        T[] results;
+
+        public static NextTask<T[]> Create(NextTask<T>[] tasks, out short token)
+        {
+            var promise = Rent(tasks.Length);
+            // The one allocation the caller genuinely asked for: this array IS its result.
+            promise.results = new T[tasks.Length];
+            var epoch = promise.generation;
+
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                if (promise.IsSettled) break; // a child faulted and the fault is already delivered
+                var task = tasks[i];
+                var source = task.SourceOrNull;
+                if (source == null)
+                {
+                    // NextTask.FromResult: no source, no consumer, nothing to allocate.
+                    promise.results[i] = task.CompletedResult;
+                    promise.Bump();
+                    continue;
+                }
+                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+            }
+
+            token = promise.core.Version;
+            return promise.Task;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            results[index] = ((INextTaskSource<T>)source).GetResult(token);
+        }
+
+        protected override void Deliver() => core.TrySetResult(results);
+
+        protected override void ResetState()
+        {
+            // Drop the reference only: this array has just been handed to the caller as its result, and
+            // clearing it here erased the values it was still about to read (a bug this test caught).
+            // Dropping the reference is what keeps a pooled instance from pinning the previous tenant.
+            results = null;
+        }
+    }
+
+    /// <summary>WhenAll over a void array: same engine, no result array at all.</summary>
+    internal sealed class WhenAllArrayPromise : ArrayCombinePromiseBase<WhenAllArrayPromise, AsyncUnit>
+    {
+        public static NextTask Create(NextTask[] tasks, out short token)
+        {
+            if (tasks.Length == 0)
+            {
+                token = 0;
+                return NextTask.CompletedTask;
+            }
+
+            var promise = Rent(tasks.Length);
+            var epoch = promise.generation;
+
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                if (promise.IsSettled) break;
+                var task = tasks[i];
+                var source = task.SourceOrNull;
+                if (source == null)
+                {
+                    promise.Bump();
+                    continue;
+                }
+                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+            }
+
+            token = promise.core.Version;
+            return promise.Task;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index) => source.GetResult(token);
+
+        protected override void Deliver() => core.TrySetResult(AsyncUnit.Default);
+    }
+
+    /// <summary>WhenAny over a typed array: first success wins, any fault wins immediately.</summary>
+    internal sealed class WhenAnyArrayPromise<T>
+        : ArrayCombinePromiseBase<WhenAnyArrayPromise<T>, (int winArgumentIndex, T result)>
+    {
+        public static NextTask<(int, T)> Create(NextTask<T>[] tasks, out short token)
+        {
+            if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
+
+            var promise = Rent(tasks.Length);
+            var epoch = promise.generation;
+
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                var task = tasks[i];
+                var source = task.SourceOrNull;
+                if (source == null)
+                {
+                    promise.SettleWith((i, task.CompletedResult));
+                    continue; // keep subscribing: the rest are running and must be consumed
+                }
+                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+            }
+
+            token = promise.core.Version;
+            return promise.Task;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            // Always consume: a losing child that finished still owns a pooled instance.
+            var value = ((INextTaskSource<T>)source).GetResult(token);
+            SettleWith((index, value));
+        }
+
+        protected override void Deliver() => SettleWith((0, default));
+    }
+
+    /// <summary>WhenAny over a void array: reports the winning index.</summary>
+    internal sealed class WhenAnyArrayPromise : ArrayCombinePromiseBase<WhenAnyArrayPromise, int>
+    {
+        public static NextTask<int> Create(NextTask[] tasks, out short token)
+        {
+            if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
+
+            var promise = Rent(tasks.Length);
+            var epoch = promise.generation;
+
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                var task = tasks[i];
+                var source = task.SourceOrNull;
+                if (source == null)
+                {
+                    promise.SettleWith(i);
+                    continue;
+                }
+                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+            }
+
+            token = promise.core.Version;
+            return promise.Task;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            source.GetResult(token);
+            SettleWith(index);
+        }
+
+        protected override void Deliver() => SettleWith(0);
+    }
+
+    // Fixed-arity WhenAny. Same engine as the array shape, but each child's value is read straight out of
+    // its typed source, so nothing is boxed into object — and each Create subscribes its tasks directly,
+    // so a 2/3/4-ary call allocates no params array either.
+    internal sealed class WhenAnyPromise2<T1, T2>
+        : ArrayCombinePromiseBase<WhenAnyPromise2<T1, T2>, (int winArgumentIndex, T1 result1, T2 result2)>
+    {
+        public static WhenAnyPromise2<T1, T2> Create(NextTask<T1> task1, NextTask<T2> task2)
+        {
+            var promise = Rent(2);
+            var epoch = promise.generation;
+            var self = promise.Self;
+
+            var s1 = task1.SourceOrNull;
+            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+
+            var s2 = task2.SourceOrNull;
+            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult));
+            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
+
+            return promise;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            if (index == 0) SettleWith((0, ((INextTaskSource<T1>)source).GetResult(token), default));
+            else SettleWith((1, default, ((INextTaskSource<T2>)source).GetResult(token)));
+        }
+
+        protected override void Deliver() => SettleWith((0, default, default));
+    }
+
+    internal sealed class WhenAnyPromise3<T1, T2, T3>
+        : ArrayCombinePromiseBase<WhenAnyPromise3<T1, T2, T3>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3)>
+    {
+        public static WhenAnyPromise3<T1, T2, T3> Create(NextTask<T1> task1, NextTask<T2> task2, NextTask<T3> task3)
+        {
+            var promise = Rent(3);
+            var epoch = promise.generation;
+            var self = promise.Self;
+
+            var s1 = task1.SourceOrNull;
+            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+
+            var s2 = task2.SourceOrNull;
+            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch)) return promise;
+
+            var s3 = task3.SourceOrNull;
+            if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult));
+            else CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch);
+
+            return promise;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            switch (index)
+            {
+                case 0: SettleWith((0, ((INextTaskSource<T1>)source).GetResult(token), default, default)); break;
+                case 1: SettleWith((1, default, ((INextTaskSource<T2>)source).GetResult(token), default)); break;
+                default: SettleWith((2, default, default, ((INextTaskSource<T3>)source).GetResult(token))); break;
+            }
+        }
+
+        protected override void Deliver() => SettleWith((0, default, default, default));
+    }
+
+    internal sealed class WhenAnyPromise4<T1, T2, T3, T4>
+        : ArrayCombinePromiseBase<WhenAnyPromise4<T1, T2, T3, T4>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3, T4 result4)>
+    {
+        public static WhenAnyPromise4<T1, T2, T3, T4> Create(
+            NextTask<T1> task1, NextTask<T2> task2, NextTask<T3> task3, NextTask<T4> task4)
+        {
+            var promise = Rent(4);
+            var epoch = promise.generation;
+            var self = promise.Self;
+
+            var s1 = task1.SourceOrNull;
+            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+
+            var s2 = task2.SourceOrNull;
+            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch)) return promise;
+
+            var s3 = task3.SourceOrNull;
+            if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult, default));
+            else if (!CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch)) return promise;
+
+            var s4 = task4.SourceOrNull;
+            if (s4 == null) promise.SettleWith((3, default, default, default, task4.CompletedResult));
+            else CombineSubscribe.TrySubscribe(self, s4, task4.Token, 3, epoch);
+
+            return promise;
+        }
+
+        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        {
+            switch (index)
+            {
+                case 0: SettleWith((0, ((INextTaskSource<T1>)source).GetResult(token), default, default, default)); break;
+                case 1: SettleWith((1, default, ((INextTaskSource<T2>)source).GetResult(token), default, default)); break;
+                case 2: SettleWith((2, default, default, ((INextTaskSource<T3>)source).GetResult(token), default)); break;
+                default: SettleWith((3, default, default, default, ((INextTaskSource<T4>)source).GetResult(token))); break;
+            }
+        }
+
+        protected override void Deliver() => SettleWith((0, default, default, default, default));
+    }
+}

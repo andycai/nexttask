@@ -2,6 +2,8 @@
 
 参考 [UniTask](https://github.com/Cysharp/UniTask) 的自研最小可行零分配 async/await 库（两周 spike 范围）。命名空间 `Next.Tasks`，类型名统一 `NextTask*`。目录结构对齐 UniTask 源码：`src/NextTask/Assets/Plugins/NextTask/`（UPM 本地包，`package.json` 在插件目录内）。
 
+完整使用指南（全接口 + 完整示例）见 [`docs/USAGE.md`](docs/USAGE.md)。
+
 ## 范围（做什么）
 
 | 模块 | 文件 | 说明 |
@@ -12,7 +14,7 @@
 | PlayerLoop | `Runtime/PlayerLoopHelper.cs` | 只注入 4 个时机：`Update` / `FixedUpdate`（末尾，等价 WaitForFixedUpdate）/ `PostLateUpdate` / `LastPostLateUpdate`；`WaitForEndOfFrame` = LastPostLateUpdate |
 | Awaiter | `Runtime/UnityAwaiters.cs` | `AsyncOperation`、`ResourceRequest`（返回 asset）、`UnityWebRequestAsyncOperation`（返回 webRequest）、`IEnumerator` / `CustomYieldInstruction`（player loop 轮询） |
 | 延时/节拍 | `Runtime/NextTask.Delay.cs` | `Yield` / `YieldAwaitable` / `NextFrame` / `Delay`（ignoreTimeScale）/ `DelayFrame` / `WaitUntil` / `WaitForEndOfFrame` / `WaitForFixedUpdate` |
-| 组合 | `Runtime/NextTask.WhenAll.cs` | `WhenAll` / `WhenAny`：params + IEnumerable + 异构 2/3/4 元；内部共用 object[] 引擎（冷路径装箱） |
+| 组合 | `Runtime/NextTask.WhenAll.cs`、`Runtime/NextTask.Combine*.cs` | `WhenAll` / `WhenAny`：params + IEnumerable + 异构 2/3/4 元；全部走池化组合器 + 池化订阅节点 |
 | 取消 | `Runtime/CancellationTokenExtensions.cs` | `GetCancellationTokenOnDestroy(GameObject/Component)`（自建 hook 组件，不依赖 Unity 版本 API） |
 | 诊断 | `Runtime/Internal/TaskTracker.cs` + `Editor/TaskTrackerWindow.cs` | Editor 窗口：挂起任务数/列表（弱引用，不泄漏），`Window/NextTask/Task Tracker` |
 
@@ -48,7 +50,8 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
-| `WhenAll` 2/3/4 元零分配 | ✅ 实测 160/192/224 → 0/0/0 B/op |
+| `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op |
+| `WhenAll`/`WhenAny` 数组与异构版零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL |
 | IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 |
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
 
@@ -61,7 +64,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
 
-任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+任一断言失败，进程以非零退出。完整用法见 [`docs/USAGE.md`](docs/USAGE.md)，平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
 CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh`），因此本地通过即是 CI 层面的证据，而不是两句互不相关的话。Unity 侧（`./scripts/unity-tests.sh`）需要带 license 的编辑器，不在 CI 里，也不假装在。
 
@@ -165,15 +168,22 @@ var list  = await NextTask.WhenAll(dynamicTasks);                        // IEnu
 
 var (win, result) = await NextTask.WhenAny(opA, opB);       // 元组 (winArgumentIndex, T)
 var idx = await NextTask.WhenAny(a, b, c);                  // 无返回值版 → 最快者下标
-var (win, r1, r2) = await NextTask.WhenAny(t1, t2);         // 异构版返回全部结果
+var (win, r1, r2) = await NextTask.WhenAny(t1, t2);         // 异构版：只有获胜者的值，另一个是 default
 
 await NextTask.WhenAll(NextTask.Yield(), NextTask.Delay(100)); // 无返回值混排
 ```
 
 任一子任务异常/取消 → 组合任务立即传播该异常（首个到达者）。
 
-**分配语义（实测，见 `scripts/bench.sh`）**：固定元数 2/3/4 元走强类型池化组合器，实测 **0 B/op**；
-数组与 `IEnumerable` 重载保留在 `object[]` 冷路径上，会有分配。不要把这一个结论推广到全部 API。
+**分配语义（实测，见 `scripts/bench.sh`，超出预算即 FAIL）**：
+
+- 固定元数 `WhenAll` 2/3/4 元、`WhenAny` 2/3/4 元：**0 B/op**
+- 非泛型数组 `WhenAll` / `WhenAny`：**0 B/op**（含子任务未完成、订阅走池化节点的路径）
+- `WhenAll<T>` 数组：只有**结果数组本身**（`int[3]` = 40 B/op），组合器自身 0
+- `WhenAll<T>(IEnumerable<T>)`：多一次物化（长度未知，必须先收集）——这是唯一的例外
+- `AsAsyncUnitNextTask()` 的包装也池化了：**0 B/op**
+
+实现见 `Runtime/NextTask.Combine.cs`（池化订阅节点）与 `Runtime/NextTask.Combine.Array.cs`（池化组合器）。
 
 ### 取消组合（`NextTask.Cancellation.cs`）
 
@@ -262,6 +272,7 @@ Editor 菜单 `Window/NextTask/Task Tracker`：实时列出挂起的任务（类
 登记与移除是 O(1)（按引用身份索引），不再在每次完成时线性扫表。昂贵的诊断默认关，按需开启：
 
 ```csharp
+TaskTracker.Enabled = true;     // 默认 false；Editor 窗口打开时会自动打开
 TaskTracker.Count;              // 当前挂起任务数
 TaskTracker.Clear();            // 清空登记（不影响任务本身）
 

@@ -595,6 +595,7 @@ static partial class Tests
         RunUnityBridges();
         RunRaceRegressions();
         RunUnityAwaiterSemantics();
+        RunCombinerSemantics();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;

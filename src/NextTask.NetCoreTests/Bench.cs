@@ -24,7 +24,11 @@ static class Bench
 
     static readonly System.Collections.Generic.List<Result> results = new System.Collections.Generic.List<Result>();
 
-    static void Measure(string name, int iterations, Action body)
+    static int budgetFailures;
+
+    // A budget is a hard assertion, not a report: an allocation regression on a path the README calls
+    // zero-allocation has to fail the build instead of showing up as one larger number in a table.
+    static void Measure(string name, int iterations, Action body, double maxBytesPerOp = -1)
     {
         // warmup
         body();
@@ -39,13 +43,19 @@ static class Bench
         sw.Stop();
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
+        var bytesPerOp = (double)allocated / iterations;
         results.Add(new Result
         {
             Name = name,
             Iterations = iterations,
             NanosecondsPerOp = sw.Elapsed.TotalMilliseconds * 1_000_000.0 / iterations,
-            BytesPerOp = (double)allocated / iterations
+            BytesPerOp = bytesPerOp
         });
+        if (maxBytesPerOp >= 0 && bytesPerOp > maxBytesPerOp + 0.01)
+        {
+            Console.WriteLine($"FAIL  {name}: {bytesPerOp:F2} B/op exceeds budget {maxBytesPerOp:F2} B/op");
+            budgetFailures++;
+        }
         HostLoop.Pump(4);
     }
 
@@ -87,6 +97,57 @@ static class Bench
     {
         return await NextTask.WhenAll(
             NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3), NextTask.FromResult(4));
+    }
+
+    // Array/vector shapes: the public API documents these as "cold path", which is exactly why they
+    // were never measured. They are the ones most likely to be used with a runtime-collected list of
+    // tasks, so the combinator overhead matters more there than for the 2/3/4-ary sugar.
+    static async NextTask<int[]> WhenAllTypedArray3Async()
+    {
+        return await NextTask.WhenAll(new[] { NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3) });
+    }
+
+    static async NextTask<int> WhenAllVoidArray3Async()
+    {
+        await NextTask.WhenAll(NextTask.CompletedTask, NextTask.CompletedTask, NextTask.CompletedTask);
+        return 0;
+    }
+
+    static async NextTask<int> WhenAnyVoidArray3Async()
+    {
+        return await NextTask.WhenAny(NextTask.CompletedTask, NextTask.CompletedTask, NextTask.CompletedTask);
+    }
+
+    static async NextTask<int> WhenAnyTypedArray3Async()
+    {
+        var (index, _) = await NextTask.WhenAny(new[] { NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3) });
+        return index;
+    }
+
+    // Pending sources: this is the path that allocates a subscription per child if the node pool is
+    // missing, so it is the one that proves pooling rather than just measuring the synchronous case.
+    static async NextTask<int> WhenAllPending3Async()
+    {
+        await NextTask.WhenAll(NextTask.NextFrame(), NextTask.NextFrame(), NextTask.NextFrame());
+        return 3;
+    }
+
+    static async NextTask<int> WhenAnyPending3Async()
+    {
+        return await NextTask.WhenAny(NextTask.NextFrame(), NextTask.NextFrame(), NextTask.NextFrame());
+    }
+
+    static async NextTask<int> WhenAnyTyped3Async()
+    {
+        var (index, _, __, ___) = await NextTask.WhenAny(NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3));
+        return index;
+    }
+
+    static async NextTask<int> WhenAnyTyped4Async()
+    {
+        var (index, _, __, ___, ____) = await NextTask.WhenAny(
+            NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3), NextTask.FromResult(4));
+        return index;
     }
 
     static async NextTask<int> WhenAny2Async()
@@ -213,6 +274,128 @@ static class Bench
             });
         }
 
+        // The array shapes are measured over a PRE-ALLOCATED task buffer, filled in place each
+        // iteration. Building `new[] { ... }` per call would charge the caller's own params array to
+        // the combinator and hide the thing under test. What is left to measure is exactly the
+        // combinator's own overhead (plus, for the typed shape, the result array the caller asked for).
+        {
+            int count = 10_000;
+            var buffer = new NextTask<int>[3];
+            Measure("whenall: 10k x typed array-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.FromResult(1);
+                    buffer[1] = NextTask.FromResult(2);
+                    buffer[2] = NextTask.FromResult(3);
+                    NextTask.WhenAll(buffer).GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 40); // only the int[3] handed back to the caller
+        }
+
+        {
+            int count = 10_000;
+            var buffer = new NextTask[3];
+            Measure("whenall: 10k x void array-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.CompletedTask;
+                    buffer[1] = NextTask.CompletedTask;
+                    buffer[2] = NextTask.CompletedTask;
+                    NextTask.WhenAll(buffer).GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            var buffer = new NextTask[3];
+            Measure("whenall: 10k x 3 pending (nodes)", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.NextFrame();
+                    buffer[1] = NextTask.NextFrame();
+                    buffer[2] = NextTask.NextFrame();
+                    var task = NextTask.WhenAll(buffer);
+                    HostLoop.Pump(4);
+                    task.GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            var buffer = new NextTask[3];
+            Measure("whenany: 10k x void array-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.CompletedTask;
+                    buffer[1] = NextTask.CompletedTask;
+                    buffer[2] = NextTask.CompletedTask;
+                    NextTask.WhenAny(buffer).GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            var buffer = new NextTask<int>[3];
+            Measure("whenany: 10k x typed array-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.FromResult(1);
+                    buffer[1] = NextTask.FromResult(2);
+                    buffer[2] = NextTask.FromResult(3);
+                    NextTask.WhenAny(buffer).GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            var buffer = new NextTask[3];
+            Measure("whenany: 10k x 3 pending (nodes)", count, () =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    buffer[0] = NextTask.NextFrame();
+                    buffer[1] = NextTask.NextFrame();
+                    buffer[2] = NextTask.NextFrame();
+                    var task = NextTask.WhenAny(buffer);
+                    HostLoop.Pump(4);
+                    task.GetAwaiter().GetResult();
+                }
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            Measure("whenany: 10k x 2-ary typed", count, () =>
+            {
+                for (int i = 0; i < count; i++) WhenAny2Async().GetAwaiter().GetResult();
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            Measure("whenany: 10k x 3-ary typed", count, () =>
+            {
+                for (int i = 0; i < count; i++) WhenAnyTyped3Async().GetAwaiter().GetResult();
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            Measure("whenany: 10k x 4-ary typed", count, () =>
+            {
+                for (int i = 0; i < count; i++) WhenAnyTyped4Async().GetAwaiter().GetResult();
+            }, maxBytesPerOp: 0);
+        }
+
         {
             int count = 10_000;
             Measure("exception: 10k faulted awaits", count, () =>
@@ -242,6 +425,11 @@ static class Bench
         }
         Console.WriteLine();
         Console.WriteLine($"verified={yieldSink} runtime={Environment.Version} gc={System.Runtime.GCSettings.IsServerGC}");
+        if (budgetFailures > 0)
+        {
+            Console.WriteLine($"{budgetFailures} allocation budget(s) exceeded");
+            return 1;
+        }
         return yieldSink ? 0 : 1;
     }
 }

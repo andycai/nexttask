@@ -74,17 +74,24 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 即**游戏时间**，不是墙钟时间。`-batchmode` 下循环跑得比实时快，因此用
 `realtimeSinceStartup` 断言会测到帧节奏而不是延时契约；测试改用 `Time.unscaledTime`。
 
-### 固定元数组合器的分配语义
+### 组合器的分配语义
 
-只有实测过的路径可以称为零分配（见 `scripts/bench.sh`）：
+只有实测过的路径可以称为零分配。`scripts/bench.sh` 里每条都带**预算**，超出即以非零退出码失败，
+所以下面这张表不是一次性读数，而是一条会一直生效的约束：
 
 | 路径 | 分配 | 状态 |
 | --- | --- | --- |
 | `await NextTask.Yield()` | 0 B/op | 实测 |
-| `WhenAll` 2/3/4 元 | 0 B/op | 实测 |
-| `NextFrame` / `DelayFrame` | 0 B/op | 实测 |
-| `WhenAny` 固定元数 | 96 B/op（2 元） | 实测，未优化 |
-| `WhenAll`/`WhenAny` 数组与 `IEnumerable` | 有分配（`object[]` 冷路径） | 实测，刻意保留 |
+| `whenall` 2/3/4 元 | 0 B/op | 实测 |
+| `whenany` 2/3/4 元 | 0 B/op（原 96） | 实测 |
+| `WhenAll<T>` 数组 | 40 B/op = 结果 `int[3]` 本身（原 304） | 实测 |
+| 非泛型 `WhenAll` / `WhenAny` 数组 | 0 B/op（原 264 / 168） | 实测 |
+| 数组 + 子任务未完成（走订阅节点） | 0 B/op（原 480 / 384） | 实测 |
+| `AsAsyncUnitNextTask()` | 0 B/op（原每调用一个包装对象） | 实测 |
+| `WhenAll<T>(IEnumerable<T>)` | 一次物化（长度未知） | 实测，刻意保留 |
+
+测量方法说明：数组形状的基准使用**预分配的任务缓冲**逐次填入，而不是 `new[] {...}`；否则调用方自己
+的 `params` 数组会被算进组合器的账上，把结论模糊掉。
 
 不得把 `Yield` 的零分配结论推广到全部 API。
 

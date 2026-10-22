@@ -62,6 +62,14 @@
 - `scripts/bench.sh` — re-runnable allocation/timing benchmarks across sync, async, faulted,
   canceled, and combined scenarios.
 - Strongly-typed pooled combiners for 2/3/4-ary `WhenAll`: measured 160/192/224 → **0 B/op**.
+- Pooled combiners for every remaining cold path. `WhenAll`/`WhenAny` over arrays and the fixed-arity
+  `WhenAny` now share one engine: a pooled subscription node per child (no closure, no boxed
+  `(this, awaiter, index)` tuple), typed results straight into the caller's array, and no second async
+  unwrap. Measured: typed array 304 → **40 B/op** (that 40 is the `int[3]` the caller asked for), void
+  array 264 → **0**, three pending children 480 → **0**, `WhenAny` array 168 → **0**, `WhenAny`
+  2/3/4-ary 96 → **0**. `AsAsyncUnitNextTask()`'s wrapper is pooled too: 0 B/op.
+- `scripts/bench.sh` now asserts allocation budgets per scenario and exits non-zero when one is
+  exceeded, so a zero-allocation claim cannot silently regress into a bigger number in a table.
 - Bounded, configurable object-pool retention (`TaskPool.MaxPoolSize`, default 65536) with
   `PooledCount`, `PoolTypeCount` and `ClearAll()`.
 - `TaskTracker`: O(1) register/remove, opt-in stack capture, pending duration, timeout threshold
@@ -71,6 +79,15 @@
 
 ### Changed
 
+- Two bugs found by the new combiner tests, both of which the old engine hid behind its extra
+  allocation:
+  - `ResetState` cleared the result array that had just been handed to the caller, so `WhenAll<T>`
+    over an array delivered zeros. The pooled instance now just drops the reference.
+  - The stale-subscription guard compared a field with itself and never fired. Pooled combiners now
+    carry a monotonic generation that is never issued as `0`; using `core.Version` for this was wrong
+    because a fresh instance starts at `0` and returning to the pool resets it to `0`, so a node
+    belonging to a pooled instance matched the *next* tenant and wrote its result into the already
+    reset core — the new tenant then observed the previous tenant's value.
 - The tracker's "empty" assertions were unfalsifiable: `TrackActiveTask` is `[Conditional("UNITY_EDITOR")]`,
   so in the host build every one of them was compiled away and passed without measuring anything. They now
   run in a dedicated pass, are compared against a per-scenario baseline, and a positive control proves the

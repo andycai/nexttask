@@ -36,7 +36,13 @@ namespace Next.Tasks
 
         public static NextTask CompletedTask => default;
 
-        // NextTask -> NextTask<AsyncUnit> for WhenAll/WhenAny; zero overhead when pending.
+        // Combiners subscribe to the source directly: wrapping a void task in
+        // AsAsyncUnitNextTask() allocated an AsyncUnitSource per child, which is exactly the cost the
+        // pooled combiners exist to avoid.
+        internal INextTaskSource SourceOrNull => source;
+        internal short Token => token;
+
+        // NextTask -> NextTask<AsyncUnit>, zero overhead when pending.
         public NextTask<AsyncUnit> AsAsyncUnitNextTask()
         {
             if (this.source == null) return new NextTask<AsyncUnit>(AsyncUnit.Default);
@@ -48,29 +54,77 @@ namespace Next.Tasks
                 return new NextTask<AsyncUnit>(AsyncUnit.Default);
             }
 
-            return new NextTask<AsyncUnit>(new AsyncUnitSource(this.source), this.token);
+            return new NextTask<AsyncUnit>(AsyncUnitSource.Rent(this.source), this.token);
         }
 
-        sealed class AsyncUnitSource : INextTaskSource<AsyncUnit>
+        // Pooled: this wrapper used to be a `new` per call, and it is on the caller's shelf for exactly as
+        // long as the task it wraps, so GetResult (the one point where the wrapper is done) returns it.
+        sealed class AsyncUnitSource : INextTaskSource<AsyncUnit>, ITaskPoolNode<AsyncUnitSource>
         {
-            readonly INextTaskSource source;
+            static TaskPool<AsyncUnitSource> pool;
+            static bool poolRegistered;
 
-            public AsyncUnitSource(INextTaskSource source)
+            AsyncUnitSource nextNode;
+            public ref AsyncUnitSource NextNode => ref nextNode;
+
+            INextTaskSource source;
+            bool returned;
+
+            AsyncUnitSource() { }
+
+            public static AsyncUnitSource Rent(INextTaskSource source)
             {
-                this.source = source;
+                if (!poolRegistered)
+                {
+                    poolRegistered = true;
+                    TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+                }
+                if (!pool.TryPop(out var wrapper))
+                {
+                    wrapper = new AsyncUnitSource();
+                }
+                wrapper.source = source;
+                wrapper.returned = false;
+                return wrapper;
             }
 
             public AsyncUnit GetResult(short token)
             {
-                source.GetResult(token);
+                var target = Live();
+                target.GetResult(token); // the inner source owns the consumed-twice guard
+                Release();
                 return AsyncUnit.Default;
             }
 
-            public NextTaskStatus GetStatus(short token) => source.GetStatus(token);
+            // After Release the wrapper holds nothing, so a late call must be rejected with the same
+            // diagnostic the inner source would have produced — not a NullReferenceException.
+            INextTaskSource Live()
+            {
+                var target = source;
+                if (target == null)
+                {
+                    throw new InvalidOperationException(
+                        "Token version mismatch, can not await twice or use after completion.");
+                }
+                return target;
+            }
 
-            public NextTaskStatus UnsafeGetStatus() => source.UnsafeGetStatus();
+            // Guarded like every other pooled return: consuming twice must not hand one instance to two
+            // renters (the inner source rejects the stale token first, so this is belt and braces).
+            void Release()
+            {
+                if (returned) return;
+                returned = true;
+                source = null;
+                pool.TryPush(this);
+            }
 
-            public void OnCompleted(Action<object> continuation, object state, short token) => source.OnCompleted(continuation, state, token);
+            public NextTaskStatus GetStatus(short token) => Live().GetStatus(token);
+
+            public NextTaskStatus UnsafeGetStatus() => Live().UnsafeGetStatus();
+
+            public void OnCompleted(Action<object> continuation, object state, short token) =>
+                Live().OnCompleted(continuation, state, token);
 
             void INextTaskSource.GetResult(short token) => GetResult(token);
         }
@@ -188,6 +242,13 @@ namespace Next.Tasks
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             get => (source == null) ? NextTaskStatus.Succeeded : source.GetStatus(token);
         }
+
+        // Combiners need these: a task built with NextTask.FromResult has no source at all, while a
+        // pooled source that already finished still has to be consumed (GetResult) to go back to the
+        // pool. Both cases are handled by asking for the source and checking null first.
+        internal INextTaskSource<T> SourceOrNull => source;
+        internal short Token => token;
+        internal T CompletedResult => result;
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

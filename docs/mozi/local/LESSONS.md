@@ -19,6 +19,8 @@
 - [2026-10-22｜缺陷] **fake-null 当成真 null：** `== null` 判空把已销毁对象当成调用错误抛 ArgumentNullException，销毁后启动的任务泄漏 -> 先 `(object)x == null` 认真 null，再 `x == null` 认已销毁、返回已取消 token ｜ 执行者: test
 - [2026-10-22｜缺陷] **把 `yield` 当成一帧：** `await IEnumerator` 只调 `MoveNext()` 不看 `Current`，嵌套协程与 `WaitForSeconds` 被静默压成一帧 -> 协程语义对着引擎量：PlayMode 里同一条协程分别交给 Unity 协程与我们的 await 再比帧数 ｜ 执行者: test
 - [2026-10-22｜命令失败] **batchmode 里的假基准：** `-batchmode -nographics` 下真实 `WaitForEndOfFrame` 永不返回，且帧 delta 只有几十微秒 -> 按帧断言前设 `Time.captureDeltaTime`，且不拿 `WaitForEndOfFrame` 当基准 ｜ 执行者: test
+- [2026-10-22｜缺陷] **代际号用 core.Version：** 新实例 version=0、回池又归零，陈旧订阅节点与新租客撞号并把旧结果写进已 Reset 的 core -> 代际号用独立单调计数器，0 永不发放 ｜ 执行者: test
+- [2026-10-22｜缺陷] **把已交付的结果清掉：** 池化 Return 里 `Array.Clear` 了刚交给调用方的结果数组，`WhenAll<T>` 交付全 0 -> 回池只丢引用，不碰已交付对象；池化对象清空字段前先问「这东西还是我的吗」 ｜ 执行者: test
 
 ## 什么时候写
 
