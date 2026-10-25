@@ -4,6 +4,12 @@
 
 ### Changed
 
+- **`Timeout` now measures its budget on the realtime clock by default** (`DelayType.Realtime`), not on
+  game time. A budget that stops counting while `Time.timeScale == 0` or while the editor is paused is
+  not a guard: `Timeout(50ms)` on a paused game used to stay `Pending` forever. Pass
+  `Timeout(timeout, DelayType.DeltaTime)` to keep the old game-time behaviour.
+- `Delay` and `Timeout` accept a `DelayType` (`DeltaTime` / `UnscaledDeltaTime` / `Realtime`) instead of
+  the `ignoreTimeScale` bool alone; the bool overloads are kept and map onto it.
 - Documentation: `WaitForEndOfFrame` is no longer described as equivalent to Unity's native yield anywhere
   (it is an approximation; the screenshot/order comparison is still unproven), and the mobile
   background/pause semantics of `Delay`/`Timeout` are written down as an explicitly open contract instead
@@ -11,6 +17,25 @@
 
 ### Fixed
 
+- Time-based waits compared nothing: they summed `Time.deltaTime` per tick. Unity clamps that delta to
+  `Time.maximumDeltaTime` (0.333s), so a 5s stall advanced a 2s `Timeout` by 0.333s and the wait finished
+  late by however long the stall lasted — and a paused game never spent the budget at all. `Delay` and
+  `Timeout` now store an absolute deadline on the clock the caller chose.
+- A promise whose driver threw (anything escaping `MoveNextCore`) left the runner with no choice but to
+  drop the item, so its task stayed `Pending` with one `Debug.LogException` line as the only trace.
+  `LoopPromise.MoveNext` now owns the terminal state and faults the core on escape, so "an await never
+  hangs" is a property of the base type rather than per-subclass discipline. Items outside that contract
+  are counted (`PlayerLoopHelper.LoopItemFailureCount`) and named (`LastLoopItemFailureItem`).
+- `NextTaskScheduler` published each unobserved exception through one multicast `Invoke`, which stops at
+  the first subscriber that throws — one broken subscriber silenced every subscriber after it and the
+  drain kept failing on the same handler. Subscribers are now invoked one at a time and a throwing one is
+  counted (`UnobservedHandlerFailureCount`).
+- Every `WhenAll`/`WhenAny` entry point dereferenced a null array/enumerable, so a caller mistake
+  surfaced as a `NullReferenceException` from library internals. They now throw `ArgumentNullException`.
+- `PooledDelegate<T>` never registered its pool, so the delegates it retained were invisible to
+  `TaskPool.PooledCount` and survived `ClearAll`.
+- `TaskTrackerWindow` hard-set `TaskTracker.Enabled = false` on close, silently disabling tracking that a
+  project had enabled itself; it now restores the value it found.
 - A runner teardown (`PlayerLoopRunner.Clear`, e.g. play-mode exit) dropped items without calling
   `MoveNext`, so a coroutine whose pool return was deferred never returned to its pool: with domain
   reload disabled the pool shrank per session and the tracker kept the entry. Dropped items that

@@ -15,3 +15,9 @@
 > 你自己的条目写在下面。
 - **Unity 编辑器路径：** `/Applications/Unity/Unity.app/Contents/MacOS/Unity`（2022.3.60f1，Hub 手工记录的位置；`/Applications/Unity.app` 不存在）。`scripts/unity-tests.sh` 的默认值即此路径。
 - **宿主测试工程：** `src/NextTask.NetCoreTests`（Unity 源码 + `Stubs.cs` 一起编译）；它不定义 `UNITY_EDITOR`，所以 `[Conditional("UNITY_EDITOR")]` 的 `TaskTracker` 调用在该工程里被编译期删除。
+- **pi-lens 的 C# 扫描器对“本次会话新增的跨文件符号”会持续报 CS0103/CS0117：** 新建 `DelayType`、新增
+  `PlayerLoopHelper.LoopItemFailureCount` 这类符号后，`lens_diagnostics` 会反复报“不存在”，即使
+  `dotnet build` 干净通过、`./scripts/authority.sh` 三趟 `ALL TESTS PASSED`、对应测试已实际执行（能跑 =
+  能编译）。判定信号：报错行号可能超出文件真实行数，或指向的新增行在同一文件里、而缺失的符号定义在**另一个**
+  文件。 -> 以 `./scripts/authority.sh` 为准，在回复里写明冲突并附三条证据（干净重建 0 error / authority 全绿 /
+  该路径的测试实际输出），不要反复重新探测、也不要因此改代码。 ｜ 执行者: check

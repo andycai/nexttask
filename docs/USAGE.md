@@ -365,6 +365,8 @@ await Task.Delay(100).ConfigureAwait(false);
 | `NextTask.WaitForFixedUpdate()` | `YieldAwaitable` | 下一个 `FixedUpdate` 末尾；没有取消重载，需要取消时用 `Yield(PlayerLoopTiming.FixedUpdate, ct)` |
 | `NextTask.Delay(int millisecondsDelay, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 按游戏时间延时 |
 | `NextTask.Delay(TimeSpan delayTimeSpan, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 按游戏时间延时 |
+| `NextTask.Delay(int millisecondsDelay, DelayType delayType, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 显式选择时钟 |
+| `NextTask.Delay(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 同上 |
 | `NextTask.DelayFrame(int delayFrameCount, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 等待若干帧 |
 | `NextTask.WaitUntil(Func<bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 每个 tick 轮询谓词 |
 | `NextTask.WaitUntil<T>(T state, Func<T, bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 同上，state 重载避免闭包 |
@@ -381,11 +383,12 @@ await Task.Delay(100).ConfigureAwait(false);
 
 ### 5.2 帧与时间语义
 
-- `Delay` 使用**游戏时间**：`ignoreTimeScale: false` 时累加 `Time.deltaTime`，`true` 时累加 `Time.unscaledDeltaTime`。编辑器暂停或 `Time.timeScale = 0` 时，默认 `Delay` 不会前进。
+- `Delay` 默认使用**游戏时间**（`DelayType.DeltaTime` → `Time.timeAsDouble`）：编辑器暂停或 `Time.timeScale = 0` 时不会前进。`ignoreTimeScale: true` 等价于 `DelayType.UnscaledDeltaTime`；`DelayType.Realtime`（`Time.realtimeSinceStartupAsDouble`）连暂停也不受影响。
+- **任何时间等待都比较绝对截止时刻，不累加逐帧 delta。** Unity 把 `Time.deltaTime` 钳到 `Time.maximumDeltaTime`（默认 0.333s），累加式计时因此看不见卡顿：一次 5 秒停顿只能推进 0.333 秒预算，等待会晚到（或永不结束）。
 - `Delay` 会跳过创建它的那一帧。因此 `await NextTask.Delay(0)` 至少等到下一帧的 `delayTiming` tick 才完成，而不是同步完成；它可能比 `Yield` 多等一帧（取决于创建时机）。
 - `DelayFrame(0)` 等价于 `Yield`（下一个 tick）；`DelayFrame(1)` 跳过创建帧后，在下一帧的第一个匹配 tick 完成。
 - `NextFrame` 保证跨过当前帧；它同样跳过创建帧。
-- `delayTiming` 只决定**检查/推进的时机**。即使传入 `FixedUpdate`，`Delay` 仍然用 `Time.deltaTime` 累加，而不是 `Time.fixedDeltaTime`。需要严格固定步长时请自己计数，或使用 `DelayFrame` 配合 `FixedUpdate`。
+- `delayTiming` 只决定**检查/推进的时机**。即使传入 `FixedUpdate`，`Delay` 仍然读所选 `DelayType` 的时钟，而不是 `Time.fixedDeltaTime`。需要严格固定步长时请自己计数，或使用 `DelayFrame` 配合 `FixedUpdate`。
 - 负数延时/帧数会抛 `ArgumentOutOfRangeException`。
 - 取消在下一个 tick 才被观察到；已取消的 token 创建的任务在创建时仍是 `Pending`。
 
@@ -706,7 +709,7 @@ await NextTask.Delay(5000).WithCancellation(cts.Token);
 - 对 `IEnumerator` 和 `UnityWebRequestAsyncOperation`，取消会额外执行 `Dispose` / `Abort`。
 - `timing` 参数只存在于 `NextTask` / `NextTask<T>` 的 `WithCancellation` / `Timeout` / `SuppressCancellationThrow`；Unity 对象的 `WithCancellation` 重载没有这个参数，固定按 `Update` 轮询。
 
-### 8.4 `Timeout`：游戏时间预算
+### 8.4 `Timeout`：默认按墙钟的预算
 
 ```csharp
 try
@@ -721,7 +724,8 @@ catch (TimeoutException)
 ```
 
 - 超时结果是 `Faulted`，异常类型是 `TimeoutException`，不是 `Canceled`。
-- 预算按 `Time.deltaTime` 计算，与 `Delay` 同一条时钟。`Time.timeScale = 0` 或编辑器暂停时不会超时。
+- 预算默认按**墙钟**（`DelayType.Realtime`）计算：`Time.timeScale = 0` 或编辑器暂停时**仍然**会超时。看门狗在暂停时停止计时就不是看门狗了。需要别的时钟时用 `Timeout(timeout, DelayType.DeltaTime)` / `Timeout(timeout, DelayType.UnscaledDeltaTime)`。
+- 比较的是创建时固定下来的绝对截止时刻，不是逐帧累加，所以一次卡顿（`Time.deltaTime` 被钳到 `Time.maximumDeltaTime`）也能正常耗尽预算。
 - 源已经完成时，结果优先于超时；同一个 tick 完成也不会被丢弃。
 - 超时后源被放弃并消费；它不会收到取消信号，也不会被停止。
 - 负的 `TimeSpan` 或负的毫秒数抛 `ArgumentOutOfRangeException`。
@@ -1330,6 +1334,7 @@ public static class NextTaskDiagnostics
 - `WaitForEndOfFrame()`、`WaitForEndOfFrame(CancellationToken)`
 - `WaitForFixedUpdate()`
 - `Delay(int, bool, PlayerLoopTiming, CancellationToken)`、`Delay(TimeSpan, bool, PlayerLoopTiming, CancellationToken)`
+- `Delay(int, DelayType, PlayerLoopTiming, CancellationToken)`、`Delay(TimeSpan, DelayType, PlayerLoopTiming, CancellationToken)`
 - `DelayFrame(int, PlayerLoopTiming, CancellationToken)`
 - `WaitUntil(Func<bool>, PlayerLoopTiming, CancellationToken)`
 - `WaitUntil<T>(T, Func<T, bool>, PlayerLoopTiming, CancellationToken)`
@@ -1345,7 +1350,8 @@ public static class NextTaskDiagnostics
 - `WhenAny<T>(params NextTask<T>[])`、`WhenAny<T>(IEnumerable<NextTask<T>>)`
 - `WhenAny<T1, T2>(...)`、`WhenAny<T1, T2, T3>(...)`、`WhenAny<T1, T2, T3, T4>(...)`
 
-取消与放弃：`WithCancellation(CancellationToken, PlayerLoopTiming = Update)`、`Timeout(TimeSpan, PlayerLoopTiming = Update)`、`Timeout(int, PlayerLoopTiming = Update)`、`SuppressCancellationThrow(PlayerLoopTiming = Update)`、`Forget()`。
+取消与放弃：`WithCancellation(CancellationToken, PlayerLoopTiming = Update)`、`Timeout(TimeSpan, PlayerLoopTiming = Update)`、`Timeout(TimeSpan, DelayType, PlayerLoopTiming = Update)`、`Timeout(int, PlayerLoopTiming = Update)`、`Timeout(int, DelayType, PlayerLoopTiming = Update)`、`SuppressCancellationThrow(PlayerLoopTiming = Update)`、`Forget()`。
+- `DelayType`：`DeltaTime`（缩放游戏时间，默认）、`UnscaledDeltaTime`（不受 `timeScale` 影响）、`Realtime`（墙钟）。
 
 嵌套 `NextTask.Awaiter`：`Awaiter(in NextTask)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)`、`SourceOnCompleted(Action<object>, object)`。
 
