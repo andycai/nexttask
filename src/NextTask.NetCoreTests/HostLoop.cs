@@ -11,6 +11,9 @@ static class HostLoop
 
     /// <summary>Which player-loop header is being pumped. Allocations-free: a Type.Name lookup here
     /// would put a one-off allocation inside the zero-allocation benchmark window.</summary>
+    // Note: the LastPostLateUpdate runner is injected inside the PostLateUpdate header (the same place
+    // Unity puts it), so both report Phase.PostLateUpdate. Assertions about "last phase" must not rely
+    // on this enum alone.
     public enum Phase
     {
         None,
@@ -42,7 +45,15 @@ static class HostLoop
     }
 
     /// <summary>Advance the injected player loop by <paramref name="frames"/> frames.</summary>
-    public static void Pump(int frames = 1)
+    public static void Pump(int frames = 1) => Run(frames, null);
+
+    /// <summary>
+    /// Advance only one player-loop header. Used to model a paused game where FixedUpdate does not run,
+    /// so cancellation and timers can be checked without physics ticking.
+    /// </summary>
+    public static void PumpOnly(Phase phase, int frames = 1) => Run(frames, phase);
+
+    static void Run(int frames, Phase? only)
     {
         for (int f = 0; f < frames; f++)
         {
@@ -59,7 +70,9 @@ static class HostLoop
             foreach (var header in loop.subSystemList)
             {
                 if (header.subSystemList == null) continue;
-                CurrentPhase = PhaseOf(header.type);
+                var phase = PhaseOf(header.type);
+                if (only.HasValue && only.Value != phase) continue;
+                CurrentPhase = phase;
                 foreach (var sub in header.subSystemList)
                 {
                     sub.updateDelegate?.Invoke();

@@ -107,13 +107,18 @@ namespace Next.Task.Tests
             Assert.AreEqual(6, unityTimes.Count, "Unity's coroutine resumed six times");
             Assert.AreEqual(unityTimes.Count, ourTimes.Count,
                 "our coroutine must resume once per fixed step, not once per frame");
+            // Without this the test could be non-discriminating: if frame delta and fixed delta were
+            // equal, a frame-driven implementation would also produce six resumes one "step" apart.
+            Assert.Greater(Math.Abs(Time.fixedDeltaTime - FixedDelta), 1e-6,
+                "the test needs the frame delta and the fixed delta to differ");
 
             for (var i = 1; i < ourTimes.Count; i++)
             {
                 var delta = ourTimes[i] - ourTimes[i - 1];
+                var unityDelta = unityTimes[i] - unityTimes[i - 1];
                 Assert.Greater(delta, 0.0, $"step {i} did not wait for a fixed update (delta {delta})");
-                Assert.AreEqual(Time.fixedDeltaTime, delta, 0.0005,
-                    $"step {i} did not advance by one fixed step (delta {delta})");
+                Assert.AreEqual(unityDelta, delta, 0.0005,
+                    $"step {i} advanced {delta}, Unity advanced {unityDelta}");
             }
         }
 

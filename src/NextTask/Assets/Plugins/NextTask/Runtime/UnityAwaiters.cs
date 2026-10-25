@@ -241,24 +241,24 @@ namespace Next.Tasks
         {
             enum WaitKind { None, Frame, Custom, GameTime, FixedStep }
 
-            enum RunPhase { Update, FixedUpdate }
-
             // Scratch buffer, reused across rentals. Deep nesting grows it only while it lasts.
             IEnumerator[] stack = new IEnumerator[4];
             int depth; // live enumerators; stack[depth - 1] is the innermost
 
             WaitKind waitKind;
-            RunPhase phase; // runner that is driving us: Update, or FixedUpdate while parked on a fixed step
             int waitFrames;
             double waitDeadline;
             CustomYieldInstruction customWait;
+
+            // Bumped on every reset. A fixed-step node carries the epoch it was scheduled under, so a
+            // node that fires after a cancel or a re-rent is a no-op instead of driving a new tenant.
+            int epoch;
 
             public static INextTaskSource Create(IEnumerator enumerator, CancellationToken cancellationToken, out short token)
             {
                 var result = Rent();
                 result.stack[0] = enumerator;
                 result.depth = 1;
-                result.phase = RunPhase.Update;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, result);
                 token = result.core.Version;
@@ -273,111 +273,31 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
-                // Which runner called us decides where the next resume may happen. Update is the default;
-                // a coroutine parked on WaitForFixedUpdate is handed to the FixedUpdate runner so it
-                // resumes once per fixed step, not once per rendered frame.
-                var fromFixedUpdate = phase == RunPhase.FixedUpdate;
-
+                // While a fixed step is pending the promise stays on the Update runner as a cancellation
+                // watchdog: the pooled node (FixedStepNode) does the actual driving in the fixed phase.
+                if (waitKind == WaitKind.FixedStep) return true;
                 if (depth == 0) return false;
 
                 try
                 {
                     // 1. Consume the wait this promise is parked on. Time waits compare absolute
                     //    timestamps, so a long wait cannot drift and a dropped frame cannot shorten it.
-                    if (waitKind == WaitKind.FixedStep)
+                    switch (waitKind)
                     {
-                        // This tick *is* the fixed update the coroutine waited for.
-                        waitKind = WaitKind.None;
+                        case WaitKind.Frame:
+                            if (--waitFrames > 0) return true;
+                            break;
+                        case WaitKind.Custom:
+                            if (customWait.keepWaiting) return true;
+                            break;
+                        case WaitKind.GameTime:
+                            if (Time.timeAsDouble < waitDeadline) return true;
+                            break;
                     }
-                    else
-                    {
-                        switch (waitKind)
-                        {
-                            case WaitKind.Frame:
-                                if (--waitFrames > 0) return true;
-                                break;
-                            case WaitKind.Custom:
-                                if (customWait.keepWaiting) return true;
-                                break;
-                            case WaitKind.GameTime:
-                                if (Time.timeAsDouble < waitDeadline) return true;
-                                break;
-                        }
-                        waitKind = WaitKind.None;
-                        customWait = null;
-                    }
+                    waitKind = WaitKind.None;
+                    customWait = null;
 
-                    // 2. Drive the innermost enumerator. A child that finishes hands control back to its
-                    //    parent in this same tick (Unity does the same; measured, not assumed).
-                    while (true)
-                    {
-                        var current = stack[depth - 1];
-                        if (!current.MoveNext())
-                        {
-                            stack[--depth] = null;
-                            if (depth == 0)
-                            {
-                                core.TrySetResult(AsyncUnit.Default);
-                                return false;
-                            }
-                            continue;
-                        }
-
-                        var yielded = current.Current;
-                        if (yielded == null)
-                        {
-                            Park(1);
-                            return ContinueOn(PlayerLoopTiming.Update, fromFixedUpdate);
-                        }
-
-                        // Order matters: CustomYieldInstruction *is* an IEnumerator.
-                        if (yielded is CustomYieldInstruction instruction)
-                        {
-                            customWait = instruction;
-                            waitKind = WaitKind.Custom;
-                            return ContinueOn(PlayerLoopTiming.Update, fromFixedUpdate);
-                        }
-
-                        if (yielded is IEnumerator nested)
-                        {
-                            if (depth == stack.Length) Array.Resize(ref stack, stack.Length * 2);
-                            stack[depth++] = nested;
-                            continue; // the child's first step runs now, not next tick
-                        }
-
-                        if (yielded is WaitForSeconds seconds)
-                        {
-                            waitDeadline = Time.timeAsDouble + SecondsOf(seconds);
-                            waitKind = WaitKind.GameTime;
-                            return ContinueOn(PlayerLoopTiming.Update, fromFixedUpdate);
-                        }
-
-                        if (yielded is WaitForFixedUpdate)
-                        {
-                            // Unity resumes the coroutine right after the fixed step; drive this promise
-                            // from the FixedUpdate runner until the coroutine asks for something else.
-                            waitKind = WaitKind.FixedStep;
-                            return ContinueOn(PlayerLoopTiming.FixedUpdate, fromFixedUpdate);
-                        }
-
-                        if (yielded is WaitForEndOfFrame)
-                        {
-                            // Approximated by the next Update tick (see docs/COMPATIBILITY.md).
-                            Park(1);
-                            return ContinueOn(PlayerLoopTiming.Update, fromFixedUpdate);
-                        }
-
-                        if (yielded is YieldInstruction)
-                        {
-                            throw new NotSupportedException(
-                                "NextTask cannot drive the yield instruction " + yielded.GetType().FullName +
-                                ". Use NextTask.Delay / NextTask.WaitUntil, or yield a CustomYieldInstruction.");
-                        }
-
-                        // Unity warns about a value it cannot interpret and waits a frame. Match that.
-                        Park(1);
-                        return ContinueOn(PlayerLoopTiming.Update, fromFixedUpdate);
-                    }
+                    return DriveInnermost();
                 }
                 catch (Exception ex)
                 {
@@ -391,24 +311,106 @@ namespace Next.Tasks
             }
 
             /// <summary>
-            /// Keep the promise on the runner that should drive it next. Returning true keeps it in the
-            /// current runner; returning false lets the current runner drop it after scheduling it on the
-            /// other one.
+            /// The fixed step the coroutine waited for has arrived. Runs on the FixedUpdate runner, so user
+            /// code after `yield return new WaitForFixedUpdate()` executes in the fixed phase. A node from
+            /// a canceled or re-rented driver is ignored (epoch), and a canceled token is left to the
+            /// Update watchdog so disposal never waits for physics.
             /// </summary>
-            bool ContinueOn(PlayerLoopTiming timing, bool currentlyOnFixedUpdate)
+            void OnFixedStep(int scheduledEpoch)
             {
-                if (timing == PlayerLoopTiming.FixedUpdate)
-                {
-                    phase = RunPhase.FixedUpdate;
-                    if (currentlyOnFixedUpdate) return true;
-                    PlayerLoopHelper.AddAction(PlayerLoopTiming.FixedUpdate, this);
-                    return false;
-                }
+                if (scheduledEpoch != epoch || waitKind != WaitKind.FixedStep) return;
+                if (cancellationToken.IsCancellationRequested) return;
 
-                phase = RunPhase.Update;
-                if (!currentlyOnFixedUpdate) return true;
-                PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, this);
-                return false;
+                waitKind = WaitKind.None;
+                try
+                {
+                    DriveInnermost();
+                }
+                catch (Exception ex)
+                {
+                    ReleaseStack(dispose: false);
+                    core.TrySetException(ex);
+                }
+            }
+
+            /// <summary>
+            /// Drive the innermost enumerator. A child that finishes hands control back to its parent in
+            /// the same tick (Unity does the same; measured, not assumed). Returns false once the coroutine
+            /// has completed; throws for an instruction the bridge cannot drive.
+            /// </summary>
+            bool DriveInnermost()
+            {
+                while (true)
+                {
+                    var current = stack[depth - 1];
+                    if (!current.MoveNext())
+                    {
+                        stack[--depth] = null;
+                        if (depth == 0)
+                        {
+                            core.TrySetResult(AsyncUnit.Default);
+                            return false;
+                        }
+                        continue;
+                    }
+
+                    var yielded = current.Current;
+                    if (yielded == null)
+                    {
+                        Park(1);
+                        return true;
+                    }
+
+                    // Order matters: CustomYieldInstruction *is* an IEnumerator.
+                    if (yielded is CustomYieldInstruction instruction)
+                    {
+                        customWait = instruction;
+                        waitKind = WaitKind.Custom;
+                        return true;
+                    }
+
+                    if (yielded is IEnumerator nested)
+                    {
+                        if (depth == stack.Length) Array.Resize(ref stack, stack.Length * 2);
+                        stack[depth++] = nested;
+                        continue; // the child's first step runs now, not next tick
+                    }
+
+                    if (yielded is WaitForSeconds seconds)
+                    {
+                        waitDeadline = Time.timeAsDouble + SecondsOf(seconds);
+                        waitKind = WaitKind.GameTime;
+                        return true;
+                    }
+
+                    if (yielded is WaitForFixedUpdate)
+                    {
+                        // Unity resumes the coroutine right after the fixed step. The promise stays on the
+                        // Update runner so cancellation is observed every frame; a small pooled node does
+                        // the resume on the FixedUpdate runner.
+                        waitKind = WaitKind.FixedStep;
+                        FixedStepNode.Schedule(this, epoch);
+                        return true;
+                    }
+
+                    if (yielded is WaitForEndOfFrame)
+                    {
+                        // Approximated by the next Update tick (see docs/COMPATIBILITY.md).
+                        Park(1);
+                        return true;
+                    }
+
+                    if (yielded is YieldInstruction)
+                    {
+                        throw new NotSupportedException(
+                            "NextTask cannot drive the yield instruction " + yielded.GetType().FullName +
+                            ". Use NextTask.Delay / NextTask.WaitUntil, or yield a CustomYieldInstruction.");
+                    }
+
+                    // Unity warns about a value it cannot interpret and waits a frame. Match that.
+                    Park(1);
+                    return true;
+                }
             }
 
             void Park(int frames)
@@ -471,9 +473,64 @@ namespace Next.Tasks
 
             protected override void ResetState()
             {
-                // A rented instance must never inherit the previous tenant's stack, wait or runner.
-                phase = RunPhase.Update;
+                // A rented instance must never inherit the previous tenant's stack, wait or parked node.
+                unchecked { epoch++; }
                 ReleaseStack(dispose: false);
+            }
+
+            /// <summary>
+            /// One-shot item on the FixedUpdate runner. It carries the rental epoch, so a node that fires
+            /// after a cancellation or a re-rent is a no-op instead of driving a new tenant.
+            /// </summary>
+            sealed class FixedStepNode : IPlayerLoopItem, ITaskPoolNode<FixedStepNode>
+            {
+                static TaskPool<FixedStepNode> pool;
+                static bool poolRegistered;
+
+                FixedStepNode nextNode;
+                public ref FixedStepNode NextNode => ref nextNode;
+
+                EnumeratorPromise parent;
+                int epoch;
+
+                FixedStepNode() { }
+
+                public static void Schedule(EnumeratorPromise parent, int epoch)
+                {
+                    if (!poolRegistered)
+                    {
+                        poolRegistered = true;
+                        TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+                    }
+                    if (!pool.TryPop(out var node))
+                    {
+                        node = new FixedStepNode();
+                    }
+                    node.parent = parent;
+                    node.epoch = epoch;
+                    try
+                    {
+                        PlayerLoopHelper.AddAction(PlayerLoopTiming.FixedUpdate, node);
+                    }
+                    catch
+                    {
+                        node.parent = null;
+                        node.epoch = 0;
+                        pool.TryPush(node);
+                        throw;
+                    }
+                }
+
+                public bool MoveNext()
+                {
+                    var target = parent;
+                    var scheduledEpoch = epoch;
+                    parent = null;
+                    epoch = 0;
+                    pool.TryPush(this);
+                    if (target != null) target.OnFixedStep(scheduledEpoch);
+                    return false;
+                }
             }
         }
     }

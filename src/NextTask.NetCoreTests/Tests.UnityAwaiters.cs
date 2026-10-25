@@ -140,6 +140,26 @@ static partial class Tests
             CheckTrackerDrained("fixed wait: the canceled driver drains");
         }
 
+        // 47d. Cancellation must not wait for a fixed step. While parked on a fixed wait the promise
+        //      stays on the Update runner as a cancellation watchdog, so a paused game (timeScale 0, no
+        //      FixedUpdate) can still cancel the coroutine and run its finally blocks.
+        {
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            var log = new List<string>();
+            var task = DisposableFixedWait(log).WithCancellation(cts.Token);
+            HostLoop.Pump(1);                             // first step: parks on the fixed node
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 2);  // no fixed steps at all
+            cts.Cancel();
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 2);
+            Check(task.Status == NextTaskStatus.Canceled,
+                $"fixed wait: cancellation does not need a fixed step (got {task.Status})");
+            Check(log.Count == 1 && log[0] == "disposed",
+                $"fixed wait: the parked finally runs without a fixed step (got [{string.Join(",", log)}])");
+            try { task.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+            CheckTrackerDrained("fixed wait: the parked driver drains without a fixed step");
+        }
+
         // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently
         //     mistiming: the coroutine faults with NotSupportedException.
         {
@@ -326,6 +346,18 @@ static partial class Tests
         {
             yield return new WaitForFixedUpdate();
             phases.Add(HostLoop.CurrentPhase);
+        }
+    }
+
+    static IEnumerator DisposableFixedWait(List<string> log)
+    {
+        try
+        {
+            yield return new WaitForFixedUpdate();
+        }
+        finally
+        {
+            log.Add("disposed");
         }
     }
 
