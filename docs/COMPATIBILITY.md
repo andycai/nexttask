@@ -156,7 +156,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 325 项检查（288 PASS + 37 SKIP）、tracker 构建 326 项（324 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 325 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 23 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照，以及 `await` 后固定相位断言）。
+`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 330 项检查（292 PASS + 38 SKIP）、tracker 构建 331 项（329 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 330 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 23 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照，以及 `await` 后固定相位断言）。
 
 ### 池化生命周期（租约、代际、重入）
 

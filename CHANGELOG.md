@@ -20,12 +20,16 @@
   completed by its node afterwards, and that completion pools it. A dropped task that never completes
   stays abandoned, which is the pre-existing Clear contract.
 - Under `NEXTTASK_TASK_TRACKING`, drift in the coroutine's Update-entry accounting now throws instead of
-  silently leaving the instance out of the pool forever.
+  silently leaving the instance out of the pool forever, and the runner rethrows a loop-item failure in
+  that build so the run fails instead of only logging.
+- A partial teardown that drops a fixed-step node no longer strands the coroutine: the node returns to
+  its pool and the wait degrades to the Update watchdog (the product teardown order is unchanged).
 - Tests: the epoch guard now has a case aimed at its real target (a stale fixed-step node firing against
-  a *new* tenant parked on its own fixed wait; removing the epoch compare turns it red); a teardown case
-  covers the dropped deferred return (red before the hook); the PlayMode coroutine tests have a 600-frame
-  budget so a never-settling regression fails instead of hanging, and a new test asserts with
-  `Time.inFixedTimeStep` that code after awaiting a fixed-end coroutine continues in the fixed phase.
+  a *new* tenant parked on its own fixed wait; removing the epoch compare turns it red); teardown cases
+  cover the real Run-then-Clear order and a dropped fixed node; the PlayMode waits have a real-time
+  budget (5 s plus a frame cap) so a never-settling regression fails instead of hanging while a 50 ms
+  game-time wait on a fast batchmode loop still passes; a new test asserts with `Time.inFixedTimeStep`
+  that code after awaiting a fixed-end coroutine continues in the fixed phase.
 - The pooled combiners could be handed to a second tenant while a completion callback was still on the
   stack: the awaiting continuation runs synchronously, may consume the result and create another
   combination, which rented the same instance. The old callback then ran `Bump` on the new tenant —
