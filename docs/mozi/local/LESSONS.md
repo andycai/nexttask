@@ -24,6 +24,7 @@
 
 - [2026-10-25｜缺陷] **池化对象的外部入口先验租约/代际：** 陈旧 producer 把停放中的 source 写成“出生即成功”；结算回调同步重入时旧 `Bump` 改写新租户 -> 生产/订阅/回调都验租约，回池等回调栈退出 ｜ 执行者: test
 
+- [2026-10-25｜缺陷] **改默认语义只改了手边那份文档：** `Timeout` 改成墙钟后只改了 USAGE 两处，另六处仍写旧契约，MIGRATION 那句恰好说反，靠复审才抓到 -> 改默认值后先 grep 旧契约关键词扫全仓文档再提交 ｜ 执行者: doc
 - [2026-10-25｜缺陷] **阶段标记要对相位，取消不能依赖它：** `WaitForFixedUpdate` 在 Update 轮询按帧率跑、丢步；直接迁到 Fixed runner 又让取消依赖物理步 -> 池化固定步节点驱动、promise 留 Update 看门狗 ｜ 执行者: test
 
 - [2026-10-25｜缺陷] **命名空间别用 `Next.Task`：** 它让 `namespace Next.Tasks` 里的 `Task` 解析成同级命名空间而不是 BCL 类型（样例的 `Next.Task.Samples` 触发） -> 样例改为 `Next.Tasks.Samples`，新文件可写全限定名兜底 ｜ 执行者: type

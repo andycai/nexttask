@@ -56,5 +56,10 @@ NextTask 的时间等待有两条实现：`await IEnumerator` 的 `WaitForSecond
   `Tests.Cancellation.cs` 用例 31a/31b/31c（卡顿耗尽墙钟预算、`timeScale = 0` 仍超时、
   `DelayType` 选择时钟）。`HostLoop` 增加 `TimeScale` 与 `PumpHitch` 两个装置，
   分别模拟暂停与 Unity 的 `maximumDeltaTime` 钳制。
+- **截止时刻在非主线程创建时推迟到首个 tick 解析**：`DelayPromise.Create` 原本无条件读 Unity 时钟，而相邻的
+  `Time.frameCount` 读取有 `IsMainThread` 保护——`RunOnThreadPool` 的续体创建 `Delay` 正是这种形状，且本系列
+  之前的实现只在 `MoveNextCore`（主线程）读时钟。改为：主线程创建时立即算截止时刻，否则置 `deadlinePending`
+  并在第一个 tick（必然在主线程）解析。代价是预算从首个 tick 起算，不足一帧。
 - 不覆盖：`Time.maximumDeltaTime` 在真机上被项目自行调小/调大的情形——绝对截止时刻不受该设置影响，
-  这正是修复点；真机验证仍归 `docs/COMPATIBILITY.md` 的未验证格。
+  这正是修复点；真机验证仍归 `docs/COMPATIBILITY.md` 的未验证格。`Time.*AsDouble` 在非主线程抛不抛异常
+  未实测（宿主 stub 是普通静态字段，复现不出 Unity 的线程规则），所以上面那条是防御性修复而非实证修复。
