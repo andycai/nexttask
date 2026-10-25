@@ -11,6 +11,18 @@
 
 ### Fixed
 
+- A runner teardown (`PlayerLoopRunner.Clear`, e.g. play-mode exit) dropped items without calling
+  `MoveNext`, so a coroutine whose pool return was deferred never returned to its pool: with domain
+  reload disabled the pool shrank per session and the tracker kept the entry. Dropped items that
+  implement `IPlayerLoopItemDropped` are now notified outside the locks and complete their deferred
+  return.
+- Under `NEXTTASK_TASK_TRACKING`, drift in the coroutine's Update-entry accounting now throws instead of
+  silently leaving the instance out of the pool forever.
+- Tests: the epoch guard now has a case aimed at its real target (a stale fixed-step node firing against
+  a *new* tenant parked on its own fixed wait; removing the epoch compare turns it red); a teardown case
+  covers the dropped deferred return (red before the hook); the PlayMode coroutine tests have a 600-frame
+  budget so a never-settling regression fails instead of hanging, and a new test asserts with
+  `Time.inFixedTimeStep` that code after awaiting a fixed-end coroutine continues in the fixed phase.
 - The pooled combiners could be handed to a second tenant while a completion callback was still on the
   stack: the awaiting continuation runs synchronously, may consume the result and create another
   combination, which rented the same instance. The old callback then ran `Bump` on the new tenant —

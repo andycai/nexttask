@@ -44,6 +44,9 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
 
 - `Runtime/UnityAwaiters.cs::EnumeratorPromise` 成为唯一的 yield 解释点：新增引擎指令只改这里。
 - 反射读 `m_Seconds` 每次 `WaitForSeconds` yield 装箱一个 `float`（不是每帧）；字段被裁剪时行为是明确失败。
+- 收尾（独立交付）：runner `Clear()` 会通知被丢弃的条目（`IPlayerLoopItemDropped`），延迟回池的实例在
+  play-mode 拆卸时仍会入池；PlayMode 用 600 帧预算把“永不完成”变成失败而不是挂住，并用
+  `Time.inFixedTimeStep` 断言 `await` 固定步结束的协程后代码仍在 FixedUpdate 相位。
 - `WaitForFixedUpdate` 由池化的 `FixedStepNode` 在 `FixedUpdate` 相位驱动，每个固定步恢复一次；节点带
   租约（epoch），取消/回池后的旧节点不会驱动新租户。promise 留在 `Update` 做取消看门狗，暂停时取消
   仍在下一帧生效。固定步完成时 promise 仍有一条 Update 登记，回池推迟到这条登记被消费（否则新租户会拿到

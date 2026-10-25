@@ -41,6 +41,10 @@ Status: implemented
    登记（`BeforeMoveNext` / `DeferReturn` / `ReturnToPool`）。协程在固定步完成、同一帧被重租时会拿到
    第二条 Update 登记（一帧走两步），陈旧的登记还可能把已经 Reset 的池化 core 写成 Canceled，让下一个
    租约“出生即取消”。
+   拆卸同样要归还：runner 的 `Clear()`（play-mode 退出）不会调用 `MoveNext`，所以被丢弃的条目实现
+   `IPlayerLoopItemDropped`，由 `Clear()` 在锁外通知，延迟回池的实例仍会入池（否则关闭域重载时池会逐
+   会话缩小、Tracker 残留）。`NEXTTASK_TASK_TRACKING` 构建还会在记账漂移（`updateEntries == 0` 却有
+   `MoveNext`）时抛错，而不是静默“永不回池”。
 
 ## 曾考虑的替代方案
 

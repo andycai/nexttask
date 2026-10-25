@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 22 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 23 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -156,7 +156,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（候选 `9995220`）：`./scripts/verify.sh il2cpp` 全绿——默认构建 315 项检查（282 PASS + 33 SKIP）、tracker 构建 316 项（314 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 315 项，外加两个独立进程探针（未初始化 1 项、loop 修复 14 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 22 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
+`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 323 项检查（287 PASS + 36 SKIP）、tracker 构建 324 项（322 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 323 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 23 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照，以及 `await` 后固定相位断言）。
 
 ### 池化生命周期（租约、代际、重入）
 
@@ -167,6 +167,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 | `AutoResetNextTaskCompletionSource<T>` | producer 租约（`Create` 时捕获 version，`TrySet*` 校验） | 陈旧引用给**停放在池里**的实例写入 → 下一个任务“出生即成功” | 实例被重新租走后，旧引用与新租户是同一个对象 → 用 `CreateUnpooled()` 或一次性门 |
 | `AsyncUnitSource` | wrapper 自有租约（不借 inner token） | 陈旧 wrapper task 消费重租后的 inner（token 撞号） | 同类：旧 wrapper task 只能被租约拒绝，不能“认领”新 inner |
 | 组合器（2/3/4 元与数组 `WhenAll`/`WhenAny`） | 单调代际 + 活动回调计数 | 上一租户的迟到回调、回调栈内重入重租、结算后不消费子任务 | 跨线程完成（见下）；回池推迟的回调栈内，重复 `GetResult` 会重复交付（回调退出后恢复） |
+| `EnumeratorPromise`（固定步） | 固定步节点 epoch + Update 登记计数 + 拆卸钩子 | 固定步结束后同帧重租（双登记/双驱动）、陈旧节点驱动新租户、`Clear()` 丢弃延迟归还 | 暂停期间被取消的等待会留一个惰性节点直到物理恢复（有界） |
 
 败者（结算后仍在运行的子任务）被消费时，其结果默认丢弃（`LoserFaultPolicy.Ignore`，历史行为，零成本）；
 `Count` / `Publish` 可把故障变成计数或 `UnobservedTaskException`，取消只计数、永不发布。`Ignore` 不计数、
