@@ -14,8 +14,11 @@
 - A runner teardown (`PlayerLoopRunner.Clear`, e.g. play-mode exit) dropped items without calling
   `MoveNext`, so a coroutine whose pool return was deferred never returned to its pool: with domain
   reload disabled the pool shrank per session and the tracker kept the entry. Dropped items that
-  implement `IPlayerLoopItemDropped` are now notified outside the locks and complete their deferred
-  return.
+  implement `IPlayerLoopItemDropped` are now notified outside the locks; dropping an entry also clears
+  the Update-entry count, so the real play-mode order (each timing's `Run()` then `Clear()`, Update
+  before FixedUpdate) is covered too: a coroutine parked on a fixed wait is dropped by Update.Clear and
+  completed by its node afterwards, and that completion pools it. A dropped task that never completes
+  stays abandoned, which is the pre-existing Clear contract.
 - Under `NEXTTASK_TASK_TRACKING`, drift in the coroutine's Update-entry accounting now throws instead of
   silently leaving the instance out of the pool forever.
 - Tests: the epoch guard now has a case aimed at its real target (a stale fixed-step node firing against

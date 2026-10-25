@@ -17,8 +17,12 @@ Status: implemented
 ## 决策
 
 1. 新增 `internal interface IPlayerLoopItemDropped`；`Clear()` 把条目复制出来后在**锁外**通知。
-   `EnumeratorPromise` 在收到通知时完成延迟归还，`FixedStepNode` 清空引用并回池。新增
-   `PlayerLoopHelper.ClearTiming`（internal）供宿主测试模拟拆卸。
+   `EnumeratorPromise` 在收到通知时先清空 Update 登记计数，再完成已经请求的延迟归还；`FixedStepNode`
+   清空引用并回池（`live` 标记防重复入池）。新增 `PlayerLoopHelper.ClearTiming`（internal）供宿主测试
+   模拟拆卸。
+   真实 play-mode 拆卸是**每个 timing 先 `Run()` 再 `Clear()`**，且 Update 先于 FixedUpdate：停在固定步
+   的协程会被 Update.Clear 丢弃，随后 Fixed 节点仍会跑完它；清空计数让这次完成能立即回池。从未完成的
+   被丢弃任务仍按既有 `Clear()` 语义放弃（不 Dispose、不取消）。
 2. `NEXTTASK_TASK_TRACKING` 构建里，`BeforeMoveNext` 发现 `updateEntries == 0` 直接抛错。
 3. 新增 47h：取消并消费旧协程 → 重租同一实例 → 新协程停在自己的固定步 → 同一 Fixed tick 两个节点
    都触发，断言只有一次恢复。把 epoch 比较删掉时该用例变红（变异验证）。
@@ -45,7 +49,7 @@ Status: implemented
 
 ## 验收判据
 
-- C-1：被 runner `Clear()` 丢弃的延迟回池实例仍回到池里，tracker 归零（host tracker 趟）。
+- C-1：真实拆卸顺序（每个 timing 先 `Run()` 后 `Clear()`，Update 先于 FixedUpdate）下，停在固定步的协程被丢弃后仍由固定节点完成并回池，tracker 归零；已消费但登记未清空的实例被 `Clear()` 丢弃时立即回池（host tracker 趟，两个用例）。
 - C-2：陈旧固定步节点不能驱动新租户；删除 epoch 比较时该用例变红。
 - C-3：`NEXTTASK_TASK_TRACKING` 构建里 Update 记账漂移会抛错，而不是静默不回池。
 - C-4：PlayMode 协程测试有 600 帧预算（永不完成会失败而不是挂住），且 `await` 固定步结束的协程后代码在 FixedUpdate 相位（`Time.inFixedTimeStep`）。
