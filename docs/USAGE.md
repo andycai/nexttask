@@ -1386,7 +1386,7 @@ public static class NextTaskDiagnostics
 | `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`IsInstalled`、`IsTimingInstalled(PlayerLoopTiming)`、`EnsureInstalled()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
 | `PlayerLoopHelper.TimingStatistics` | `TimingStatistics(...)` 构造函数、`Timing`、`PendingCount`、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun` |
 | `TaskInteropExtensions` | `AsNextTask(this Task, bool continueOnMainThread = true)`、`AsNextTask<T>(this Task<T>, bool = true)` |
-| `SwitchToMainThreadAwaitable` | `GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`（恒 false）、`GetResult()`（取消时在**主线程**抛 OCE）、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
+| `SwitchToMainThreadAwaitable` | `SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`（通常由 `NextTask.SwitchToMainThread` 返回）、`GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`（恒 false）、`GetResult()`（取消时在**主线程**抛 OCE）、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `SwitchToThreadPoolAwaitable` | `GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `NextTaskLoopRunners` | 嵌套空结构体：`NextTaskLoopRunnerUpdate`、`NextTaskLoopRunnerYieldUpdate`、`NextTaskLoopRunnerFixedUpdate`、`NextTaskLoopRunnerYieldFixedUpdate`、`NextTaskLoopRunnerPostLateUpdate`、`NextTaskLoopRunnerYieldPostLateUpdate`、`NextTaskLoopRunnerLastPostLateUpdate`、`NextTaskLoopRunnerLastYieldPostLateUpdate`；`Yield*` 变体当前未注入，仅保留为标记类型 |
 | `YieldAwaitable` | `YieldAwaitable(PlayerLoopTiming)`、`GetAwaiter()`、`ToNextTask()`；嵌套 `Awaiter`：`Awaiter(PlayerLoopTiming)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
