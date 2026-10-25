@@ -1,0 +1,355 @@
+// Lifecycle regressions found by the production-readiness review: pooled objects must survive
+// stale producer references, cross-tenant callbacks, reentrant continuations and failed cleanup.
+#pragma warning disable CS1591
+
+using System;
+using System.Collections;
+using System.Threading;
+using Next.Tasks;
+using UnityEngine;
+
+static partial class Tests
+{
+    static NextTask<(int, int)> reentrantSecond;
+    static bool enumeratorReentryCompleted;
+
+    static IEnumerator ThrowAfterOneTick()
+    {
+        yield return null;
+        throw new ApplicationException("enumerator boom");
+    }
+
+    static IEnumerator OneTick()
+    {
+        yield return null;
+    }
+
+    static async NextTaskVoid ReenterEnumeratorAsync()
+    {
+        try { await ThrowAfterOneTick(); }
+        catch (ApplicationException) { }
+        // Runs inside the fault callback of the first promise: renting the same pooled instance and
+        // then letting the old catch clean up must not wipe the new tenant's driver state.
+        await OneTick();
+        enumeratorReentryCompleted = true;
+    }
+
+    static async NextTaskVoid ReenterWhenAnyAsync(
+        AutoResetNextTaskCompletionSource<int> first,
+        AutoResetNextTaskCompletionSource<int> second)
+    {
+        var (win, value) = await NextTask.WhenAny(new[] { new NextTask<int>(first, first.Version) });
+        // Runs inside the settlement callback of the first combination.
+        reentrantSecond = NextTask.WhenAny(new[] { new NextTask<int>(second, second.Version) });
+    }
+
+    /// <summary>Fresh source every time: its token starts at 0, which is what makes the wrapper lease matter.</summary>
+    sealed class ManualAsyncUnitSource : INextTaskSource
+    {
+        NextTaskCompletionSourceCore<AsyncUnit> core;
+        public short Version => core.Version;
+        public bool TrySetResult() => core.TrySetResult(AsyncUnit.Default);
+        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
+        public void OnCompleted(Action<object> continuation, object state, short token) =>
+            core.OnCompleted(continuation, state, token);
+        public void GetResult(short token) => core.GetResult(token);
+    }
+
+    sealed class ThrowingDisposeEnumerator : IEnumerator, IDisposable
+    {
+        int step;
+        public object Current => null;
+        public bool MoveNext() => step++ < 1;
+        public void Reset() { }
+        public void Dispose() => throw new ApplicationException("dispose boom");
+    }
+
+    static int RunLifecycleRegressions()
+    {
+        // L1. A stale producer reference must not pre-complete a source that is sitting in the pool:
+        //     otherwise the next Create() hands out a task that is already Succeeded with a stranger's
+        //     value. (This is the window UniTask's cached version guards; the re-rented window is
+        //     covered by CreateUnpooled below.)
+        {
+            MarkTrackerBaseline();
+            var a = AutoResetNextTaskCompletionSource<int>.Create();
+            var ta = new NextTask<int>(a, a.Version);
+            a.TrySetResult(1);
+            Check(ta.GetAwaiter().GetResult() == 1, "lease: the first tenant delivers its value");
+
+            // The source is back in its pool and has not been re-rented yet.
+            var staleResult = a.TrySetResult(99);
+            var staleCanceled = a.TrySetCanceled();
+            var staleFaulted = a.TrySetException(new ApplicationException("stale"));
+            Check(!staleResult && !staleCanceled && !staleFaulted,
+                $"lease: stale TrySet* are rejected while pooled (result={staleResult}, canceled={staleCanceled}, faulted={staleFaulted})");
+
+            var b = AutoResetNextTaskCompletionSource<int>.Create();
+            Check(b.UnsafeGetStatus() == NextTaskStatus.Pending,
+                $"lease: a freshly rented source is not pre-completed by a stale producer (got {b.UnsafeGetStatus()})");
+            var tb = new NextTask<int>(b, b.Version);
+            b.TrySetResult(2);
+            Check(tb.GetAwaiter().GetResult() == 2, "lease: the new tenant delivers its own value");
+            CheckTrackerDrained("lease: the source lifecycle drains");
+        }
+
+        // L1b. A producer handle that outlives its task (an event handler that is never unsubscribed) must
+        //      use a non-pooled source: the pooled instance is re-rented and a raw reference cannot be told
+        //      apart from the new tenant.
+        {
+            MarkTrackerBaseline();
+            var a = AutoResetNextTaskCompletionSource<int>.CreateUnpooled();
+            var ta = new NextTask<int>(a, a.Version);
+            a.TrySetResult(1);
+            Check(ta.GetAwaiter().GetResult() == 1, "unpooled: the first tenant delivers its value");
+
+            var b = AutoResetNextTaskCompletionSource<int>.CreateUnpooled();
+            Check(!ReferenceEquals(a, b), "unpooled: no instance is shared between logical sources");
+
+            a.TrySetResult(99); // the stale handler fires again: it can only touch its own dead source
+            Check(b.UnsafeGetStatus() == NextTaskStatus.Pending,
+                $"unpooled: a stale producer cannot complete another source (got {b.UnsafeGetStatus()})");
+            var tb = new NextTask<int>(b, b.Version);
+            b.TrySetResult(2);
+            Check(tb.GetAwaiter().GetResult() == 2, "unpooled: the new source delivers its own value");
+            CheckTrackerDrained("unpooled: both sources drain");
+        }
+
+        // L2. Fixed-arity WhenAll: a child callback from a previous tenant must not touch the new one.
+        {
+            MarkTrackerBaseline();
+            var s1 = AutoResetNextTaskCompletionSource<int>.Create();
+            var s2 = AutoResetNextTaskCompletionSource<int>.Create();
+            var first = NextTask.WhenAll(new NextTask<int>(s1, s1.Version), new NextTask<int>(s2, s2.Version));
+            s1.TrySetException(new ApplicationException("tenant1"));
+            var firstThrew = false;
+            try { first.GetAwaiter().GetResult(); } catch (ApplicationException) { firstThrew = true; }
+            Check(firstThrew, "tenant isolation: the first WhenAll faults");
+
+            var s3 = AutoResetNextTaskCompletionSource<int>.Create();
+            var s4 = AutoResetNextTaskCompletionSource<int>.Create();
+            var second = NextTask.WhenAll(new NextTask<int>(s3, s3.Version), new NextTask<int>(s4, s4.Version));
+
+            s2.TrySetResult(99); // stale child of tenant 1, fires while tenant 2 owns the promise
+            HostLoop.Pump(1);
+            Check(second.Status == NextTaskStatus.Pending,
+                $"tenant isolation: a stale child does not settle the new WhenAll (got {second.Status})");
+
+            s3.TrySetResult(3);
+            s4.TrySetResult(4);
+            if (second.Status == NextTaskStatus.Succeeded)
+            {
+                var (v1, v2) = second.GetAwaiter().GetResult();
+                Check(v1 == 3 && v2 == 4, $"tenant isolation: the new WhenAll delivers its own tuple (got {v1},{v2})");
+            }
+            else
+            {
+                Check(false, $"tenant isolation: the new WhenAll never succeeded (got {second.Status})");
+            }
+            CheckTrackerDrained("tenant isolation: both tenants drain");
+        }
+
+        // L3. 3-ary WhenAll, stale callback from a faulted tenant.
+        {
+            MarkTrackerBaseline();
+            var a = AutoResetNextTaskCompletionSource<int>.Create();
+            var b = AutoResetNextTaskCompletionSource<int>.Create();
+            var c = AutoResetNextTaskCompletionSource<int>.Create();
+            var first = NextTask.WhenAll(
+                new NextTask<int>(a, a.Version),
+                new NextTask<int>(b, b.Version),
+                new NextTask<int>(c, c.Version));
+            a.TrySetException(new ApplicationException("tenant1"));
+            try { first.GetAwaiter().GetResult(); } catch (ApplicationException) { }
+
+            var d = AutoResetNextTaskCompletionSource<int>.Create();
+            var e = AutoResetNextTaskCompletionSource<int>.Create();
+            var f = AutoResetNextTaskCompletionSource<int>.Create();
+            var second = NextTask.WhenAll(
+                new NextTask<int>(d, d.Version),
+                new NextTask<int>(e, e.Version),
+                new NextTask<int>(f, f.Version));
+
+            b.TrySetResult(90);
+            c.TrySetResult(91);
+            HostLoop.Pump(1);
+            Check(second.Status == NextTaskStatus.Pending,
+                $"tenant isolation (3-ary): stale children do not settle the new WhenAll (got {second.Status})");
+            d.TrySetResult(1); e.TrySetResult(2); f.TrySetResult(3);
+            if (second.Status == NextTaskStatus.Succeeded)
+            {
+                var (x, y, z) = second.GetAwaiter().GetResult();
+                Check(x == 1 && y == 2 && z == 3, $"tenant isolation (3-ary): own tuple delivered (got {x},{y},{z})");
+            }
+            else
+            {
+                Check(false, $"tenant isolation (3-ary): the new WhenAll never succeeded (got {second.Status})");
+            }
+            CheckTrackerDrained("tenant isolation (3-ary): all children drain");
+        }
+
+        // L4. A fault in a WhenAll must not abandon the remaining children: fixed-arity, fault first.
+        {
+            MarkTrackerBaseline();
+            var combined = NextTask.WhenAll(
+                NextTask.FromException<int>(new ApplicationException("first")),
+                NextTask.DelayFrame(3).AsAsyncUnitNextTask());
+            try { combined.GetAwaiter().GetResult(); } catch (ApplicationException) { }
+            HostLoop.Pump(8);
+            CheckTrackerDrained("fault drain (2-ary): the pending sibling is consumed");
+        }
+
+        // L5. Same, fault arrives after subscription (both children pending).
+        {
+            MarkTrackerBaseline();
+            var s1 = AutoResetNextTaskCompletionSource<int>.Create();
+            var s2 = AutoResetNextTaskCompletionSource<int>.Create();
+            var combined = NextTask.WhenAll(new NextTask<int>(s1, s1.Version), new NextTask<int>(s2, s2.Version));
+            s1.TrySetException(new ApplicationException("later"));
+            try { combined.GetAwaiter().GetResult(); } catch (ApplicationException) { }
+            s2.TrySetResult(2);
+            HostLoop.Pump(2);
+            CheckTrackerDrained("fault drain (2-ary, later fault): the sibling is consumed");
+        }
+
+        // L6. Array WhenAll with a synchronous fault in the first slot: the rest must still be consumed.
+        {
+            MarkTrackerBaseline();
+            var combined = NextTask.WhenAll(new[]
+            {
+                NextTask.FromException<int>(new ApplicationException("first")),
+                NextTask.DelayFrame(3)
+            });
+            try { combined.GetAwaiter().GetResult(); } catch (ApplicationException) { }
+            HostLoop.Pump(8);
+            CheckTrackerDrained("fault drain (array): children after a synchronous fault are consumed");
+        }
+
+        // L7. WhenAny reentrancy: the continuation consumes the combination and creates another one on
+        //     the same tick. The old callback must not touch the instance after user code ran.
+        {
+            MarkTrackerBaseline();
+            var a = AutoResetNextTaskCompletionSource<int>.Create();
+            var b = AutoResetNextTaskCompletionSource<int>.Create();
+            reentrantSecond = default;
+            ReenterWhenAnyAsync(a, b).Forget();
+            HostLoop.Pump(1);
+
+            a.TrySetResult(1); // settlement -> option: the continuation creates the second WhenAny
+            Check(reentrantSecond.Status == NextTaskStatus.Pending,
+                $"reentrancy (WhenAny): the second combination starts pending (got {reentrantSecond.Status})");
+
+            b.TrySetResult(2);
+            HostLoop.Pump(1);
+            var status = reentrantSecond.Status;
+            Check(status == NextTaskStatus.Succeeded,
+                $"reentrancy (WhenAny): the second combination completes (got {status})");
+            if (status == NextTaskStatus.Succeeded)
+            {
+                var (win, value) = reentrantSecond.GetAwaiter().GetResult();
+                Check(win == 0 && value == 2, $"reentrancy (WhenAny): its own result is delivered (got {win},{value})");
+            }
+            CheckTrackerDrained("reentrancy (WhenAny): both combinations drain");
+        }
+
+        // L8. Enumerator fault reentrancy: the fault continuation starts another await on the same
+        //     pooled promise; the old catch must not clear the new tenant's stack.
+        {
+            MarkTrackerBaseline();
+            enumeratorReentryCompleted = false;
+            ReenterEnumeratorAsync().Forget();
+            HostLoop.Pump(10);
+            Check(enumeratorReentryCompleted, "reentrancy (IEnumerator): the new await completes after the old fault");
+            CheckTrackerDrained("reentrancy (IEnumerator): both coroutines drain");
+        }
+
+        // L9. A throwing Dispose during cancellation must not leave the task pending.
+        {
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            var task = ((IEnumerator)new ThrowingDisposeEnumerator()).WithCancellation(cts.Token);
+            HostLoop.Pump(1);
+            cts.Cancel();
+            HostLoop.Pump(4);
+            Check(task.Status == NextTaskStatus.Canceled,
+                $"cleanup (IEnumerator): a throwing Dispose still leaves the task canceled (got {task.Status})");
+            if (task.Status == NextTaskStatus.Canceled)
+            {
+                bool canceledThrew = false;
+                try { task.GetAwaiter().GetResult(); } catch (OperationCanceledException) { canceledThrew = true; }
+                Check(canceledThrew, "cleanup (IEnumerator): the cancellation is observable");
+            }
+            CheckTrackerDrained("cleanup (IEnumerator): the promise drains");
+        }
+
+        // L10. AsyncUnit wrapper: a stale wrapper task must not consume the re-rented wrapper's inner
+        //      source. The inner tokens are equal on purpose (both sources are fresh, version 0), so only
+        //      the wrapper's own lease can tell the two rentals apart.
+        {
+            var f1 = new ManualAsyncUnitSource();
+            var f2 = new ManualAsyncUnitSource();
+            var stale = new NextTask(f1, f1.Version).AsAsyncUnitNextTask();
+            f1.TrySetResult();
+            stale.GetAwaiter().GetResult(); // consumes the inner and releases the wrapper
+
+            var current = new NextTask(f2, f2.Version).AsAsyncUnitNextTask(); // re-rents the same wrapper, inner token 0
+            Check(!ReferenceEquals(stale.SourceOrNull, null) && ReferenceEquals(stale.SourceOrNull, current.SourceOrNull),
+                "lease (AsyncUnit wrapper): precondition - the wrapper instance was re-rented");
+            f2.TrySetResult();
+
+            var staleThrew = false;
+            try { stale.GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { staleThrew = true; }
+            Check(staleThrew, "lease (AsyncUnit wrapper): a stale wrapper task is rejected");
+
+            var currentOk = true;
+            try { current.GetAwaiter().GetResult(); } catch (Exception) { currentOk = false; }
+            Check(currentOk, "lease (AsyncUnit wrapper): the current tenant still delivers");
+        }
+
+        // L11. A wrapper consumed through a fault/cancel path must still go back to its pool.
+        {
+            MarkTrackerBaseline();
+            var source = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
+            var wrapperTask = new NextTask(source, source.Version).AsAsyncUnitNextTask();
+            source.TrySetCanceled();
+            try { wrapperTask.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+
+            var next = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
+            var nextWrapper = new NextTask(next, next.Version).AsAsyncUnitNextTask();
+            Check(ReferenceEquals(wrapperTask.SourceOrNull, nextWrapper.SourceOrNull),
+                "wrapper pool: a canceled wrapper is returned to its pool");
+            next.TrySetResult(AsyncUnit.Default);
+            nextWrapper.GetAwaiter().GetResult();
+            CheckTrackerDrained("wrapper pool: the canceled inner drains");
+        }
+
+        return failures;
+    }
+
+    /// <summary>
+    /// Runs in its own process (Program: `-- uninit`): the player loop must not have been injected
+    /// yet. A task created before initialization has to fail with an actionable message, not a
+    /// bare NullReferenceException.
+    /// </summary>
+    internal static int RunUninitializedProbe()
+    {
+        try
+        {
+            NextTask.Delay(1);
+            Console.WriteLine("FAIL  uninit: creating a task before Initialize returned normally");
+            return 1;
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("not initialized"))
+        {
+            Console.WriteLine($"PASS  uninit: actionable error before Initialize ({ex.Message})");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"FAIL  uninit: expected InvalidOperationException, got {ex.GetType().Name}: {ex.Message}");
+            return 1;
+        }
+    }
+}

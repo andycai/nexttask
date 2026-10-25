@@ -24,6 +24,10 @@ echo "==> host tests (dotnet run -c Release --project $HOST_PROJECT)"
 dotnet run -c Release --project "$HOST_PROJECT"
 
 echo
+echo "==> uninitialized player-loop probe (separate process)"
+dotnet run -c Release --project "$HOST_PROJECT" -- uninit
+
+echo
 echo "==> host tests with NEXTTASK_TASK_TRACKING defined (tracker assertions are real here)"
 dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING
 

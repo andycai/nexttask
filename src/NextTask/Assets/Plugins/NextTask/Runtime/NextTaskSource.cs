@@ -390,7 +390,17 @@ namespace Next.Tasks
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                OnCancellationRequested();
+                // Teardown runs user code (an enumerator's Dispose/finally). It must not be able to
+                // prevent the terminal state: the task is canceled first-class, and a cleanup failure is
+                // reported through the unobserved sink instead of leaving the awaiter pending forever.
+                try
+                {
+                    OnCancellationRequested();
+                }
+                catch (Exception cleanupError)
+                {
+                    NextTaskScheduler.PublishUnobservedTaskException(cleanupError);
+                }
                 core.TrySetCanceled(cancellationToken);
                 return false;
             }
@@ -463,6 +473,17 @@ namespace Next.Tasks
 
         NextTaskCompletionSourceCore<T> core;
 
+        // Lease token of the current rental. The instance is pooled, so a caller that keeps a reference
+        // to a source it already consumed (an event handler that was never unsubscribed is the common
+        // case) would otherwise be able to complete whichever task rents the instance next. Every
+        // producer entry point validates the lease, exactly like the consumer side validates its token.
+        short lease;
+
+        // Pooled sources are the fast path for tasks that are created and consumed in the same flow.
+        // A source whose producer handle can outlive the task (event handlers, SDK callbacks) must use
+        // CreateUnpooled: a raw reference to a pooled instance is indistinguishable from the next tenant.
+        bool pooled;
+
         AutoResetNextTaskCompletionSource() { }
 
         static bool poolRegistered;
@@ -483,6 +504,23 @@ namespace Next.Tasks
                 result = new AutoResetNextTaskCompletionSource<T>();
             }
             TaskTracker.TrackActiveTask(result, 3);
+            result.lease = result.core.Version;
+            result.pooled = true;
+            return result;
+        }
+
+        /// <summary>
+        /// A source that is never returned to a pool. Use this when the producer callback can outlive the
+        /// task (an event handler that stays subscribed): a stale reference to a pooled source would
+        /// otherwise be able to complete whichever task rents that instance next.
+        /// </summary>
+        [DebuggerHidden]
+        public static AutoResetNextTaskCompletionSource<T> CreateUnpooled()
+        {
+            var result = new AutoResetNextTaskCompletionSource<T>();
+            TaskTracker.TrackActiveTask(result, 3);
+            result.lease = result.core.Version;
+            result.pooled = false;
             return result;
         }
 
@@ -491,17 +529,21 @@ namespace Next.Tasks
         {
             var source = Create();
             source.core.TrySetCanceled(cancellationToken);
-            token = source.core.Version;
+            token = source.lease;
             return source;
         }
 
-        public bool TrySetResult(T result) => core.TrySetResult(result);
+        // Producers are guarded by the lease: a stale reference returns false instead of completing the
+        // task that currently owns this pooled instance.
+        public bool TrySetResult(T result) => lease == core.Version && core.TrySetResult(result);
 
-        public bool TrySetException(Exception exception) => core.TrySetException(exception);
+        public bool TrySetException(Exception exception) => lease == core.Version && core.TrySetException(exception);
 
-        public bool TrySetCanceled(CancellationToken cancellationToken = default) => core.TrySetCanceled(cancellationToken);
+        public bool TrySetCanceled(CancellationToken cancellationToken = default) =>
+            lease == core.Version && core.TrySetCanceled(cancellationToken);
 
-        public short Version => core.Version;
+        /// <summary>Token of the current rental; it stops matching once the task has been consumed.</summary>
+        public short Version => lease;
 
         public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
 
@@ -533,6 +575,7 @@ namespace Next.Tasks
             if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
             TaskTracker.RemoveTracking(this);
             core.Reset();
+            if (!pooled) return false;
             return pool.TryPush(this);
         }
     }

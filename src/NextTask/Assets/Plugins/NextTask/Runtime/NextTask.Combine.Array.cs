@@ -21,8 +21,8 @@ namespace Next.Tasks
     //     instance and its tracker entry;
     //   * a callback from a previous tenant of a pooled instance (stale generation) is dropped, but its child
     //     is still consumed.
-    internal abstract class ArrayCombinePromiseBase<TSelf, TResult> : ICombineSink, INextTaskSource<TResult>, ITaskPoolNode<TSelf>
-        where TSelf : ArrayCombinePromiseBase<TSelf, TResult>, new()
+    internal abstract class CombinePromiseBase<TSelf, TResult> : ICombineSink, INextTaskSource<TResult>, ITaskPoolNode<TSelf>
+        where TSelf : CombinePromiseBase<TSelf, TResult>, new()
     {
         static TaskPool<TSelf> pool;
         static bool poolRegistered;
@@ -42,6 +42,16 @@ namespace Next.Tasks
         static long generationCounter;
         protected long generation;
 
+        // A finished combination can run user code synchronously (the awaiting state machine's MoveNext).
+        // That user code may consume the result and create another combination, which rents the same
+        // pooled instance. The callback that delivered the result is still on the stack and must not then
+        // write into the new tenant, so the ordinary "return to the pool" is deferred until the last
+        // callback leaves. finalizing is set before the active count is checked, so a callback that starts
+        // in that window bails out and only consumes its child.
+        int activeCallbacks;
+        int returnRequested;
+        int finalizing;
+
         static long NextGeneration() => Interlocked.Increment(ref generationCounter);
 
         protected static TSelf Rent(int count)
@@ -60,6 +70,9 @@ namespace Next.Tasks
             result.completed = 0;
             result.settled = 0;
             result.generation = NextGeneration();
+            result.activeCallbacks = 0;
+            result.returnRequested = 0;
+            result.finalizing = 0;
             return result;
         }
 
@@ -67,6 +80,36 @@ namespace Next.Tasks
 
         /// <summary>Called once per child, whether it was already finished or completed later.</summary>
         public void OnSourceCompleted(INextTaskSource source, short token, int index, long subscribedGeneration)
+        {
+            if (!EnterCallback())
+            {
+                ConsumeQuietly(source, token);
+                return;
+            }
+            try
+            {
+                OnSourceCompletedCore(source, token, index, subscribedGeneration);
+            }
+            finally
+            {
+                ExitCallback();
+            }
+        }
+
+        public void OnSourceCompletedFailure(Exception exception, long subscribedGeneration)
+        {
+            if (!EnterCallback()) return;
+            try
+            {
+                OnSourceCompletedFailureCore(exception, subscribedGeneration);
+            }
+            finally
+            {
+                ExitCallback();
+            }
+        }
+
+        void OnSourceCompletedCore(INextTaskSource source, short token, int index, long subscribedGeneration)
         {
             // A stale callback belongs to a previous tenant of this pooled instance: consume the child
             // (it still owns a pooled instance) but never touch the new tenant's state.
@@ -103,12 +146,31 @@ namespace Next.Tasks
             Bump();
         }
 
-        public void OnSourceCompletedFailure(Exception exception, long subscribedGeneration)
+        void OnSourceCompletedFailureCore(Exception exception, long subscribedGeneration)
         {
             // Same staleness rule as above: a failure that belongs to a previous tenant is not this
             // tenant's problem. (This guard previously compared the field with itself and never fired.)
             if (subscribedGeneration != generation) return;
             SettleWithFault(exception);
+        }
+
+        bool EnterCallback()
+        {
+            Interlocked.Increment(ref activeCallbacks);
+            if (Volatile.Read(ref finalizing) != 0)
+            {
+                Interlocked.Decrement(ref activeCallbacks);
+                return false;
+            }
+            return true;
+        }
+
+        void ExitCallback()
+        {
+            if (Interlocked.Decrement(ref activeCallbacks) == 0)
+            {
+                TryCompleteReturn();
+            }
         }
 
         protected bool IsSettled => Volatile.Read(ref settled) != 0;
@@ -185,6 +247,24 @@ namespace Next.Tasks
         void Return(short token)
         {
             if (token != core.Version) return; // stale token: already returned to the pool.
+            Volatile.Write(ref returnRequested, 1);
+            TryCompleteReturn();
+        }
+
+        /// <summary>
+        /// Reset and pool the instance once nobody is executing a completion callback on it. Safe to call
+        /// from both the consumer's GetResult and the callback exit; exactly one wins.
+        /// </summary>
+        void TryCompleteReturn()
+        {
+            if (Volatile.Read(ref returnRequested) == 0) return;
+            if (Interlocked.CompareExchange(ref finalizing, 1, 0) != 0) return;
+            if (Volatile.Read(ref activeCallbacks) != 0)
+            {
+                Volatile.Write(ref finalizing, 0);
+                return;
+            }
+
             TaskTracker.RemoveTracking(this);
             core.Reset();
             count = 0;
@@ -202,7 +282,7 @@ namespace Next.Tasks
     }
 
     /// <summary>WhenAll over a typed array. Waits for all, then delivers the caller's array.</summary>
-    internal sealed class WhenAllArrayPromise<T> : ArrayCombinePromiseBase<WhenAllArrayPromise<T>, T[]>
+    internal sealed class WhenAllArrayPromise<T> : CombinePromiseBase<WhenAllArrayPromise<T>, T[]>
     {
         T[] results;
 
@@ -213,9 +293,11 @@ namespace Next.Tasks
             promise.results = new T[tasks.Length];
             var epoch = promise.generation;
 
+            // Subscribe to every child even after an early synchronous fault: a settled combination
+            // still owns the consumption of every child it was given (the callback consumes it when it
+            // finishes). Breaking out here left the rest unsubscribed and therefore never drained.
             for (var i = 0; i < tasks.Length; i++)
             {
-                if (promise.IsSettled) break; // a child faulted and the fault is already delivered
                 var task = tasks[i];
                 var source = task.SourceOrNull;
                 if (source == null)
@@ -225,7 +307,7 @@ namespace Next.Tasks
                     promise.Bump();
                     continue;
                 }
-                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
             }
 
             token = promise.core.Version;
@@ -249,7 +331,7 @@ namespace Next.Tasks
     }
 
     /// <summary>WhenAll over a void array: same engine, no result array at all.</summary>
-    internal sealed class WhenAllArrayPromise : ArrayCombinePromiseBase<WhenAllArrayPromise, AsyncUnit>
+    internal sealed class WhenAllArrayPromise : CombinePromiseBase<WhenAllArrayPromise, AsyncUnit>
     {
         public static NextTask Create(NextTask[] tasks, out short token)
         {
@@ -264,7 +346,6 @@ namespace Next.Tasks
 
             for (var i = 0; i < tasks.Length; i++)
             {
-                if (promise.IsSettled) break;
                 var task = tasks[i];
                 var source = task.SourceOrNull;
                 if (source == null)
@@ -272,7 +353,7 @@ namespace Next.Tasks
                     promise.Bump();
                     continue;
                 }
-                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
             }
 
             token = promise.core.Version;
@@ -286,7 +367,7 @@ namespace Next.Tasks
 
     /// <summary>WhenAny over a typed array: first success wins, any fault wins immediately.</summary>
     internal sealed class WhenAnyArrayPromise<T>
-        : ArrayCombinePromiseBase<WhenAnyArrayPromise<T>, (int winArgumentIndex, T result)>
+        : CombinePromiseBase<WhenAnyArrayPromise<T>, (int winArgumentIndex, T result)>
     {
         public static NextTask<(int, T)> Create(NextTask<T>[] tasks, out short token)
         {
@@ -304,7 +385,7 @@ namespace Next.Tasks
                     promise.SettleWith((i, task.CompletedResult));
                     continue; // keep subscribing: the rest are running and must be consumed
                 }
-                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
             }
 
             token = promise.core.Version;
@@ -322,7 +403,7 @@ namespace Next.Tasks
     }
 
     /// <summary>WhenAny over a void array: reports the winning index.</summary>
-    internal sealed class WhenAnyArrayPromise : ArrayCombinePromiseBase<WhenAnyArrayPromise, int>
+    internal sealed class WhenAnyArrayPromise : CombinePromiseBase<WhenAnyArrayPromise, int>
     {
         public static NextTask<int> Create(NextTask[] tasks, out short token)
         {
@@ -340,7 +421,7 @@ namespace Next.Tasks
                     promise.SettleWith(i);
                     continue;
                 }
-                if (!CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch)) break;
+                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
             }
 
             token = promise.core.Version;
@@ -360,7 +441,7 @@ namespace Next.Tasks
     // its typed source, so nothing is boxed into object — and each Create subscribes its tasks directly,
     // so a 2/3/4-ary call allocates no params array either.
     internal sealed class WhenAnyPromise2<T1, T2>
-        : ArrayCombinePromiseBase<WhenAnyPromise2<T1, T2>, (int winArgumentIndex, T1 result1, T2 result2)>
+        : CombinePromiseBase<WhenAnyPromise2<T1, T2>, (int winArgumentIndex, T1 result1, T2 result2)>
     {
         public static WhenAnyPromise2<T1, T2> Create(NextTask<T1> task1, NextTask<T2> task2)
         {
@@ -368,9 +449,11 @@ namespace Next.Tasks
             var epoch = promise.generation;
             var self = promise.Self;
 
+            // A failed subscription settles the aggregate; the remaining children must still be
+            // subscribed so the settled path consumes them.
             var s1 = task1.SourceOrNull;
             if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
 
             var s2 = task2.SourceOrNull;
             if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult));
@@ -389,7 +472,7 @@ namespace Next.Tasks
     }
 
     internal sealed class WhenAnyPromise3<T1, T2, T3>
-        : ArrayCombinePromiseBase<WhenAnyPromise3<T1, T2, T3>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3)>
+        : CombinePromiseBase<WhenAnyPromise3<T1, T2, T3>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3)>
     {
         public static WhenAnyPromise3<T1, T2, T3> Create(NextTask<T1> task1, NextTask<T2> task2, NextTask<T3> task3)
         {
@@ -399,11 +482,11 @@ namespace Next.Tasks
 
             var s1 = task1.SourceOrNull;
             if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
 
             var s2 = task2.SourceOrNull;
             if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
 
             var s3 = task3.SourceOrNull;
             if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult));
@@ -426,7 +509,7 @@ namespace Next.Tasks
     }
 
     internal sealed class WhenAnyPromise4<T1, T2, T3, T4>
-        : ArrayCombinePromiseBase<WhenAnyPromise4<T1, T2, T3, T4>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3, T4 result4)>
+        : CombinePromiseBase<WhenAnyPromise4<T1, T2, T3, T4>, (int winArgumentIndex, T1 result1, T2 result2, T3 result3, T4 result4)>
     {
         public static WhenAnyPromise4<T1, T2, T3, T4> Create(
             NextTask<T1> task1, NextTask<T2> task2, NextTask<T3> task3, NextTask<T4> task4)
@@ -437,15 +520,15 @@ namespace Next.Tasks
 
             var s1 = task1.SourceOrNull;
             if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
 
             var s2 = task2.SourceOrNull;
             if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
 
             var s3 = task3.SourceOrNull;
             if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult, default));
-            else if (!CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch)) return promise;
+            else CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch);
 
             var s4 = task4.SourceOrNull;
             if (s4 == null) promise.SettleWith((3, default, default, default, task4.CompletedResult));

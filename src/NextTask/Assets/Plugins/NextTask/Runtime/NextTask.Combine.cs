@@ -65,7 +65,22 @@ namespace Next.Tasks
             node.token = token;
             node.index = index;
             node.generation = generation;
-            source.OnCompleted(s_onCompleted, node, token);
+            try
+            {
+                source.OnCompleted(s_onCompleted, node, token);
+            }
+            catch
+            {
+                // Subscribing threw (stale token, already awaited twice): the node was never handed to
+                // the source, so it still has to go back to its pool before the failure propagates.
+                node.parent = null;
+                node.source = null;
+                node.token = 0;
+                node.index = 0;
+                node.generation = 0;
+                pool.TryPush(node);
+                throw;
+            }
         }
 
         void Fire()

@@ -5,6 +5,7 @@ static class Program
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "bench") return Bench.Run();
+        if (args.Length > 0 && args[0] == "uninit") return Tests.RunUninitializedProbe();
         return Tests.Run();
     }
 }

@@ -54,7 +54,13 @@ namespace Next.Tasks
                 return new NextTask<AsyncUnit>(AsyncUnit.Default);
             }
 
-            return new NextTask<AsyncUnit>(AsyncUnitSource.Rent(this.source), this.token);
+            // The wrapper carries its own lease token. The pooled instance is re-rented across unrelated
+            // callers, and the inner source's token is not a lease — two fresh sources both start at 0 —
+            // so a wrapper task must validate its own lease before touching whatever inner source the
+            // instance currently holds. Without this, a stale wrapper task can consume a later tenant's
+            // inner task when the tokens happen to collide.
+            var wrapper = AsyncUnitSource.Rent(this.source, this.token);
+            return new NextTask<AsyncUnit>(wrapper, wrapper.Lease);
         }
 
         // Pooled: this wrapper used to be a `new` per call, and it is on the caller's shelf for exactly as
@@ -63,16 +69,30 @@ namespace Next.Tasks
         {
             static TaskPool<AsyncUnitSource> pool;
             static bool poolRegistered;
+            static short leaseCounter;
 
             AsyncUnitSource nextNode;
             public ref AsyncUnitSource NextNode => ref nextNode;
 
             INextTaskSource source;
+            short innerToken;
+            short lease;
             bool returned;
 
             AsyncUnitSource() { }
 
-            public static AsyncUnitSource Rent(INextTaskSource source)
+            /// <summary>0 is never issued, so a released wrapper cannot match any task token.</summary>
+            static short NextLease()
+            {
+                unchecked
+                {
+                    var value = ++leaseCounter;
+                    if (value == 0) value = ++leaseCounter;
+                    return value;
+                }
+            }
+
+            public static AsyncUnitSource Rent(INextTaskSource source, short innerToken)
             {
                 if (!poolRegistered)
                 {
@@ -84,15 +104,32 @@ namespace Next.Tasks
                     wrapper = new AsyncUnitSource();
                 }
                 wrapper.source = source;
+                wrapper.innerToken = innerToken;
+                wrapper.lease = NextLease();
                 wrapper.returned = false;
                 return wrapper;
             }
 
+            public short Lease => lease;
+
             public AsyncUnit GetResult(short token)
             {
+                ValidateLease(token);
                 var target = Live();
-                target.GetResult(token); // the inner source owns the consumed-twice guard
-                Release();
+                // Same contract as every other source: a pending task is never consumed or released.
+                if (target.GetStatus(innerToken) == NextTaskStatus.Pending)
+                {
+                    throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+                }
+                try
+                {
+                    target.GetResult(innerToken); // the inner source owns the consumed-twice guard
+                }
+                finally
+                {
+                    // Success, fault and cancellation all release the wrapper; a pending call never does.
+                    Release();
+                }
                 return AsyncUnit.Default;
             }
 
@@ -109,22 +146,40 @@ namespace Next.Tasks
                 return target;
             }
 
+            void ValidateLease(short token)
+            {
+                if (token != lease)
+                {
+                    throw new InvalidOperationException(
+                        "Token version mismatch, can not await twice or use after completion.");
+                }
+            }
+
             // Guarded like every other pooled return: consuming twice must not hand one instance to two
-            // renters (the inner source rejects the stale token first, so this is belt and braces).
+            // renters. The lease is cleared before the push so a stale task cannot match the next tenant.
             void Release()
             {
                 if (returned) return;
                 returned = true;
+                lease = 0;
                 source = null;
+                innerToken = 0;
                 pool.TryPush(this);
             }
 
-            public NextTaskStatus GetStatus(short token) => Live().GetStatus(token);
+            public NextTaskStatus GetStatus(short token)
+            {
+                ValidateLease(token);
+                return Live().GetStatus(innerToken);
+            }
 
             public NextTaskStatus UnsafeGetStatus() => Live().UnsafeGetStatus();
 
-            public void OnCompleted(Action<object> continuation, object state, short token) =>
-                Live().OnCompleted(continuation, state, token);
+            public void OnCompleted(Action<object> continuation, object state, short token)
+            {
+                ValidateLease(token);
+                Live().OnCompleted(continuation, state, innerToken);
+            }
 
             void INextTaskSource.GetResult(short token) => GetResult(token);
         }

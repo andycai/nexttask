@@ -3,6 +3,7 @@
 using System;
 using System.Collections;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -356,8 +357,11 @@ namespace Next.Tasks
                 }
                 catch (Exception ex)
                 {
-                    core.TrySetException(ex);
+                    // Clear the driver state before publishing: TrySetException runs the awaiting
+                    // continuation inline, and that continuation may rent this pooled promise for a new
+                    // coroutine. Releasing after the publish would wipe the new tenant's stack.
                     ReleaseStack(dispose: false);
+                    core.TrySetException(ex);
                     return false;
                 }
             }
@@ -370,17 +374,30 @@ namespace Next.Tasks
 
             void ReleaseStack(bool dispose)
             {
+                // Every level is disposed even if an inner Dispose throws; the first failure is rethrown
+                // after the stack is fully unwound, so no level is skipped and the promise can still
+                // reach its terminal state.
+                Exception first = null;
                 for (var i = depth - 1; i >= 0; i--)
                 {
                     var level = stack[i];
                     stack[i] = null;
-                    if (dispose) (level as IDisposable)?.Dispose();
+                    if (!dispose || level == null) continue;
+                    try
+                    {
+                        (level as IDisposable)?.Dispose();
+                    }
+                    catch (Exception ex)
+                    {
+                        if (first == null) first = ex;
+                    }
                 }
                 depth = 0;
                 waitKind = WaitKind.None;
                 waitFrames = 0;
                 waitDeadline = 0;
                 customWait = null;
+                if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
             }
 
             // Unity exposes no accessor for WaitForSeconds' duration, so the private field is the only

@@ -447,12 +447,25 @@ namespace Next.Tasks
 
         public static void AddAction(PlayerLoopTiming timing, IPlayerLoopItem action)
         {
-            var runner = runners[(int)timing];
+            var snapshot = runners;
+            if (snapshot == null)
+            {
+                ThrowNotInitialized();
+            }
+            var runner = snapshot[(int)timing];
             if (runner == null)
             {
                 ThrowInvalidLoopTiming(timing);
             }
             runner.AddAction(action);
+        }
+
+        static void ThrowNotInitialized()
+        {
+            throw new InvalidOperationException(
+                "NextTask player loop is not initialized. Unity initializes it automatically after assemblies " +
+                "load; in a host or a custom player loop call PlayerLoopHelper.Initialize(ref playerLoop) " +
+                "before creating tasks.");
         }
 
         public static void AddContinuation(PlayerLoopTiming timing, Action continuation)

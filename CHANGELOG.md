@@ -4,6 +4,39 @@
 
 ### Fixed
 
+- The pooled combiners could be handed to a second tenant while a completion callback was still on the
+  stack: the awaiting continuation runs synchronously, may consume the result and create another
+  combination, which rented the same instance. The old callback then ran `Bump` on the new tenant —
+  leaving it permanently pending (`WhenAny`) or delivering a partial result (`WhenAll`). Return to the
+  pool is now deferred until the last callback leaves, and a callback that starts during finalization
+  only consumes its child.
+- Fixed-arity `WhenAll` (2/3/4-ary) predated the generation guard: a child that was still running when
+  the aggregate faulted kept a callback into the pooled promise, and after reuse it could settle or
+  consume the next tenant's child. The fixed-arity shapes now share `CombinePromiseBase` with the array
+  shapes (pooled subscription node + monotonic generation), so the duplicate engine is gone.
+- `WhenAll` fault paths abandoned the remaining children: the fixed-arity shapes returned early on
+  `failed`, and the array shapes broke out of the subscribe loop once settled. Those children were never
+  consumed — `TaskTracker` never drained, their pooled instances were never returned, and a later fault
+  surfaced as an unobserved exception. Every subscribed child is now consumed exactly once, and the
+  subscribe loops keep going after a synchronous fault.
+- `AutoResetNextTaskCompletionSource` had no producer lease: a stale reference (an event handler that was
+  never unsubscribed) could complete the instance while it sat in the pool, so the next `Create()`
+  handed out a task that was already `Succeeded` with a stranger's value. `TrySet*` now validate the
+  rental's version, and `CreateUnpooled()` is available for producers that outlive the task.
+- `AsyncUnitSource` used the inner source's token as its own: after re-rental, a stale wrapper task could
+  consume the new inner task when the tokens collided. The wrapper now carries its own lease, validates
+  it on every entry point, and is returned to its pool on fault/cancel as well as success.
+- `await IEnumerator` cleared its driver stack *after* publishing an exception. Since publishing runs the
+  awaiting continuation inline, a new coroutine could rent the same promise in between, and the old
+  cleanup then wiped its stack (permanent pending). The stack is cleared before the exception is
+  published.
+- A throwing `Dispose` during coroutine cancellation propagated out of the loop item before
+  `TrySetCanceled`, leaving the task pending forever. Every level is now disposed even if an inner one
+  throws, cancellation remains the terminal state, and the cleanup error goes to
+  `NextTaskScheduler.UnobservedTaskException`.
+- `PlayerLoopHelper.AddAction` before initialization threw a bare `NullReferenceException`; it now throws
+  an actionable `InvalidOperationException` (`./scripts/verify.sh` runs the separate-process probe).
+- `CombineNode` leaked its pooled node when `OnCompleted` threw (stale token / double await).
 - `WhenAll<T>(IEnumerable<NextTask<T>>)` over an empty sequence returned a task that stayed pending
   forever; it now completes with an empty array, matching the `params` overload.
 - `await` on an `IEnumerator` ignored everything the coroutine yielded: a nested coroutine
@@ -30,6 +63,10 @@
 
 ### Added
 
+- `AutoResetNextTaskCompletionSource<T>.CreateUnpooled()`: a source that is never re-rented, for
+  callback bridges whose producer handle can outlive the task.
+- `Tests.Lifecycle.cs`: regressions for stale producers, cross-tenant combiners, fault-path drain,
+  reentrant continuations and cleanup failures (host, all three verification passes).
 - `TaskTracker.Enabled` (default `false`): tracking is now opt-in, switched on by the Tracker window
   while it is open and by tests that assert on it. In a player build the call sites stay compiled out.
 - `TaskTracker.DescribePending()`: names the pending entries (`Type#id`) so a leak report identifies

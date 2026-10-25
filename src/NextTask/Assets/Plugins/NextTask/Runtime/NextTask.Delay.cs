@@ -52,8 +52,9 @@ namespace Next.Tasks
         }
 
         /// <summary>
-        /// Approximation of coroutine's WaitForEndOfFrame: resumes after rendering is done
-        /// (end of PostLateUpdate). ScreenCapture works here without tearing.
+        /// Approximation of coroutine's WaitForEndOfFrame: resumes at the end of PostLateUpdate.
+        /// Whether that is after presentation (and therefore tear-free for screen capture) is
+        /// unverified; see docs/COMPATIBILITY.md.
         /// </summary>
         public static YieldAwaitable WaitForEndOfFrame()
         {
