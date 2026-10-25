@@ -118,7 +118,21 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`：宿主 168 项断言（默认构建 160 + tracker 构建 168，`./scripts/verify.sh` 三趟全绿）；Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
+`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 237 项检查（210 PASS + 27 SKIP）、tracker 构建 238 项（236 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 237 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
+
+### 池化生命周期（租约、代际、重入）
+
+池化对象会换租客，而外部引用不会跟着换。库里的不变量是：**任何外部入口都先验证“你现在是不是当前租客”**，验证不过就只做“归还子任务”，绝不触碰实例状态。
+
+| 对象 | 机制 | 守住什么 | 守不住的 |
+| --- | --- | --- | --- |
+| `AutoResetNextTaskCompletionSource<T>` | producer 租约（`Create` 时捕获 version，`TrySet*` 校验） | 陈旧引用给**停放在池里**的实例写入 → 下一个任务“出生即成功” | 实例被重新租走后，旧引用与新租户是同一个对象 → 用 `CreateUnpooled()` 或一次性门 |
+| `AsyncUnitSource` | wrapper 自有租约（不借 inner token） | 陈旧 wrapper task 消费重租后的 inner（token 撞号） | 同类：旧 wrapper task 只能被租约拒绝，不能“认领”新 inner |
+| 组合器（2/3/4 元与数组 `WhenAll`/`WhenAny`） | 单调代际 + 活动回调计数 | 上一租户的迟到回调、回调栈内重入重租、结算后不消费子任务 | 跨线程完成（见下） |
+
+`实测` 的回归在 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 租约与回收、2/3 元 `WhenAll` 跨租户、故障后 drain、`WhenAny` 回调内重入、协程异常重入、`Dispose` 抛错仍取消。跑 `./scripts/verify.sh il2cpp` 复验。
+
+**不在承诺内**：在非主线程完成 `AutoResetNextTaskCompletionSource` 会让续体在该线程执行（库不做线程编组）；`await IEnumerator` 遇到 `AsyncOperation` 等未识别的 `YieldInstruction` 会抛 `NotSupportedException`，不是完整协程替代。
 
 ### 取消时序
 

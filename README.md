@@ -28,6 +28,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 
 - **零分配**：`await NextTask.Yield()` 走 `YieldAwaitable`（continuation 直入 runner），状态机 runner / promise / PooledDelegate 全部池化；实测 10 万次 await 0 字节（见验收）。
 - **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。
+- **池化生命周期**：每个池化对象在被外部引用时都带租约/代际——`AutoResetNextTaskCompletionSource`（producer 租约，`CreateUnpooled` 给活过任务的回调）、`AsyncUnitSource`（wrapper 自有租约，不借 inner 的 token）、组合器（单调代际 + 活动回调计数，回调执行期间不回池）。订阅型组合器在结算后仍会消费每个子任务；回调里同步创建的新组合不会复用调用栈上的实例。测试见 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`。
 - **pending 不被消费**：对未完成的任务调 `GetResult()`（即 `GetAwaiter().GetResult()`）抛 `InvalidOperationException`，且**不**归还对象池——活跃 promise 的 token 保持有效，任务照常完成，池里也不会出现被后续租用者复写的实例。
 - **取消**：promise 在每次 player loop tick 轮询 token；已取消的 token 创建任务 → 下一 tick 抛 `OperationCanceledException`（无同步短路）。
 - **销毁 token**：对象销毁后（Unity 的 fake-null）再取 `GetCancellationTokenOnDestroy()` 会得到一个**已取消**的 token，不抛异常——销毁后才启动的任务立即取消，而不是拿到一个永不到期的 token 泄漏下去。真 `null` 引用仍抛 `ArgumentNullException`。
@@ -47,6 +48,8 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
 | "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
+| 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 |
+| 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） |
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
@@ -110,7 +113,7 @@ public class Demo : MonoBehaviour
         }
         var asset = await Resources.LoadAsync("Cube");   // ResourceRequest → UnityEngine.Object
         await NextTask.NextFrame(ct);
-        await NextTask.WaitForEndOfFrame();              // = LastPostLateUpdate，截屏时序
+        await NextTask.WaitForEndOfFrame();              // = LastPostLateUpdate（渲染后近似，见 COMPATIBILITY）
     }
 }
 ```
@@ -247,14 +250,24 @@ await NextTask.Delay(5000, cancellationToken: cts.Token);
 ### 手动完成源（桥接回调式 API）
 
 ```csharp
-// AutoReset：池化，GetResult 消费后回池；同一实例二次 await 抛 InvalidOperationException
+// 池化源：只适用于“生产者与消费者在同一段流程里”的场景（GetResult 消费后回池）。
 var source = AutoResetNextTaskCompletionSource<int>.Create();
 onClick += result => source.TrySetResult(result);
 int value = await new NextTask<int>(source, source.Version);
+onClick -= handler;   // 必须解绑：池化实例会被下一个任务租走
+
+// 生产者句柄可能活过任务（事件、旧 SDK 回调）→ 用非池化源，实例不会被复用，陈旧引用只能写自己的死对象。
+var safe = AutoResetNextTaskCompletionSource<int>.CreateUnpooled();
+onClick += result => safe.TrySetResult(result);   // 不解绑也不会写到别人的任务
+int safeValue = await new NextTask<int>(safe, safe.Version);
 
 // TrySetResult / TrySetException / TrySetCanceled 均可用
 // 不需要返回值时用 <AsyncUnit>：TrySetResult(AsyncUnit.Default)
 ```
+
+池化源的状态属于**当前租约**，不属于你手里那个引用：消费后它会被下一个 `Create()` 复用。
+`TrySet*` 在实例停放在池里时会拒绝陈旧写入，但一旦被重新租走，旧引用与新租户就是同一个对象——
+所以“回调可能活过任务”时只能用 `CreateUnpooled()`，或者严格解绑。
 
 ### fire-and-forget
 

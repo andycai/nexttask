@@ -105,7 +105,7 @@ NextTask 不创建线程，也不提供 `ConfigureAwait`、`SwitchToThreadPool` 
 | `Update` | `Update` 子系统的**最前面**，早于普通 `MonoBehaviour.Update` | 默认时机；每帧逻辑 |
 | `FixedUpdate` | `FixedUpdate` 子系统的**末尾** | 等价协程 `WaitForFixedUpdate`；物理节奏 |
 | `PostLateUpdate` | `PostLateUpdate` 的末尾 | LateUpdate 之后的工作 |
-| `LastPostLateUpdate` | `PostLateUpdate` 中追加在 `PostLateUpdate` runner 之后 | `WaitForEndOfFrame` 的近似；截屏时序 |
+| `LastPostLateUpdate` | `PostLateUpdate` 中追加在 `PostLateUpdate` runner 之后 | `WaitForEndOfFrame` 的近似（与呈现顺序是否等价未证实） |
 
 初始化由 `PlayerLoopHelper` 自动完成：库在 `[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]` 阶段取出当前 PlayerLoop 并调用 `PlayerLoopHelper.Initialize(ref loop)`。这段代码在库内部，你不需要自己写。
 
@@ -728,7 +728,8 @@ LoadConfigAsync().Forget();         // NextTask<T>，结果被丢弃
 `AutoResetNextTaskCompletionSource<T>` 用于桥接回调式 API：
 
 ```csharp
-var source = AutoResetNextTaskCompletionSource<int>.Create();
+// 回调可能活过任务（事件、旧 SDK 的长期订阅）→ 非池化源：实例不会被复用，陈旧回调只能写自己的死对象。
+var source = AutoResetNextTaskCompletionSource<int>.CreateUnpooled();
 var task = new NextTask<int>(source, source.Version);
 
 someApi.OnFinished += value => source.TrySetResult(value);
@@ -736,13 +737,21 @@ someApi.OnFailed += error => source.TrySetException(error);
 someApi.OnCanceled += () => source.TrySetCanceled();
 
 var result = await task;
+
+// 生产者与消费者在同一段流程里、且回调会被解绑时，才用池化源（0 分配）：
+var pooled = AutoResetNextTaskCompletionSource<int>.Create();
+var pooledTask = new NextTask<int>(pooled, pooled.Version);
+onClick += handler;                     // handler 内部调用 pooled.TrySetResult(...)
+var value = await pooledTask;
+onClick -= handler;                     // 必须解绑：实例马上会被下一个任务租走
 ```
 
 成员：
 
 | 成员 | 说明 |
 | --- | --- |
-| `Create()` | 从池中租用一个 source；返回具体类型 |
+| `Create()` | 从池中租用一个 source；返回具体类型。消费后回池，实例会被下一个 `Create()` 复用 |
+| `CreateUnpooled()` | 每次新建、从不回池；给“回调可能活过任务”的桥接用，代价是一次分配 |
 | `CreateFromCanceled(CancellationToken ct, out short token)` | 创建已经取消的 source；返回 `INextTaskSource<T>` |
 | `TrySetResult(T result)` | 同一个租约内第一次完成返回 `true`，之后返回 `false`；消费后不要再调用 |
 | `TrySetException(Exception exception)` | 同上；`OperationCanceledException` 会表现为 `Canceled` |
@@ -757,7 +766,9 @@ var result = await task;
 - **只能被一个消费者 await 一次**。`GetResult` 成功后 source 回到池，旧 token 失效。
 - 未完成时调用 `GetResult` 会抛 `InvalidOperationException`，且不会消费。
 - 消费后不要再使用这个 source 引用；它可能已经被别的调用租走。
-- 回调晚到：在 source **被消费前**，晚到的 `TrySetResult` / `TrySetException` / `TrySetCanceled` 返回 `false`，不会覆盖第一次完成。**消费后** source 可能已被重新租用，晚到回调不能再触碰它；桥接代码要用一次性标志（如上面的 `Interlocked.Exchange`）保证只完成一次。
+- 回调晚到：在 source **被消费前**，晚到的 `TrySetResult` / `TrySetException` / `TrySetCanceled` 返回 `false`，不会覆盖第一次完成。
+- 消费后、尚未被重新租用时，陈旧 `TrySet*` 由租约拒绝（返回 `false`），不会把一个“已预完成”的实例交给下一个 `Create()`。
+- **一旦实例被重新租走**，你手里的旧引用和新租户就是同一个对象，任何守卫都无法区分二者。所以“回调可能活过任务”时只能用 `CreateUnpooled()`，或用一次性门（`Interlocked.Exchange`）确保回调最多完成一次。
 - 不想要结果时用 `Forget`；直接丢掉任务会让池化 source 迟迟不归还，故障也要等 finalizer 才可能上报。
 
 ### 9.1 无返回值
@@ -1309,7 +1320,7 @@ public static class NextTaskDiagnostics
 | `INextTaskSource` | `GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, short)`、`GetResult(short)` |
 | `INextTaskSource<T>` | `new T GetResult(short)` |
 | `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount` |
-| `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateFromCanceled(CancellationToken, out short)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(short)`、`NextNode` |
+| `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out short)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(short)`、`NextNode` |
 | `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |
 | `TaskPool<T>` | `Size`、`Clear()`、`TryPop(out T)`、`TryPush(T)`；自行持有可变字段，不要放在 `readonly` 字段里调用 |
 | `ITaskPoolNode<T>` | `ref T NextNode { get; }` |

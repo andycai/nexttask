@@ -46,6 +46,8 @@ README 把它写成"冷路径，刻意保留"，但这些恰恰是**任务数量
 
 ## 后果
 
+- 后续补充：代际守卫挡迟到回调，但挡不住“结算回调栈内重入重租”；回池现在会等到最后一个回调退出
+  （见 [池化对象的租约、代际与回调重入](2026-10-25-pooled-lifecycle-lease.md)）。
 - 新增 `Runtime/NextTask.Combine.cs`（节点 + 订阅助手）与 `Runtime/NextTask.Combine.Array.cs`（组合器）。
   `NextTask.WhenAll.cs` 只剩公开重载与固定元数 `WhenAll` 的池化实现；`CombineCorePromise` / `WhenAnyCorePromise`
   / 所有 `Unwrap*` 辅助已删除。

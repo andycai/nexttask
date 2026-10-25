@@ -20,7 +20,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
 | `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
 | `UniTask.SwitchToThreadPool/MainThread`、`Run` | **不存在** | 纯主线程模型，见下 |
-| `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 池化版 |
+| `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 版；池化 `Create()` + 非池化 `CreateUnpooled()`（回调可能活过任务时用后者） |
 | `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
 | `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
 | `.AttachExternalCancellation(ct)` | `.WithCancellation(ct)` | 语义见下 |
@@ -46,9 +46,9 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 **3. `Timeout` 用游戏时间**，与 `Delay` 同一条时钟（`Time.deltaTime`）。UniTask 的 `Timeout` 默认按
 真实时间。编辑器暂停或用 `Time.timeScale = 0` 时两者行为不同。
 
-**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAny` 2 元
-实测 96 B/op，属于已知未优化项）。UniTask 靠代码生成把 2–15 元都做成零分配，本项目只在 2–4 元做了
-这件事——**5 元以上预期分配**。
+**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAll`/`WhenAny`
+的 2–4 元实测 0 B/op，`WhenAll<T>` 数组只剩结果数组本身）。UniTask 靠代码生成把 2–15 元都做成零分配，
+本项目只在 2–4 元做了这件事——**5 元以上预期分配**。
 
 **5. 没有 `ConfigureAwait`。** 所有续体都在主线程 player loop 上执行，没有可切换的上下文。
 `await task.ConfigureAwait(false)` 在这里没有意义，也不提供。
@@ -71,6 +71,10 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 在 `Update`/`FixedUpdate`/`PostLateUpdate`/`LastPostLateUpdate` 阶段泵出。
 
 - 没有锁竞争，也没有线程安全承诺：**不要把 `NextTask` 跨线程传递**。
+- **回调线程就是恢复线程**：在工作线程里调用 `AutoResetNextTaskCompletionSource.TrySetResult`，会让
+  `await` 之后的代码在该工作线程继续执行（不会自动回主线程）。库不做线程编组，也没有
+  `SwitchToMainThread`；从网络/线程池完成的任务，必须先 `Post` 回主线程再完成 source，或把结果交给
+  主线程队列。
 - `TaskPool`、`TaskTracker`、统计计数都只在主线程读写。
 - 例外：`NextTaskScheduler.UnobservedTaskException` 的上报时机在 player loop 上
   （不是 finalizer 线程，见 `docs/COMPATIBILITY.md`）。
@@ -83,7 +87,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | --- | --- |
 | 续体泵 (`runner`)、`Yield`、`NextFrame`、`DelayFrame(1)`、`FromResult` 链 | 0 |
 | `WhenAll` 2/3/4 元 | 0 |
-| `WhenAny` 2 元 | 96 |
+| `WhenAny` 2/3/4 元 | 0 |
 | 池超限（200k，超过 65536/类上限） | 21.51 |
 | 异常路径、已取消 await | 632 / 544 |
 
