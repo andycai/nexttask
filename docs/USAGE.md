@@ -109,6 +109,22 @@ NextTask 不创建线程，也不提供 `ConfigureAwait`、`SwitchToThreadPool` 
 
 初始化由 `PlayerLoopHelper` 自动完成：库在 `[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterAssembliesLoaded)]` 阶段取出当前 PlayerLoop 并调用 `PlayerLoopHelper.Initialize(ref loop)`。这段代码在库内部，你不需要自己写。
 
+### PlayerLoop 被替换之后
+
+PlayerLoop 是全局结构，ECS 框架、性能工具或你自己的启动代码都可能调用 `PlayerLoop.SetPlayerLoop(...)`。
+替换之后库注入的 runner 就不在 loop 里了：任务照常创建、照常排队，但**再也不会被泵**，也没有异常。
+用这三项自助：
+
+```csharp
+PlayerLoopHelper.IsInstalled;                          // 四个 runner 是否都还在当前 loop 里
+PlayerLoopHelper.IsTimingInstalled(PlayerLoopTiming.Update); // 单个时机的注册状态
+PlayerLoopHelper.EnsureInstalled();                    // 失联时重装；健康时返回 false 且不改动
+```
+
+`EnsureInstalled()` 复用已有的 runner 实例，所以替换前已经排队的任务不会丢。库**不**自动自愈：
+在 loop 被替换之后、调用 `EnsureInstalled()` 之前创建的任务会一直 `Pending`，这是显式契约的一部分。
+建议在“可能重建 PlayerLoop”的初始化代码之后调用一次。
+
 只有在宿主测试、自定义 PlayerLoop 或运行时回调不会触发的环境里，才需要手动调用：
 
 ```csharp
@@ -1334,7 +1350,7 @@ public static class NextTaskDiagnostics
 | `ITaskPoolNode<T>` | `ref T NextNode { get; }` |
 | `PlayerLoopTiming` | `Update`、`FixedUpdate`、`PostLateUpdate`、`LastPostLateUpdate` |
 | `IPlayerLoopItem` | `bool MoveNext()` |
-| `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
+| `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`IsInstalled`、`IsTimingInstalled(PlayerLoopTiming)`、`EnsureInstalled()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
 | `PlayerLoopHelper.TimingStatistics` | `TimingStatistics(...)` 构造函数、`Timing`、`PendingCount`、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun` |
 | `NextTaskLoopRunners` | 嵌套空结构体：`NextTaskLoopRunnerUpdate`、`NextTaskLoopRunnerYieldUpdate`、`NextTaskLoopRunnerFixedUpdate`、`NextTaskLoopRunnerYieldFixedUpdate`、`NextTaskLoopRunnerPostLateUpdate`、`NextTaskLoopRunnerYieldPostLateUpdate`、`NextTaskLoopRunnerLastPostLateUpdate`、`NextTaskLoopRunnerLastYieldPostLateUpdate`；`Yield*` 变体当前未注入，仅保留为标记类型 |
 | `YieldAwaitable` | `YieldAwaitable(PlayerLoopTiming)`、`GetAwaiter()`、`ToNextTask()`；嵌套 `Awaiter`：`Awaiter(PlayerLoopTiming)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |

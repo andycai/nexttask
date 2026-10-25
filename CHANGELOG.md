@@ -38,6 +38,13 @@
   per instance, so a repeat needs 65k reuses of the same wrapper. A released wrapper also rejects token 0.
 - `CombineSubscribe`'s fast path no longer swallows exceptions thrown by user continuations while an
   already-finished child is consumed; only the subscription itself is treated as a subscribe failure.
+- Replacing the player loop (`SetPlayerLoop`, exiting play mode, an ECS framework) detached every
+  injected runner while `runners` stayed non-null, and `Init()` treated that static array as proof of
+  health. Tasks created afterwards were queued into objects nobody pumped and stayed pending forever
+  with no error. `PlayerLoopHelper.IsInstalled` / `IsTimingInstalled(timing)` now report the actual
+  registration state, and `EnsureInstalled()` re-attaches the same runner instances (so queued work
+  survives) and is a no-op on a healthy loop. Automatic healing is intentionally not included: the
+  window between an external reset and the explicit call is documented.
 - `await IEnumerator` threw `NotSupportedException` for `yield return someAsyncOperation`, so a migrated
   coroutine containing `Resources.LoadAsync` / `LoadSceneAsync` / `SendWebRequest` failed on the first
   frame. `AsyncOperation` (and its `ResourceRequest` / `UnityWebRequestAsyncOperation` subclasses) is now

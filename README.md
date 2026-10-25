@@ -51,6 +51,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 |
 | 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） |
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
+| PlayerLoop 被外部重设后能识别并重装、重装不丢已排队任务 | ✅ 宿主 `Tests.PlayerLoop.cs`：失联即 `Pending`、`IsInstalled` 识别、`EnsureInstalled` 修复且保留旧队列、部分 runner 缺失也能诊断 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
 | `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op |

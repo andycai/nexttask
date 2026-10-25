@@ -321,18 +321,11 @@ namespace Next.Tasks
         {
             mainThreadId = Thread.CurrentThread.ManagedThreadId;
 
-#if UNITY_EDITOR
-            // When domain reload is disabled, re-initialization is required when entering play mode;
-            // otherwise, pending tasks will leak between play mode sessions.
-            var domainReloadDisabled = EditorSettings.enterPlayModeOptionsEnabled &&
-                EditorSettings.enterPlayModeOptions.HasFlag(EnterPlayModeOptions.DisableDomainReload);
-            if (!domainReloadDisabled && runners != null) return;
-#else
-            if (runners != null) return; // already initialized
-#endif
-
-            var playerLoop = PlayerLoop.GetCurrentPlayerLoop();
-            Initialize(ref playerLoop);
+            // `runners != null` is not proof the loop is still ours: leaving play mode, and any third
+            // party calling SetPlayerLoop, installs a default tree while our runner instances survive.
+            // Every task queued afterwards then sits in objects nobody pumps, with no error anywhere.
+            // EnsureInstalled only acts when a runner is actually missing, so a healthy loop is one scan.
+            EnsureInstalled();
         }
 
 #if UNITY_EDITOR
@@ -443,6 +436,58 @@ namespace Next.Tasks
 
             playerLoop.subSystemList = copyList;
             PlayerLoop.SetPlayerLoop(playerLoop);
+        }
+
+        static readonly Type[] RunnerTypes =
+        {
+            typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate),
+            typeof(NextTaskLoopRunners.NextTaskLoopRunnerFixedUpdate),
+            typeof(NextTaskLoopRunners.NextTaskLoopRunnerPostLateUpdate),
+            typeof(NextTaskLoopRunners.NextTaskLoopRunnerLastPostLateUpdate),
+        };
+
+        /// <summary>
+        /// True when every runner this library injects is still present in the current player loop.
+        /// Cheap to call (no allocation); false means tasks would be queued into detached runners.
+        /// </summary>
+        public static bool IsInstalled => runners != null && IsTimingInstalled(PlayerLoopTiming.Update)
+            && IsTimingInstalled(PlayerLoopTiming.FixedUpdate)
+            && IsTimingInstalled(PlayerLoopTiming.PostLateUpdate)
+            && IsTimingInstalled(PlayerLoopTiming.LastPostLateUpdate);
+
+        /// <summary>True when the runner for <paramref name="timing"/> is present in the current loop.</summary>
+        public static bool IsTimingInstalled(PlayerLoopTiming timing)
+        {
+            var index = (int)timing;
+            if (index < 0 || index >= RunnerTypes.Length) return false;
+            return ContainsRunner(PlayerLoop.GetCurrentPlayerLoop(), RunnerTypes[index]);
+        }
+
+        /// <summary>
+        /// Re-attach the runners if the current loop no longer contains them, keeping the runner
+        /// instances (and therefore everything already queued) intact. Returns true when it had to
+        /// act, false when the loop was already healthy. Idempotent.
+        /// </summary>
+        public static bool EnsureInstalled()
+        {
+            if (IsInstalled) return false;
+            var loop = PlayerLoop.GetCurrentPlayerLoop();
+            Initialize(ref loop);
+            return true;
+        }
+
+        static bool ContainsRunner(PlayerLoopSystem system, Type runnerType)
+        {
+            var subs = system.subSystemList;
+            if (subs == null) return false;
+            for (int i = 0; i < subs.Length; i++)
+            {
+                if (subs[i].type == runnerType) return true;
+                // Runners are injected inside a header (and LastPostLateUpdate inside PostLateUpdate),
+                // so a shallow scan would report a healthy loop that pumps nothing.
+                if (ContainsRunner(subs[i], runnerType)) return true;
+            }
+            return false;
         }
 
         public static void AddAction(PlayerLoopTiming timing, IPlayerLoopItem action)
