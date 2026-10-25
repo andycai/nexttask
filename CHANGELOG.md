@@ -43,6 +43,10 @@
 - `CombineNode` leaked its pooled node when `OnCompleted` threw (stale token / double await).
 - `WhenAll<T>(IEnumerable<NextTask<T>>)` over an empty sequence returned a task that stayed pending
   forever; it now completes with an empty array, matching the `params` overload.
+- A coroutine completed by the fixed-step node was pooled while its Update-runner registration was still
+  outstanding: the next rental got a second entry (two steps in one frame), and a stale canceled entry
+  could write Canceled into the reset core so the next task was born canceled. The return now waits for
+  the runner to release the promise (`LoopPromise.DeferReturn` / `BeforeMoveNext`).
 - `await IEnumerator` with `yield return new WaitForFixedUpdate()` was parked on the Update runner, so it
   resumed at frame rate (60/s at 60 fps) instead of the fixed rate (50/s) and skipped steps when one
   frame contained several fixed updates. A pooled fixed-step node now resumes the coroutine in the

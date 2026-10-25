@@ -43,7 +43,9 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
 - 反射读 `m_Seconds` 每次 `WaitForSeconds` yield 装箱一个 `float`（不是每帧）；字段被裁剪时行为是明确失败。
 - `WaitForFixedUpdate` 由池化的 `FixedStepNode` 在 `FixedUpdate` 相位驱动，每个固定步恢复一次；节点带
   租约（epoch），取消/回池后的旧节点不会驱动新租户。promise 留在 `Update` 做取消看门狗，暂停时取消
-  仍在下一帧生效。PlayMode 用同一条协程与 Unity 自身 `StartCoroutine` 比较恢复次数与固定步长。
+  仍在下一帧生效。固定步完成时 promise 仍有一条 Update 登记，回池推迟到这条登记被消费（否则新租户会拿到
+  两条登记、一帧走两步；见 [池化对象的租约、代际与回调重入](../architecture/2026-10-25-pooled-lifecycle-lease.md)）。
+  PlayMode 用同一条协程与 Unity 自身 `StartCoroutine` 比较恢复次数与固定步长。
   `WaitForEndOfFrame` 仍是“至少一个 tick”的近似，不承诺“渲染之后”——该边界仍标为 `猜测`，见
   [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)。
 - 拒行器（执行者）：宿主 `src/NextTask.NetCoreTests/Tests.UnityAwaiters.cs` 钉死 tick 数；PlayMode `EnumeratorSemanticsTests` 在同一帧序里同时跑 Unity 协程与我们的 `await` 并比较。改语义必须同时改这两处。
@@ -56,4 +58,5 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
 - C-4：PlayMode 里同一条协程分别交给 Unity 的 `StartCoroutine` 与 `await`，恢复次数相同，相邻恢复的 `fixedTimeAsDouble` 差为一个 `fixedDeltaTime`。
 - C-5：既有协程语义（嵌套 / `WaitForSeconds` / `CustomYieldInstruction` / `WaitForEndOfFrame`）与三趟宿主验证仍全绿，基准分配预算不退化。
 - C-6：文档写明“`WaitForFixedUpdate` 由 FixedUpdate runner 驱动、`WaitForEndOfFrame` 仍是近似”，`check.py` 与 `release-check.sh` 通过。
+- C-7：固定步完成、同一帧重租时，新协程只有一条 Update 登记（3 个 `yield return null` 仍是 4 个 pump）；陈旧登记不得把池化 core 写成 Canceled，下一个租约必须 Pending 且正常完成。
 

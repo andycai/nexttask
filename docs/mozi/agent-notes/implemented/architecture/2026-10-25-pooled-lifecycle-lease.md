@@ -37,6 +37,10 @@ Status: implemented
    提前退出；同步故障后的剩余子任务也继续订阅，由 settled 路径消费。
 5. 先清理后发布：协程异常先 `ReleaseStack` 再 `TrySetException`；取消时每层 `Dispose` 独立隔离，
    取消仍是终态，清理异常进 `UnobservedTaskException`。
+6. 循环登记也是租约：promise 完成时如果它还在某个 runner 的队列里，回池必须推迟到该 runner 交出这条
+   登记（`BeforeMoveNext` / `DeferReturn` / `ReturnToPool`）。协程在固定步完成、同一帧被重租时会拿到
+   第二条 Update 登记（一帧走两步），陈旧的登记还可能把已经 Reset 的池化 core 写成 Canceled，让下一个
+   租约“出生即取消”。
 
 ## 曾考虑的替代方案
 
@@ -56,6 +60,8 @@ Status: implemented
   `0 B/op`（`scripts/bench.sh` 的预算自检未变）。归还成功时先清 `returnRequested` 再入池，迟到回调的退出
   因此不会再次入池；`finalizing` 留到下一次 `Rent` 重置。
 - 回归执行者：`src/NextTask.NetCoreTests/Tests.Lifecycle.cs`（`./scripts/verify.sh il2cpp` 三趟全绿）。
+- 新增约束（C2 轮）：`LoopPromise` 的回池可以推迟（`DeferReturn`）；协程 promise 在固定步完成时仍有一条
+  Update 登记，回池等它被消费。代价是完成到入池之间最多多等一个 Update tick，池里暂时少一个实例。
 - 不覆盖：实例被重新租走后的**裸 producer 引用**（用 `CreateUnpooled` 或一次性门）、跨线程完成后的续体线程、
   `await IEnumerator` 遇到 `AsyncOperation` 等未识别 `YieldInstruction`（仍是 `NotSupportedException`）。
 - 回池被推迟的窗口内（用户续体仍在执行），对同一个组合任务再读 `Status` 仍会得到 `Succeeded`，重复

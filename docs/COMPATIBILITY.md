@@ -123,7 +123,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 247 项检查（218 PASS + 29 SKIP）、tracker 构建 248 项（246 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 247 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
+`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 253 项检查（222 PASS + 31 SKIP）、tracker 构建 254 项（252 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 253 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
 
 ### 池化生命周期（租约、代际、重入）
 
