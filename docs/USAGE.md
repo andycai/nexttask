@@ -125,6 +125,11 @@ PlayerLoopHelper.EnsureInstalled();                    // 失联时重装；健�
 在 loop 被替换之后、调用 `EnsureInstalled()` 之前创建的任务会一直 `Pending`，这是显式契约的一部分。
 建议在“可能重建 PlayerLoop”的初始化代码之后调用一次。
 
+三个成员都只允许在主线程调用（它们读写的是 Unity 主线程 API）。如果当前 loop **根本没有**标准 header
+（`Update` / `FixedUpdate` / `PostLateUpdate`，例如自定义或裁剪过的 loop），`EnsureInstalled()` 返回
+`false` 且不改动任何状态，`LastUnrepairableHeader` 指出缺哪个——这种 loop 无法注入，库不会谎称已修复。
+修复成功后，之前在 loop 失联期间排队的未观察异常会被补发一次。
+
 只有在宿主测试、自定义 PlayerLoop 或运行时回调不会触发的环境里，才需要手动调用：
 
 ```csharp
@@ -600,7 +605,8 @@ var (win, r1, r2) = await NextTask.WhenAny(task1, task2); // 只保证获胜者�
   NextTaskScheduler.ResetLoserCounters();
   ```
 
-  `Ignore` 在败者路径上零成本（一次 `enum` 比较，不计数、不入队）。`Publish` 走
+  `Ignore` 不计数、不入队、不分配；相对没有诊断的版本，每次败者消费多一次 `GetStatus`（先判状态再消费，
+  好让陈旧句柄保持静默）。`Publish` 走
   `NextTaskScheduler.UnobservedTaskException`：在 player loop 上发布，并沿用现有的
   `PropagateOperationCanceledException` 过滤规则。**取消**永远不进故障通道：`OperationCanceledException`
   即使经 `TrySetException` 传入，也被内核归为 Canceled，只计入 `LoserCancellationCount`。

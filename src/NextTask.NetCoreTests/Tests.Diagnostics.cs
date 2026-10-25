@@ -66,6 +66,11 @@ static partial class Tests
                 {
                     var (combined, _) = LoserPair(out var loser);
                     loser.TrySetException(new ApplicationException("published boom"));
+                    // Publishing is deferred to the player loop: assert the "not inline" half explicitly,
+                    // otherwise a future implementation could invoke the handler synchronously and the
+                    // rest of this block would still pass.
+                    Check(observed.Count == 0,
+                        $"loser diagnostics: nothing is published inside the completing call (got {observed.Count})");
                     HostLoop.Pump(2); // the hub drains on the player loop, not inline
                     Check(NextTaskScheduler.LoserFaultCount == 1,
                         $"loser diagnostics: Publish counts the fault (got {NextTaskScheduler.LoserFaultCount})");

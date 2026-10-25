@@ -115,7 +115,7 @@ public class Demo : MonoBehaviour
         }
         var asset = await Resources.LoadAsync("Cube");   // ResourceRequest → UnityEngine.Object
         await NextTask.NextFrame(ct);
-        await NextTask.WaitForEndOfFrame();              // = LastPostLateUpdate（渲染后近似，见 COMPATIBILITY）
+        await NextTask.WaitForEndOfFrame();              // LastPostLateUpdate 上的近似，与原生不等价（见 COMPATIBILITY）
     }
 }
 ```
@@ -233,8 +233,9 @@ await someAsyncOperation.WithCancellation(ct);
 await SomeCoroutine().WithCancellation(ct);                             // 取消时 Dispose：把枚举器所有权交给它
 ```
 
-`AsyncOperation` 家族用轮询而非 `completed` 事件：既然必须每 tick 检查 token，再订阅事件就会给同一操作两条
-独立的完成路径。代价是每帧一个 loop item。
+（上文的 `WithCancellation` 变体）`AsyncOperation` 家族用轮询而非 `completed` 事件：既然必须每 tick 检查
+token，再订阅事件就会给同一操作两条独立的完成路径。代价是每帧一个 loop item。**直接 `await` 的
+`AsyncOperation`/`ResourceRequest`/`UnityWebRequestAsyncOperation` 仍订阅 `completed`**，两者不是同一入口。
 
 **枚举器所有权**：`IEnumerator.WithCancellation(ct)` 会接管枚举器——取消时对方会被 `Dispose()`。
 这等价于 Unity 的 `StopCoroutine` 习惯，但意味着**不要**把同一个枚举器同时交给别处驱动，也不要在取消后

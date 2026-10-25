@@ -325,7 +325,16 @@ namespace Next.Tasks
             // party calling SetPlayerLoop, installs a default tree while our runner instances survive.
             // Every task queued afterwards then sits in objects nobody pumps, with no error anywhere.
             // EnsureInstalled only acts when a runner is actually missing, so a healthy loop is one scan.
-            EnsureInstalled();
+            // It returns false (rather than throwing) for loops it cannot inject into; the try/catch is
+            // the last line of defence so a runtime-init callback never takes the game down.
+            try
+            {
+                EnsureInstalled();
+            }
+            catch (Exception ex)
+            {
+                UnityEngine.Debug.LogException(ex);
+            }
         }
 
 #if UNITY_EDITOR
@@ -389,17 +398,61 @@ namespace Next.Tasks
                     return i;
                 }
             }
-            throw new InvalidOperationException("Target PlayerLoopSystem does not found. Type:" + systemType.FullName);
+            return -1;
         }
 
-        static void InsertLoop(PlayerLoopSystem[] copyList, Type loopType, bool injectOnFirst,
+        static int RequireLoopSystemIndex(PlayerLoopSystem[] playerLoopList, Type systemType)
+        {
+            var index = FindLoopSystemIndex(playerLoopList, systemType);
+            if (index < 0)
+            {
+                throw new InvalidOperationException("Target PlayerLoopSystem does not found. Type:" + systemType.FullName);
+            }
+            return index;
+        }
+
+        static void InsertLoop(PlayerLoopSystem[] copyList, int index, bool injectOnFirst,
             Type loopRunnerType, PlayerLoopTiming playerLoopTiming)
         {
-            var i = FindLoopSystemIndex(copyList, loopType);
             // Reuse the existing runner when re-initializing: replacing it would silently drop
             // everything already queued for that timing (domain-reload-disabled play mode re-entry).
             var runner = runners[(int)playerLoopTiming] ?? (runners[(int)playerLoopTiming] = new PlayerLoopRunner(playerLoopTiming));
-            copyList[i].subSystemList = InsertRunner(copyList[i], injectOnFirst, loopRunnerType, runner);
+            copyList[index].subSystemList = InsertRunner(copyList[index], injectOnFirst, loopRunnerType, runner);
+        }
+
+        /// <summary>
+        /// The header systems this library injects into. Missing any of them means the current loop
+        /// cannot carry our runners (a custom or trimmed loop); repairing is impossible, not just failed.
+        /// </summary>
+        static readonly Type[] RequiredHeaders =
+        {
+            typeof(PlayerLoopType.Update),
+            typeof(PlayerLoopType.FixedUpdate),
+            typeof(PlayerLoopType.PostLateUpdate),
+        };
+
+        /// <summary>Indexes of the required headers, or -1 in <paramref name="missing"/> when one is absent.</summary>
+        static bool TryResolveHeaderIndexes(PlayerLoopSystem loop, out int[] indexes, out Type missing)
+        {
+            indexes = new int[RequiredHeaders.Length];
+            missing = null;
+            var subs = loop.subSystemList;
+            if (subs == null)
+            {
+                missing = RequiredHeaders[0];
+                return false;
+            }
+            for (int i = 0; i < RequiredHeaders.Length; i++)
+            {
+                var index = FindLoopSystemIndex(subs, RequiredHeaders[i]);
+                if (index < 0)
+                {
+                    missing = RequiredHeaders[i];
+                    return false;
+                }
+                indexes[i] = index;
+            }
+            return true;
         }
 
         public static void Initialize(ref PlayerLoopSystem playerLoop)
@@ -411,27 +464,40 @@ namespace Next.Tasks
                 mainThreadId = Thread.CurrentThread.ManagedThreadId;
             }
 
+            // Resolve every header BEFORE touching `runners`. Inserting used to create a runner per
+            // timing and then throw on the next missing header, leaving `runners` half-populated while
+            // the loop was never installed: AddAction then accepted tasks into detached objects — the
+            // exact silent-pending failure this API exists to repair.
+            if (playerLoop.subSystemList == null)
+            {
+                throw new InvalidOperationException(
+                    "NextTask cannot inject its runners: the supplied player loop has no subsystems.");
+            }
+
+            var copyList = playerLoop.subSystemList.ToArray();
+            var updateIndex = RequireLoopSystemIndex(copyList, typeof(PlayerLoopType.Update));
+            var fixedIndex = RequireLoopSystemIndex(copyList, typeof(PlayerLoopType.FixedUpdate));
+            var postLateIndex = RequireLoopSystemIndex(copyList, typeof(PlayerLoopType.PostLateUpdate));
+
             if (runners == null)
             {
                 runners = new PlayerLoopRunner[4];
             }
 
-            var copyList = playerLoop.subSystemList.ToArray();
-
             // Update (runner first: runs before user Update scripts)
-            InsertLoop(copyList, typeof(PlayerLoopType.Update), true,
+            InsertLoop(copyList, updateIndex, true,
                 typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate), PlayerLoopTiming.Update);
 
             // FixedUpdate (at end: matches coroutine's WaitForFixedUpdate position)
-            InsertLoop(copyList, typeof(PlayerLoopType.FixedUpdate), false,
+            InsertLoop(copyList, fixedIndex, false,
                 typeof(NextTaskLoopRunners.NextTaskLoopRunnerFixedUpdate), PlayerLoopTiming.FixedUpdate);
 
             // PostLateUpdate
-            InsertLoop(copyList, typeof(PlayerLoopType.PostLateUpdate), false,
+            InsertLoop(copyList, postLateIndex, false,
                 typeof(NextTaskLoopRunners.NextTaskLoopRunnerPostLateUpdate), PlayerLoopTiming.PostLateUpdate);
 
             // LastPostLateUpdate (IL2CPP return-workaround continuation + WaitForEndOfFrame approximation)
-            InsertLoop(copyList, typeof(PlayerLoopType.PostLateUpdate), false,
+            InsertLoop(copyList, postLateIndex, false,
                 typeof(NextTaskLoopRunners.NextTaskLoopRunnerLastPostLateUpdate), PlayerLoopTiming.LastPostLateUpdate);
 
             playerLoop.subSystemList = copyList;
@@ -448,14 +514,29 @@ namespace Next.Tasks
 
         /// <summary>
         /// True when every runner this library injects is still present in the current player loop.
-        /// Cheap to call (no allocation); false means tasks would be queued into detached runners.
+        /// Our own scan does not allocate, but it reads the loop once via
+        /// <c>PlayerLoop.GetCurrentPlayerLoop()</c>, whose cost is the engine's (it marshals the native
+        /// tree) — call it for diagnostics and after loop rebuilds, not every frame.
+        /// Main-thread only, like the Unity API it reads.
         /// </summary>
-        public static bool IsInstalled => runners != null && IsTimingInstalled(PlayerLoopTiming.Update)
-            && IsTimingInstalled(PlayerLoopTiming.FixedUpdate)
-            && IsTimingInstalled(PlayerLoopTiming.PostLateUpdate)
-            && IsTimingInstalled(PlayerLoopTiming.LastPostLateUpdate);
+        public static bool IsInstalled
+        {
+            get
+            {
+                if (runners == null) return false;
+                var loop = PlayerLoop.GetCurrentPlayerLoop();
+                for (int i = 0; i < RunnerTypes.Length; i++)
+                {
+                    if (!ContainsRunner(loop, RunnerTypes[i])) return false;
+                }
+                return true;
+            }
+        }
 
-        /// <summary>True when the runner for <paramref name="timing"/> is present in the current loop.</summary>
+        /// <summary>
+        /// True when the runner for <paramref name="timing"/> is present in the current loop. Reads the
+        /// loop once. Main-thread only.
+        /// </summary>
         public static bool IsTimingInstalled(PlayerLoopTiming timing)
         {
             var index = (int)timing;
@@ -466,15 +547,40 @@ namespace Next.Tasks
         /// <summary>
         /// Re-attach the runners if the current loop no longer contains them, keeping the runner
         /// instances (and therefore everything already queued) intact. Returns true when it had to
-        /// act, false when the loop was already healthy. Idempotent.
+        /// act, false when the loop was already healthy <b>or cannot carry our runners at all</b> (a
+        /// custom/trimmed loop without the standard headers): in that case nothing is modified, so a
+        /// failed repair cannot leave the library half-initialized. Idempotent. Main-thread only.
         /// </summary>
         public static bool EnsureInstalled()
         {
             if (IsInstalled) return false;
+
             var loop = PlayerLoop.GetCurrentPlayerLoop();
+            if (!TryResolveHeaderIndexes(loop, out _, out var missing))
+            {
+                // Repairing is impossible, not merely unsuccessful. Do not touch runners: creating them
+                // here would make AddAction accept work into a runner no loop will ever pump.
+                lastUnrepairableHeader = missing;
+                return false;
+            }
+            lastUnrepairableHeader = null;
+
             Initialize(ref loop);
+
+            // A repair means the loop is usable again; exceptions published while it was detached were
+            // kept in the scheduler queue with a failed drain schedule, so retry that now instead of
+            // waiting for the next unrelated publish.
+            NextTaskScheduler.RetryPendingUnobserved();
             return true;
         }
+
+        static Type lastUnrepairableHeader;
+
+        /// <summary>
+        /// The header type that prevented the last <see cref="EnsureInstalled"/> repair, or null when
+        /// the loop was healthy or repairable. Diagnostic only.
+        /// </summary>
+        public static Type LastUnrepairableHeader => lastUnrepairableHeader;
 
         static bool ContainsRunner(PlayerLoopSystem system, Type runnerType)
         {

@@ -17,7 +17,8 @@ Status: implemented
 把“怎么处理败者结果”变成一个显式策略，默认保持历史行为：
 
 1. `NextTaskScheduler.LoserFaultPolicy`（`Ignore` / `Count` / `Publish`），默认 `Ignore`。
-2. `Ignore`：一次 `enum` 比较后直接返回，不计数、不入队、不分配——败者路径不进热成本。
+2. `Ignore`：只做一次 `enum` 比较后返回，不计数、不入队、不分配。相对没有诊断的版本，每次败者消费仍多一次
+   `GetStatus`——那是“先判状态再消费”的代价，用来让陈旧句柄保持静默，不能宣称零增量。
 3. `Count`：`LoserFaultCount` 加一，记录 `LastLoserFaultType`（存 `Type`，不分配），不发布。
 4. `Publish`：在计数之外，把异常交给既有的 `NextTaskScheduler.UnobservedTaskException` 通道，
    由它按既有规则在 player loop 上发布（并沿用 `PropagateOperationCanceledException` 的 OCE 过滤）。
@@ -40,12 +41,15 @@ Status: implemented
 
 ## 后果
 
-- `NextTaskScheduler` 多一个可写属性、两个计数器与一个只读类型字段；`Ignore` 模式下败者路径只多一次
-  `enum` 比较。
+- `NextTaskScheduler` 多一个可写属性、两个计数器与一个只读类型字段。策略与类型字段用 volatile 存取：
+  组合器的完成回调可能跑在后台线程上，普通 auto-property 无法保证可见性。
 - 发布是**延迟**的（走 player loop 的 drain 队列），与既有的未观察异常行为一致：同一 tick 内不会同步
   回调用户处理器。
 - 败者取消不计入故障计数，也不发布——这条边界写进了文档，`Count`/`Publish` 都不例外。
 - 执行者：`src/NextTask.NetCoreTests/Tests.Diagnostics.cs`（三档策略、类型记录、胜者结果不受影响、
-  败者确实被消费、OCE 归取消、处理器不会同步触发）。
+  败者确实被消费、OCE 归取消、“完成调用内不发布”与“一个 pump 后恰好一次”）。
+- 已知分类窗口：`ConsumeQuietly` 先读状态再消费，两次之间若另一个消费者重置了该子任务，`GetResult` 的
+  token-mismatch 会被当成业务故障上报。该用法本身违反单次消费契约，未加字符串判断去兜（不值得为违规用法
+  引入脆弱分支）。
 - 与 [组合器改成池化订阅节点](2026-10-22-pooled-combiner-nodes.md) 的关系：那条决定了“败者必须被消费”，
   这条决定“消费时看到故障怎么办”。两条都活跃，互不取代。

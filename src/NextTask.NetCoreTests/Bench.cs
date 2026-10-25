@@ -213,7 +213,7 @@ static class Bench
             {
                 YieldLoopAsync(count).Forget();
                 HostLoop.Pump(count + 8);
-            });
+            }, maxBytesPerOp: 0);
         }
 
         {
@@ -247,7 +247,7 @@ static class Bench
             Measure("whenall: 10k x 2-ary", count, () =>
             {
                 for (int i = 0; i < count; i++) WhenAll2Async().GetAwaiter().GetResult();
-            });
+            }, maxBytesPerOp: 0);
         }
 
         {
@@ -255,7 +255,7 @@ static class Bench
             Measure("whenall: 10k x 3-ary", count, () =>
             {
                 for (int i = 0; i < count; i++) WhenAll3Async().GetAwaiter().GetResult();
-            });
+            }, maxBytesPerOp: 0);
         }
 
         {
@@ -263,7 +263,7 @@ static class Bench
             Measure("whenall: 10k x 4-ary", count, () =>
             {
                 for (int i = 0; i < count; i++) WhenAll4Async().GetAwaiter().GetResult();
-            });
+            }, maxBytesPerOp: 0);
         }
 
         {
@@ -271,7 +271,7 @@ static class Bench
             Measure("whenany: 10k x 2-ary", count, () =>
             {
                 for (int i = 0; i < count; i++) WhenAny2Async().GetAwaiter().GetResult();
-            });
+            }, maxBytesPerOp: 0);
         }
 
         // The array shapes are measured over a PRE-ALLOCATED task buffer, filled in place each

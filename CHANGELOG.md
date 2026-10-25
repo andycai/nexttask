@@ -50,7 +50,15 @@
   trace anywhere. `NextTaskScheduler.LoserFaultPolicy` now selects `Ignore` (default, unchanged and
   zero-cost), `Count` (counters plus the last fault type) or `Publish` (route to
   `UnobservedTaskException`). Cancellations are counted separately and are never published, including
-  an `OperationCanceledException` passed to `TrySetException`.
+  an `OperationCanceledException` passed to `TrySetException`. `Ignore` keeps the loser path free of
+  counting/queueing/allocation, but adds one `GetStatus` per loser consumption so that a stale handle
+  stays silent.
+- `scripts/bench.sh` now carries explicit zero-allocation budgets for `yield` and `whenall` 2/3/4-ary; they
+  were reported as 0 B/op but a regression could not turn the benchmark red.
+- `EnsureInstalled()` reports an unrepairable loop (one without the standard headers) instead of
+  throwing, and validates every header before creating any runner: a failed repair used to leave
+  `runners` half-populated, after which `AddAction` silently accepted tasks into detached objects. It
+  also retries the unobserved-exception drain after a successful repair.
 - Replacing the player loop (`SetPlayerLoop`, exiting play mode, an ECS framework) detached every
   injected runner while `runners` stayed non-null, and `Init()` treated that static array as proof of
   health. Tasks created afterwards were queued into objects nobody pumped and stayed pending forever

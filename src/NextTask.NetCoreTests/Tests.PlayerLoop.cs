@@ -83,6 +83,53 @@ static partial class Tests
             CheckTrackerDrained("loop ownership: the repair leaves no tracker residue");
         }
 
+        // 72b. A loop that cannot carry our runners at all (custom/trimmed tree without the standard
+        //      headers) must be reported, not thrown at: EnsureInstalled is called from Init(), so an
+        //      exception here lands in a runtime-init callback. It also must not create runners on the
+        //      way out, otherwise AddAction silently accepts work nobody will pump — the very failure
+        //      this API repairs.
+        {
+            var original = PlayerLoop.GetCurrentPlayerLoop();
+            try
+            {
+                var custom = PlayerLoop.CreateDefault();
+                custom.subSystemList = new[] { custom.subSystemList[0] }; // keep Initialization only
+                PlayerLoop.SetPlayerLoop(custom);
+
+                EnsureInstalledThrew = false;
+                bool repaired;
+                try { repaired = PlayerLoopHelper.EnsureInstalled(); }
+                catch (Exception) { EnsureInstalledThrew = true; repaired = true; }
+
+                Check(!EnsureInstalledThrew,
+                    "loop ownership: an unrepairable loop is reported, not thrown at");
+                Check(!repaired, "loop ownership: an unrepairable loop reports false");
+                Check(PlayerLoopHelper.LastUnrepairableHeader == typeof(UnityEngine.PlayerLoop.Update),
+                    $"loop ownership: the missing header is named (got {PlayerLoopHelper.LastUnrepairableHeader?.Name ?? "none"})");
+                Check(!PlayerLoopHelper.IsInstalled,
+                    "loop ownership: a failed repair does not claim to be installed");
+
+                // The decisive assertion: the healthy loop is still recognized afterwards. If the failed
+                // attempt had created runners early, the library would consider itself installed while
+                // the loop carried nothing.
+                PlayerLoop.SetPlayerLoop(original);
+                Check(PlayerLoopHelper.IsInstalled,
+                    "loop ownership: restoring the healthy loop is recognized after an unrepairable attempt");
+                Check(!PlayerLoopHelper.EnsureInstalled(),
+                    "loop ownership: the restored loop needs no repair");
+                var after = NextTask.DelayFrame(1);
+                HostLoop.Pump(2);
+                Check(after.Status == NextTaskStatus.Succeeded,
+                    $"loop ownership: tasks run again after the recovered repair (got {after.Status})");
+                after.GetAwaiter().GetResult();
+            }
+            finally
+            {
+                PlayerLoop.SetPlayerLoop(original);
+                PlayerLoopHelper.EnsureInstalled();
+            }
+        }
+
         // 73. Timings are checked one by one: a partial third-party injection that keeps Update but
         //     drops PostLateUpdate is still a broken loop, and the diagnostic must name the missing one.
         {
@@ -111,6 +158,8 @@ static partial class Tests
 
         return failures;
     }
+
+    static bool EnsureInstalledThrew;
 
     /// <summary>Remove one runner system from a copy of the loop, keeping every other entry.</summary>
     static PlayerLoopSystem StripRunner(PlayerLoopSystem loop, Type runnerType)

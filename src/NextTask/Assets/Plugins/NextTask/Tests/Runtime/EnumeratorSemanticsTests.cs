@@ -164,15 +164,23 @@ namespace Next.Task.Tests
             var request = Resources.LoadAsync<TextAsset>("nexttask-async-probe");
             var resumptions = 0;
             var doneAtResume = false;
+            var pendingAtYield = false;
             var frames = -1;
 
-            yield return MeasureOurFrames(AsyncOperationBody(request, () => { resumptions++; doneAtResume = request.isDone; }),
+            yield return MeasureOurFrames(
+                AsyncOperationBody(request, () => { resumptions++; doneAtResume = request.isDone; },
+                    () => pendingAtYield = !request.isDone),
                 f => frames = f);
 
-            Debug.Log($"MEASURED async operation: frames={frames} resumptions={resumptions}");
+            // A 13-byte TextAsset is often already loaded by the time our first MoveNext runs (one frame
+            // after the request), so this test cannot claim the polling branch. Say which branch ran and
+            // assert the appropriate shape; the continuous-polling branch is pinned deterministically by
+            // the host suite (Tests.UnityAwaiters.cs), where the stub keeps the operation pending.
+            Debug.Log($"MEASURED async operation: frames={frames} resumptions={resumptions} pendingAtYield={pendingAtYield}");
             Assert.AreEqual(1, resumptions, "yielding an AsyncOperation must resume exactly once");
             Assert.IsTrue(doneAtResume, "the coroutine resumes only after the operation reports isDone");
             Assert.GreaterOrEqual(frames, 2, "an AsyncOperation yield is not the yielding frame");
+            if (pendingAtYield) Assert.GreaterOrEqual(frames, 3, "a pending operation must be polled, not parked one tick");
             Assert.IsNotNull(request.asset, "the loaded asset is available after the yield");
         }
 
@@ -301,8 +309,9 @@ namespace Next.Task.Tests
             yield return new WaitForFixedUpdate();
         }
 
-        static IEnumerator AsyncOperationBody(AsyncOperation operation, Action onResumed)
+        static IEnumerator AsyncOperationBody(AsyncOperation operation, Action onResumed, Action onYield)
         {
+            onYield();
             yield return operation;
             onResumed();
         }

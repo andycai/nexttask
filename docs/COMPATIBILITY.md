@@ -77,6 +77,9 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - `猜测`：它与 Unity 原生 `WaitForEndOfFrame`（真正在渲染/呈现之后）在截屏时序上**可能不等价**。
 - 证实或推翻方式：在目标 Unity 版本下用 PlayMode 做截屏前后对比，或对比两者的回调帧序号。
 - 在该验证完成之前，不承诺与原生 `WaitForEndOfFrame` 等价。
+- `AsyncOperation` 的“已完成仍占一个 tick”由宿主用例钉住（`pumps == 2`）；**没有**把同一条 body 交给
+  Unity 自身 `StartCoroutine` 做过逐帧基线，因此“与 Unity 一致”目前是 `推断`（依据是引擎对未就绪 yield
+  的通用语义），不是实测。
 
 可选路径（都还没实现，需要目标 Unity 版本实测后决定）：Unity 2023.1+ 的 `Awaitable.EndOfFrameAsync`；
 或在旧版本提供一个明确的 MonoBehaviour 协程执行器，由调用方显式选择“真协程时序”。
@@ -148,7 +151,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 253 项检查（222 PASS + 31 SKIP）、tracker 构建 254 项（252 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 253 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
+`实测`（候选 `5a1cb3f7`）：`./scripts/verify.sh il2cpp` 全绿——默认构建 304 项检查（271 PASS + 33 SKIP）、tracker 构建 305 项（303 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 304 项，外加独立进程的未初始化探针 1 项。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 22 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
 
 ### 池化生命周期（租约、代际、重入）
 
@@ -161,7 +164,8 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 | 组合器（2/3/4 元与数组 `WhenAll`/`WhenAny`） | 单调代际 + 活动回调计数 | 上一租户的迟到回调、回调栈内重入重租、结算后不消费子任务 | 跨线程完成（见下）；回池推迟的回调栈内，重复 `GetResult` 会重复交付（回调退出后恢复） |
 
 败者（结算后仍在运行的子任务）被消费时，其结果默认丢弃（`LoserFaultPolicy.Ignore`，历史行为，零成本）；
-`Count` / `Publish` 可把故障变成计数或 `UnobservedTaskException`，取消只计数、永不发布。见
+`Count` / `Publish` 可把故障变成计数或 `UnobservedTaskException`，取消只计数、永不发布。`Ignore` 不计数、
+不入队、不分配，但相对未做诊断的版本，每次败者消费多一次 `GetStatus`（`ConsumeQuietly` 先判定状态再消费）。见
 `docs/USAGE.md` 的组合器章节与宿主 `Tests.Diagnostics.cs`。
 
 `实测` 的回归在 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 租约与回收、2/3 元 `WhenAll` 跨租户、故障后 drain、`WhenAny` 回调内重入、协程异常重入、`Dispose` 抛错仍取消。跑 `./scripts/verify.sh il2cpp` 复验。

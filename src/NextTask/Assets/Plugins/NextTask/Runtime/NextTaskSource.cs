@@ -116,12 +116,22 @@ namespace Next.Tasks
 
         public static bool PropagateOperationCanceledException = false;
 
+        static int loserFaultPolicy;
+
         /// <summary>
         /// How a settled combination treats a child that fails afterwards (a losing <c>WhenAny</c>
-        /// branch, a sibling of a faulted <c>WhenAll</c>). Default <see cref="LoserFaultPolicy.Ignore"/>:
-        /// the documented behaviour, and the only mode that costs nothing on the loser path.
+        /// branch, a sibling of a faulted <c>WhenAll</c>). Default <see cref="LoserFaultPolicy.Ignore"/>,
+        /// which keeps the historical silence.
         /// </summary>
-        public static LoserFaultPolicy LoserFaultPolicy { get; set; }
+        /// <remarks>
+        /// Read on whichever thread completes the child, so it is stored volatile. Set it once during
+        /// startup (main thread); changing it mid-flight is allowed but visible with a delay.
+        /// </remarks>
+        public static LoserFaultPolicy LoserFaultPolicy
+        {
+            get => (LoserFaultPolicy)Volatile.Read(ref loserFaultPolicy);
+            set => Volatile.Write(ref loserFaultPolicy, (int)value);
+        }
 
         static long loserFaults;
         static long loserCancellations;
@@ -132,15 +142,20 @@ namespace Next.Tasks
         /// <summary>Losers whose cancellation was observed after settlement. Zero unless the policy counts.</summary>
         public static long LoserCancellationCount => Interlocked.Read(ref loserCancellations);
 
-        /// <summary>Type of the most recent loser fault, or null. Set only when the policy counts.</summary>
-        public static Type LastLoserFaultType { get; private set; }
+        static Type lastLoserFaultType;
+
+        /// <summary>
+        /// Type of the most recent loser fault, or null. Set only when the policy counts. Volatile for
+        /// the same reason as the policy: the completion may run on a background thread.
+        /// </summary>
+        public static Type LastLoserFaultType => Volatile.Read(ref lastLoserFaultType);
 
         /// <summary>Reset the loser counters (telemetry snapshots, tests).</summary>
         public static void ResetLoserCounters()
         {
             Interlocked.Exchange(ref loserFaults, 0);
             Interlocked.Exchange(ref loserCancellations, 0);
-            LastLoserFaultType = null;
+            Volatile.Write(ref lastLoserFaultType, null);
         }
 
         /// <summary>
@@ -154,7 +169,7 @@ namespace Next.Tasks
             if (policy == LoserFaultPolicy.Ignore || ex == null) return;
 
             Interlocked.Increment(ref loserFaults);
-            LastLoserFaultType = ex.GetType();
+            Volatile.Write(ref lastLoserFaultType, ex.GetType());
             if (policy == LoserFaultPolicy.Publish) PublishUnobservedTaskException(ex);
         }
 
@@ -191,6 +206,15 @@ namespace Next.Tasks
                 // No player loop (not initialized): keep the exception queued. A later publish retries.
                 Volatile.Write(ref drainScheduled, 0);
             }
+        }
+
+        /// <summary>
+        /// Re-arm the drain. A publish made while no player loop was installed schedules nothing and
+        /// would otherwise wait for the next unrelated publish, i.e. possibly forever.
+        /// </summary>
+        internal static void RetryPendingUnobserved()
+        {
+            ScheduleDrain();
         }
 
         static void Drain()
