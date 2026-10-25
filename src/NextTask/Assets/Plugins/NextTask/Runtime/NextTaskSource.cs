@@ -388,6 +388,8 @@ namespace Next.Tasks
 
         public bool MoveNext()
         {
+            if (BeforeMoveNext()) return false;
+
             if (cancellationToken.IsCancellationRequested)
             {
                 // Teardown runs user code (an enumerator's Dispose/finally). It must not be able to
@@ -404,13 +406,29 @@ namespace Next.Tasks
                 core.TrySetCanceled(cancellationToken);
                 return false;
             }
-            return MoveNextCore();
+
+            var keep = MoveNextCore();
+            if (keep) AfterKeep();
+            return keep;
         }
 
         // Hook for promises whose source needs active teardown on cancel (e.g. stop + dispose an
         // IEnumerator). Cancellation is deliberately observed before MoveNextCore: once the caller
         // gave up we must not run another step of user code.
         protected virtual void OnCancellationRequested() { }
+
+        /// <summary>
+        /// Runs before the cancellation check. Return true to drop this loop entry without moving the
+        /// task. A promise that was completed by another runner can use this to drain the return that
+        /// must wait for the runner to release it.
+        /// </summary>
+        protected virtual bool BeforeMoveNext() => false;
+
+        /// <summary>Called when the runner keeps this item for another tick.</summary>
+        protected virtual void AfterKeep() { }
+
+        /// <summary>Return true to keep the promise out of the pool until its loop entries are gone.</summary>
+        protected virtual bool DeferReturn(short token) => false;
 
         public void GetResult(short token)
         {
@@ -458,6 +476,17 @@ namespace Next.Tasks
         bool TryReturn(short token)
         {
             if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
+            if (DeferReturn(token)) return false;
+            return ReturnToPool(token);
+        }
+
+        /// <summary>
+        /// Reset and push. Also used by a deferred return once the runner has released the promise; the
+        /// pool must never contain an instance that is still registered on a runner.
+        /// </summary>
+        protected bool ReturnToPool(short token)
+        {
+            if (token != core.Version) return false;
             TaskTracker.RemoveTracking(this);
             core.Reset();
             ResetState();

@@ -254,12 +254,21 @@ namespace Next.Tasks
             // node that fires after a cancel or a re-rent is a no-op instead of driving a new tenant.
             int epoch;
 
+            // A promise completed by the fixed node is still registered on the Update runner until that
+            // runner calls MoveNext again. Pooling it before then would let the next rental add a second
+            // Update entry (two steps per frame) and let the stale entry touch a reset core. The return
+            // therefore waits for every Update entry to be consumed.
+            int updateEntries;
+            bool returnRequested;
+            short pendingReturnToken;
+
             public static INextTaskSource Create(IEnumerator enumerator, CancellationToken cancellationToken, out short token)
             {
                 var result = Rent();
                 result.stack[0] = enumerator;
                 result.depth = 1;
                 result.cancellationToken = cancellationToken;
+                result.updateEntries = 1;
                 PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, result);
                 token = result.core.Version;
                 return result;
@@ -270,6 +279,32 @@ namespace Next.Tasks
             // coroutine. The whole stack is unwound innermost-first, the way Unity stops a coroutine, so
             // every level's `finally` blocks run.
             protected override void OnCancellationRequested() => ReleaseStack(dispose: true);
+
+            protected override bool BeforeMoveNext()
+            {
+                if (updateEntries > 0) updateEntries--;
+
+                if (!returnRequested) return false;
+
+                // The fixed node already completed this tenant. Drain the deferred return once the last
+                // Update entry is gone; never look at the token, which may belong to an old rental.
+                if (updateEntries == 0)
+                {
+                    returnRequested = false;
+                    ReturnToPool(pendingReturnToken);
+                }
+                return true;
+            }
+
+            protected override void AfterKeep() => updateEntries++;
+
+            protected override bool DeferReturn(short token)
+            {
+                if (updateEntries == 0) return false;
+                pendingReturnToken = token;
+                returnRequested = true;
+                return true;
+            }
 
             protected override bool MoveNextCore()
             {
@@ -475,6 +510,9 @@ namespace Next.Tasks
             {
                 // A rented instance must never inherit the previous tenant's stack, wait or parked node.
                 unchecked { epoch++; }
+                updateEntries = 0;
+                returnRequested = false;
+                pendingReturnToken = 0;
                 ReleaseStack(dispose: false);
             }
 

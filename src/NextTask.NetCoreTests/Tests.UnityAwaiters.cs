@@ -160,6 +160,43 @@ static partial class Tests
             CheckTrackerDrained("fixed wait: the parked driver drains without a fixed step");
         }
 
+        // 47e. A promise completed by the fixed node is still registered on the Update runner. Until that
+        //      entry is consumed it must not be pooled: otherwise the next rental adds a second Update
+        //      entry and the coroutine advances twice per frame.
+        {
+            MarkTrackerBaseline();
+            fixedThenNullsSecond = default;
+            FixedThenNullsAsync().Forget();
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);
+            Check(fixedThenNullsSecond.Status == NextTaskStatus.Pending,
+                "fixed wait: the chained coroutine starts pending");
+            var pumps = PumpsToSettle(fixedThenNullsSecond);
+            Check(pumps == 4, $"fixed wait: the chained coroutine has exactly one Update entry (got {pumps} pumps for 3 nulls)");
+            fixedThenNullsSecond.GetAwaiter().GetResult();
+            CheckTrackerDrained("fixed wait: the chained coroutine drains");
+        }
+
+        // 47f. The stale Update entry of a promise completed by the fixed node must not touch the pooled
+        //      core: a stale canceled token used to write Canceled into it, so the next rental was born
+        //      Canceled and ran on after its awaiter had already given up.
+        {
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            ConsumeThenCancelAsync(cts).Forget();
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+
+            var next = ThreeNulls().WithCancellation(CancellationToken.None);
+            Check(next.Status == NextTaskStatus.Pending,
+                $"fixed wait: a stale entry must not poison the next rental (got {next.Status})");
+            var pumps = PumpsToSettle(next);
+            Check(pumps == 4, $"fixed wait: the next rental runs normally (got {pumps} pumps)");
+            next.GetAwaiter().GetResult();
+            CheckTrackerDrained("fixed wait: no pool poisoning and no tracker residue");
+        }
+
         // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently
         //     mistiming: the coroutine faults with NotSupportedException.
         {
@@ -347,6 +384,26 @@ static partial class Tests
             yield return new WaitForFixedUpdate();
             phases.Add(HostLoop.CurrentPhase);
         }
+    }
+
+    static NextTask fixedThenNullsSecond;
+
+    static async NextTaskVoid FixedThenNullsAsync()
+    {
+        await OneFixedTick();
+        // Runs inline in the fixed phase; the previous promise is still registered on Update.
+        fixedThenNullsSecond = ThreeNulls().WithCancellation(CancellationToken.None);
+    }
+
+    static async NextTaskVoid ConsumeThenCancelAsync(CancellationTokenSource cts)
+    {
+        await OneFixedTick().WithCancellation(cts.Token);
+        cts.Cancel();
+    }
+
+    static IEnumerator OneFixedTick()
+    {
+        yield return new WaitForFixedUpdate();
     }
 
     static IEnumerator DisposableFixedWait(List<string> log)
