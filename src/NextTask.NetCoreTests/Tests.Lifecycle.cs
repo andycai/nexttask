@@ -326,8 +326,8 @@ static partial class Tests
             PlayerLoopHelper.ClearTiming(PlayerLoopTiming.Update); // Run already no-op'd; Clear drops it
             HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);      // the node still fires and completes it
             task.GetAwaiter().GetResult();
-            // Two returns: the fixed-step node and the coroutine promise itself.
-            Check(TaskPool.PooledCount >= before + 2,
+            // Exactly two returns: the fixed-step node and the coroutine promise itself.
+            Check(TaskPool.PooledCount == before + 2,
                 $"teardown: real order - the node and the instance return to their pools (pool {before} -> {TaskPool.PooledCount})");
             CheckTrackerDrained("teardown: real order - no tracker residue");
 

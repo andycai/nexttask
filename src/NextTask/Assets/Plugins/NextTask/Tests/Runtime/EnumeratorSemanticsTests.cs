@@ -226,14 +226,21 @@ namespace Next.Task.Tests
 
         // ---- measurement helpers ----
 
-        const int SettleFrameBudget = 600;
+        // Budget in real time, not frames: a 50 ms game-time delay can take far more than a few hundred
+        // batchmode frames (each frame advances deltaTime by microseconds), so a frame-only budget fails
+        // a legitimate wait on a fast, non-rendering loop. A real hang still fails within seconds.
+        const int SettleFrameBudget = 100000;
+        const double SettleSecondsBudget = 5.0;
 
         /// <summary>Wait for a task, but fail the test instead of hanging the whole run if it never settles.</summary>
         static IEnumerator SettleOrFail(NextTask task, string what)
         {
+            var deadline = Time.realtimeSinceStartupAsDouble + SettleSecondsBudget;
             for (var frame = 0; frame < SettleFrameBudget; frame++)
             {
                 if (task.Status != NextTaskStatus.Pending) yield break;
+                if (Time.realtimeSinceStartupAsDouble > deadline)
+                    Assert.Fail($"{what} stayed pending for {SettleSecondsBudget}s ({frame} frames)");
                 yield return null;
             }
             Assert.Fail($"{what} stayed pending for {SettleFrameBudget} frames");

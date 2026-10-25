@@ -206,7 +206,7 @@ static partial class Tests
             CheckTrackerDrained("fixed wait: no pool poisoning and no tracker residue");
         }
 
-        // 47h. The epoch guard's real target: a stale node from a canceled wait must not drive a *new*
+        // 47g. The epoch guard's real target: a stale node from a canceled wait must not drive a *new*
         //      tenant that is parked on its own fixed wait. Without the epoch the stale node would resume
         //      the new coroutine one step early (two resumptions inside one fixed tick).
         {
@@ -231,6 +231,29 @@ static partial class Tests
             Check(phases.Count == 2, $"fixed wait: the new coroutine resumes once per fixed step (got {phases.Count})");
             next.GetAwaiter().GetResult();
             CheckTrackerDrained("fixed wait: the stale node and the new wait drain");
+        }
+
+        // 47h. A partial teardown that drops the fixed node (FixedUpdate cleared before its Run) must not
+        //      strand the promise: the node returns to its pool and the wait degrades to the Update
+        //      watchdog, so the coroutine resumes instead of hanging on a node that no longer exists.
+        {
+            MarkTrackerBaseline();
+            var task = OneFixedTickForTeardown().WithCancellation(CancellationToken.None);
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);          // parks on the fixed node
+
+            var before = TaskPool.PooledCount;
+            var dropped = PlayerLoopHelper.ClearTiming(PlayerLoopTiming.FixedUpdate);
+            Check(dropped >= 1, $"fixed wait: the node is dropped by a partial clear (got {dropped})");
+            Check(TaskPool.PooledCount == before + 1, "fixed wait: the dropped node returns to its pool");
+
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);          // the watchdog drives the degraded wait
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"fixed wait: a dropped node degrades to Update instead of hanging (got {task.Status})");
+            task.GetAwaiter().GetResult();
+            Check(TaskPool.PooledCount == before + 2, "fixed wait: the promise returns after the degraded resume");
+
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);
+            CheckTrackerDrained("fixed wait: the dropped node and the promise drain");
         }
 
         // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently

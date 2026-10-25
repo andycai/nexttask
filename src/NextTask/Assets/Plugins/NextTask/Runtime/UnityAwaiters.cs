@@ -385,6 +385,18 @@ namespace Next.Tasks
             /// a canceled or re-rented driver is ignored (epoch), and a canceled token is left to the
             /// Update watchdog so disposal never waits for physics.
             /// </summary>
+            /// <summary>
+            /// The fixed node was dropped by a teardown before the step arrived (partial clear). Degrade
+            /// the wait to the Update watchdog so the coroutine resumes instead of hanging on a node that
+            /// no longer exists. The product teardown runs FixedUpdate.Run before its Clear, so this path
+            /// is only reachable through a partial clear.
+            /// </summary>
+            void OnFixedStepDropped(int scheduledEpoch)
+            {
+                if (scheduledEpoch != epoch || waitKind != WaitKind.FixedStep) return;
+                waitKind = WaitKind.None;
+            }
+
             void OnFixedStep(int scheduledEpoch)
             {
                 if (scheduledEpoch != epoch || waitKind != WaitKind.FixedStep) return;
@@ -612,9 +624,12 @@ namespace Next.Tasks
                 {
                     if (!live) return;
                     live = false;
+                    var target = parent;
+                    var scheduledEpoch = epoch;
                     parent = null;
                     epoch = 0;
                     pool.TryPush(this);
+                    if (target != null) target.OnFixedStepDropped(scheduledEpoch);
                 }
 
                 public bool MoveNext()

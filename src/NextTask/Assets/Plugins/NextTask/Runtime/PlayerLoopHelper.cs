@@ -146,6 +146,11 @@ namespace Next.Tasks
             }
         }
 
+        /// <summary>
+        /// Drop queued items and notify those that implement <see cref="IPlayerLoopItemDropped"/>.
+        /// Product teardown calls Run() then Clear() for every timing (Update before FixedUpdate); a
+        /// partial clear of only FixedUpdate degrades a parked fixed wait to the Update watchdog.
+        /// </summary>
         public int Clear()
         {
             IPlayerLoopItem[] droppedItems;
@@ -212,6 +217,11 @@ namespace Next.Tasks
                 catch (Exception ex)
                 {
                     try { UnityEngine.Debug.LogException(ex); } catch { }
+#if NEXTTASK_TASK_TRACKING
+                    // Test build: a loop item that throws has stranded its task. Fail the run loudly
+                    // instead of leaving a task pending with only a log line.
+                    throw;
+#endif
                 }
             }
 
