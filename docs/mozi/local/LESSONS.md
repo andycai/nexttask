@@ -26,6 +26,8 @@
 
 - [2026-10-25｜缺陷] **阶段标记要对相位，取消不能依赖它：** `WaitForFixedUpdate` 在 Update 轮询按帧率跑、丢步；直接迁到 Fixed runner 又让取消依赖物理步 -> 池化固定步节点驱动、promise 留 Update 看门狗 ｜ 执行者: test
 
+- [2026-10-25｜缺陷] **命名空间别用 `Next.Task`：** 它让 `namespace Next.Tasks` 里的 `Task` 解析成同级命名空间而不是 BCL 类型（样例的 `Next.Task.Samples` 触发） -> 样例改为 `Next.Tasks.Samples`，新文件可写全限定名兜底 ｜ 执行者: type
+
 ## 什么时候写
 
 - 同一类错误在本项目出现第二次；一次性笔误与 3 个月内不会再遇到的事件不写，当场改正即可。

@@ -3,7 +3,7 @@ using System.Threading;
 using Next.Tasks;
 using UnityEngine;
 
-namespace Next.Task.Samples
+namespace Next.Tasks.Samples
 {
     /// <summary>
     /// The five things most callers need, in one file. Import this sample from the Package Manager,

@@ -42,6 +42,8 @@ Unity API，属于随机崩溃。
 ## 后果
 
 - 新增 `Runtime/NextTask.Threading.cs`（promise、awaitable、池化 work item、`TaskBridge`/`TaskBridge<T>`）。
+- 样例的命名空间从 `Next.Task.Samples` 改为 `Next.Tasks.Samples`：`Next.Task` 会让 `namespace Next.Tasks`
+  里的 `Task` 解析成同级命名空间而不是 BCL 类型（宿主工程把样例编进来时直接编译失败）。
 - 线程 hop 不是每帧零分配路径：每跳一个池化状态对象，`RunOnThreadPool` 一次闭包分配；不加入 bench 的
   零分配预算。
 - 回归执行者：宿主 `Tests.Threading.cs`（worker→main、pool→main 往返、值/异常/取消、`AsNextTask` 两个

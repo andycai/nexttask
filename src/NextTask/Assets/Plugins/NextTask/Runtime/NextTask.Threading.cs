@@ -160,7 +160,7 @@ namespace Next.Tasks
         /// Bridge a BCL Task into a NextTask. By default the continuation is posted to the main thread, so
         /// awaiting it keeps Unity code on the main thread; pass false to continue on the completing thread.
         /// </summary>
-        public static NextTask AsNextTask(this System.Threading.Tasks.Task task, bool continueOnMainThread = true)
+        public static NextTask AsNextTask(this Task task, bool continueOnMainThread = true)
         {
             if (task == null) throw new ArgumentNullException(nameof(task));
             var source = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
@@ -189,7 +189,7 @@ namespace Next.Tasks
 
         readonly Action run;
         readonly Action complete;
-        System.Threading.Tasks.Task task;
+        Task task;
         AutoResetNextTaskCompletionSource<AsyncUnit> source;
         bool mainThread;
 
@@ -199,7 +199,7 @@ namespace Next.Tasks
             complete = Complete;
         }
 
-        public static TaskBridge Rent(System.Threading.Tasks.Task task, AutoResetNextTaskCompletionSource<AsyncUnit> source, bool mainThread)
+        public static TaskBridge Rent(Task task, AutoResetNextTaskCompletionSource<AsyncUnit> source, bool mainThread)
         {
             if (!poolRegistered)
             {
