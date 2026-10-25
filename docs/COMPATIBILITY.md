@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 23 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 25 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -156,7 +156,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 330 项检查（292 PASS + 38 SKIP）、tracker 构建 331 项（329 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 330 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 23 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照，以及 `await` 后固定相位断言）。
+`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 367 项检查（321 PASS + 46 SKIP）、tracker 构建 368 项（366 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 367 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 25 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照、`await` 后固定相位断言，以及 worker→main / pool→main 两个线程 hop）。
 
 ### 池化生命周期（租约、代际、重入）
 
@@ -178,6 +178,16 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 **不在承诺内**：在非主线程完成 `AutoResetNextTaskCompletionSource` 会让续体在该线程执行（库不做线程编组）；`await IEnumerator` 仍不是完整协程替代——`AsyncOperation` 家族与下文列出的指令之外，
 任何未识别的 `YieldInstruction` 抛 `NotSupportedException`。
+
+### 线程与调度
+
+- `SwitchToMainThread` 从任意线程入队（`PlayerLoopHelper.AddAction` 用锁），继续体在 player loop 上执行；
+  主线程调用也会排到下一个 tick，取消在 tick 上观察。
+- `SwitchToThreadPool` / `RunOnThreadPool` 的继续体在 .NET 线程池上；池线程里不得调用 Unity API。
+  `RunOnThreadPool` 的 token 只在动作开始前生效（开始后无法停止）。
+- `Task.AsNextTask()` 默认把源完成投回主线程（`AddContinuation`），`false` 时留在完成线程；`.NET Task`
+  的异常/取消原样传递（`faulted` / `Canceled`）。
+- 线程 hop 每跳使用一个池化状态对象；`RunOnThreadPool` 另有一次闭包分配，不属于每帧零分配路径。
 
 ### 取消时序
 

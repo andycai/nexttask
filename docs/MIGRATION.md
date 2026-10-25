@@ -20,7 +20,10 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | `WaitForFixedUpdate` 按固定步长驱动（取消不依赖固定步）；`WaitForEndOfFrame` 是近似，见[已知限制](#已知限制) |
 | `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
 | `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
-| `UniTask.SwitchToThreadPool/MainThread`、`Run` | **不存在** | 纯主线程模型，见下 |
+| `UniTask.SwitchToThreadPool/MainThread` | `SwitchToThreadPool()` / `SwitchToMainThread(timing, ct)` | `SwitchToMainThread` 至少占一个 tick，从任意线程可调用 |
+| `UniTask.RunOnThreadPool` | `RunOnThreadPool(Action/Func, ct)` | 续体在池线程；回到 Unity 前要 `SwitchToMainThread` |
+| `UniTask.Run` | **不存在** | 带捕获上下文的 Run 不在范围内 |
+| `Task.AsUniTask` | `Task.AsNextTask(continueOnMainThread = true)` | 默认回主线程；`false` 留在完成线程 |
 | `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 版；池化 `Create()` + 非池化 `CreateUnpooled()`（回调可能活过任务时用后者） |
 | `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
 | `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
@@ -58,7 +61,6 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 
 明确不做，不要指望后续补上（`README` 的"不做"一节是同一份清单）：
 
-- 线程池、线程切换：`SwitchToThreadPool`、`Run`、`SwitchToMainThread`
 - async LINQ（`UniTaskAsyncEnumerable` 全家族）
 - Channel（`Channel`/`ChannelReader`/`ChannelWriter`）
 - Triggers（`GetCancellationTokenOnDestroy` 之外的生命周期触发器）
@@ -68,14 +70,26 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 
 ## 线程模型
 
-单线程，全部在 Unity 主线程上：`Initialize()` 记录主线程 id，所有续体由注入的 `PlayerLoopSystem`
-在 `Update`/`FixedUpdate`/`PostLateUpdate`/`LastPostLateUpdate` 阶段泵出。
+默认在 Unity 主线程：`Initialize()` 记录主线程 id，普通续体由注入的 `PlayerLoopSystem` 在
+`Update`/`FixedUpdate`/`PostLateUpdate`/`LastPostLateUpdate` 阶段泵出。离开主线程要显式 hop：
 
-- 没有锁竞争，也没有线程安全承诺：**不要把 `NextTask` 跨线程传递**。
+```csharp
+await NextTask.SwitchToThreadPool();            // 之后在线程池上继续
+var data = HeavyParse(bytes);
+await NextTask.SwitchToMainThread();            // 回到 player loop，再碰 Unity API
+text.text = data;
+
+await NextTask.RunOnThreadPool(() => File.WriteAllBytes(path, bytes)); // 一段工作交给池
+var loaded = await Task.Run(() => Load(path)).AsNextTask();           // BCL Task 默认回主线程
+```
+
 - **回调线程就是恢复线程**：在工作线程里调用 `AutoResetNextTaskCompletionSource.TrySetResult`，会让
-  `await` 之后的代码在该工作线程继续执行（不会自动回主线程）。库不做线程编组，也没有
-  `SwitchToMainThread`；从网络/线程池完成的任务，必须先 `Post` 回主线程再完成 source，或把结果交给
-  主线程队列。
+  `await` 之后的代码在该工作线程继续执行（不会自动回主线程）。要么先 `await NextTask.SwitchToMainThread()`，
+  要么用 `Task.AsNextTask()` 的默认主线程续体。
+- `SwitchToMainThread` 从任意线程调用都安全（promise 入队走锁），且**至少占一个 tick**；在主线程调用也一样，
+  这样时序可预测。
+- `RunOnThreadPool` / `Task.AsNextTask(continueOnMainThread: false)` 的续体在池线程上；`NextTaskScheduler`、
+  `TaskPool`、`TaskTracker` 的读写仍是主线程/线程安全的既有约束。
 - `TaskPool`、`TaskTracker`、统计计数都只在主线程读写。
 - 例外：`NextTaskScheduler.UnobservedTaskException` 的上报时机在 player loop 上
   （不是 finalizer 线程，见 `docs/COMPATIBILITY.md`）。

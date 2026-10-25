@@ -16,11 +16,15 @@
 | 延时/节拍 | `Runtime/NextTask.Delay.cs` | `Yield` / `YieldAwaitable` / `NextFrame` / `Delay`（ignoreTimeScale）/ `DelayFrame` / `WaitUntil` / `WaitForEndOfFrame` / `WaitForFixedUpdate` |
 | 组合 | `Runtime/NextTask.WhenAll.cs`、`Runtime/NextTask.Combine*.cs` | `WhenAll` / `WhenAny`：params + IEnumerable + 异构 2/3/4 元；全部走池化组合器 + 池化订阅节点 |
 | 取消 | `Runtime/CancellationTokenExtensions.cs` | `GetCancellationTokenOnDestroy(GameObject/Component)`（自建 hook 组件，不依赖 Unity 版本 API） |
+| 线程 | `Runtime/NextTask.Threading.cs` | `SwitchToMainThread`（任意线程 → 主线程 player loop）、`SwitchToThreadPool`、`RunOnThreadPool(Action/Func)`、`Task.AsNextTask`（默认回主线程） |
 | 诊断 | `Runtime/Internal/TaskTracker.cs` + `Editor/TaskTrackerWindow.cs` | Editor 窗口：挂起任务数/列表（弱引用，不泄漏），`Window/NextTask/Task Tracker` |
 
 ## 不做（明确排除）
 
-async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressables 集成、`UniTask.Run`/线程池、SynchronizationContext 泵、`ToUniTask`（仅保留 struct awaiter）、`Preserve`、进度回调（IProgress）。
+async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressables 集成、`UniTask.Run`（带捕获上下文的
+Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Preserve`、进度回调（IProgress）。
+
+线程派发是显式的：`SwitchToMainThread` / `SwitchToThreadPool` / `RunOnThreadPool` / `Task.AsNextTask`（见下）。
 
 `WithCancellation` / `SuppressCancellationThrow` / `WaitUntil<T>(state, predicate)` 已在阶段 D 实现，不在排除之列。
 
@@ -28,6 +32,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 
 - **零分配**：`await NextTask.Yield()` 走 `YieldAwaitable`（continuation 直入 runner），状态机 runner / promise / PooledDelegate 全部池化；实测 10 万次 await 0 字节（见验收）。
 - **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。**唯一例外**：组合器在结算回调的调用栈内把回池推迟到回调退出，这段时间里对同一任务再 `GetResult` 会重复交付同一个结果；回调返回后恢复抛异常。正常 `await` 流不会进入这个窗口。
+- **线程**：默认仍在主线程；需要离开时用显式的 hop——`await NextTask.SwitchToThreadPool()` 之后代码在线程池上继续，`await NextTask.RunOnThreadPool(() => ...)` 把一段工作交给池，`await NextTask.SwitchToMainThread()` 回到 player loop。`Task.AsNextTask()` 默认把续体投回主线程（`continueOnMainThread: false` 留在完成线程）。`SwitchToMainThread` 从任意线程调用都安全，且至少占一个 player-loop tick。
 - **池化生命周期**：每个池化对象在被外部引用时都带租约/代际——`AutoResetNextTaskCompletionSource`（producer 租约，`CreateUnpooled` 给活过任务的回调）、`AsyncUnitSource`（wrapper 自有租约，不借 inner 的 token）、组合器（单调代际 + 活动回调计数，回调执行期间不回池）。订阅型组合器在结算后仍会消费每个子任务；回调里同步创建的新组合不会复用调用栈上的实例。测试见 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`。
 - **pending 不被消费**：对未完成的任务调 `GetResult()`（即 `GetAwaiter().GetResult()`）抛 `InvalidOperationException`，且**不**归还对象池——活跃 promise 的 token 保持有效，任务照常完成，池里也不会出现被后续租用者复写的实例。
 - **取消**：promise 在每次 player loop tick 轮询 token；已取消的 token 创建任务 → 下一 tick 抛 `OperationCanceledException`（无同步短路）。

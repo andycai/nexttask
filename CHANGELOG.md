@@ -136,6 +136,11 @@
 
 ### Added
 
+- Thread dispatch, explicit and testable: `NextTask.SwitchToMainThread` (safe from any thread, at least one
+  player-loop tick), `NextTask.SwitchToThreadPool`, `NextTask.RunOnThreadPool(Action/Func, ct)`, and
+  `Task.AsNextTask(continueOnMainThread = true)` (a BCL Task bridge that posts its completion to the main
+  thread by default; `false` stays on the completing thread). Faults and cancellation map unchanged. Host
+  and PlayMode tests pin both hops; the hops are not part of the zero-allocation budget.
 - `AutoResetNextTaskCompletionSource<T>.CreateUnpooled()`: a source that is never re-rented, for
   callback bridges whose producer handle can outlive the task.
 - `Tests.Lifecycle.cs`: regressions for stale producers, cross-tenant combiners, fault-path drain,
