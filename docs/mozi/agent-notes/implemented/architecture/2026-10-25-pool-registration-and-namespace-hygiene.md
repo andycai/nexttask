@@ -6,14 +6,14 @@ Status: implemented
 
 两处遗留的卫生问题会在下一次改动里变成真问题。
 
-- **池的惰性注册是“先查后设”。** 每个池化类型在首次 `Rent` 时检查一个 `bool` 标志，再调用
-  `TaskPool.RegisterPool`。线程投递落地后，任意工作线程都能触发首次使用；两个线程同时通过检查时，
+- **池的惰性注册是“先查后设”。** 到 2026-10-25 为止，12 个池化类型在首次 `Rent` 时检查一个
+  `bool` 标志，再调用 `TaskPool.RegisterPool`（三个线程桥池在 base 上已经是 CAS）。线程投递落地后，任意工作线程都能触发首次使用；两个线程同时通过检查时，
   同一个池会被登记两次，`TaskPool.PoolTypeCount` 与 `PooledCount` 会重复计数，`ClearAll()` 也会
   对同一个池清两次。功能上没有损失（`TaskPool<T>` 自身由 CAS 保护），但统计与清理的契约不再成立。
   这类竞态无法在测试里确定性复现：32 线程的首次使用探针在旧代码上也没有触发重复登记。
-- **Unity 测试命名空间是 `Next.Task.Tests`。** 它与 `Next.Tasks` 并列，会让测试程序集里的 `Task`
-  解析成同级命名空间而不是 BCL 类型——样例的 `Next.Task.Samples` 已经踩过一次（见
-  `local/LESSONS.md`）。新加的线程 PlayMode 用例沿用了同一个命名空间，等于把陷阱留给下一次编辑。
+- **Unity 测试命名空间是 `Next.Task.Tests`。** 只要同一编译里存在 `Next.Task…` 命名空间，
+  `Next.Tasks…` 命名空间里的 `Task` 就会解析到同级命名空间而不是 BCL 类型——样例的
+  `Next.Task.Samples` 已经踩过一次（见 `local/LESSONS.md`）。新加的线程 PlayMode 用例沿用了同一个命名空间，等于把陷阱留给下一次编辑。
 
 ## 决策
 
@@ -24,7 +24,7 @@ Status: implemented
 - **Unity 测试命名空间统一为 `Next.Tasks.Tests`（Editor 为 `Next.Tasks.Tests.Editor`）**，
   两个 `.asmdef` 的 `rootNamespace` 同步。装配名保持 `Next.Task.Tests.Runtime` /
   `Next.Task.Tests.Editor`：装配名不参与 C# 类型解析，而 Unity 的测试运行器、`.asmdef` 的
-  `references` 与 CI 的测试过滤器按装配名引用，改名只会制造一次无收益的连带变更。
+  `references` 与 `.meta`/GUID 都绑在装配名上，改名只会制造一次无收益的连带变更。
 - **API 索引补上公开构造函数**：`SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`。
 - **被替换的机制要标注。** 2026-10-22 的协程记录里“PlayMode 用 600 帧预算”是当时的实现；预算已在
   2026-10-25 改成 5 秒真实时间 + 帧上限，原句补上指向新记录的说明，而不是改写历史结论。
@@ -37,8 +37,9 @@ Status: implemented
   `Interlocked.CompareExchange` 的返回值决定是否登记；宿主测试全绿。
 - C-3：`docs/USAGE.md` 的 API 索引列出 `SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`；
   README 的 PlayMode 计数与实际运行一致；旧 note 的 600 帧预算已标注取代；`check.py` 通过。
-- C-4：行为等价：三趟宿主测试与基线同为 368 / 369 / 368 项且 0 失败，两个独立探针、bench 分配预算与
-  `release-check.sh` 的结果不变。
+- C-4：行为等价：默认 / tracker / `ENABLE_IL2CPP` 三趟宿主测试的 PASS+SKIP 计数与 base（`7fad3ca`）
+  逐项相同且 0 失败，两个独立探针、bench 分配预算与 `release-check.sh` 的结果不变；条数随测试增删
+  而变，不在判据里写死。
 
 ## 曾考虑的替代方案
 
@@ -58,5 +59,8 @@ Status: implemented
   文档索引与实际公开构造函数一致。
 - **代价**：装配名仍以 `Next.Task.Tests` 开头，读者可能误以为命名空间还在——`.asmdef` 的
   `rootNamespace` 与源码已指向 `Next.Tasks.Tests`，新文件会落在正确命名空间。
+- **一次性的登记**：标志在 `TaskPool.RegisterPool` 之前置位；如果登记本身抛错（OOM），标志不复位，
+  该池对 `PooledCount`/`ClearAll()` 不可见。旧写法同样如此，不是本次引入的回归；登记只影响统计与
+  清理，不影响租借。
 - **执行者**：CAS 与命名空间由复审与 grep 判据（C-1、C-2）钉住；竞态的“恰好一次”无法用测试确定性
   复现，属 `推断`（`Interlocked` 的语义）而不是 `实测`。
