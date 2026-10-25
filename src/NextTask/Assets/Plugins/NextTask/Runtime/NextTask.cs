@@ -69,7 +69,6 @@ namespace Next.Tasks
         {
             static TaskPool<AsyncUnitSource> pool;
             static bool poolRegistered;
-            static short leaseCounter;
 
             AsyncUnitSource nextNode;
             public ref AsyncUnitSource NextNode => ref nextNode;
@@ -77,17 +76,18 @@ namespace Next.Tasks
             INextTaskSource source;
             short innerToken;
             short lease;
+            short version; // per instance: a lease only repeats after 65k reuses of THIS instance
             bool returned;
 
             AsyncUnitSource() { }
 
             /// <summary>0 is never issued, so a released wrapper cannot match any task token.</summary>
-            static short NextLease()
+            static short NextLease(AsyncUnitSource wrapper)
             {
                 unchecked
                 {
-                    var value = ++leaseCounter;
-                    if (value == 0) value = ++leaseCounter;
+                    var value = ++wrapper.version;
+                    if (value == 0) value = ++wrapper.version;
                     return value;
                 }
             }
@@ -105,7 +105,7 @@ namespace Next.Tasks
                 }
                 wrapper.source = source;
                 wrapper.innerToken = innerToken;
-                wrapper.lease = NextLease();
+                wrapper.lease = NextLease(wrapper);
                 wrapper.returned = false;
                 return wrapper;
             }
@@ -148,7 +148,7 @@ namespace Next.Tasks
 
             void ValidateLease(short token)
             {
-                if (token != lease)
+                if (lease == 0 || token != lease)
                 {
                     throw new InvalidOperationException(
                         "Token version mismatch, can not await twice or use after completion.");

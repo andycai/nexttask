@@ -86,6 +86,7 @@ static partial class Tests
                 $"lease: stale TrySet* are rejected while pooled (result={staleResult}, canceled={staleCanceled}, faulted={staleFaulted})");
 
             var b = AutoResetNextTaskCompletionSource<int>.Create();
+            Check(ReferenceEquals(a, b), "lease: precondition - the pooled instance is re-rented");
             Check(b.UnsafeGetStatus() == NextTaskStatus.Pending,
                 $"lease: a freshly rented source is not pre-completed by a stale producer (got {b.UnsafeGetStatus()})");
             var tb = new NextTask<int>(b, b.Version);

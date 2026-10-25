@@ -272,6 +272,9 @@ namespace Next.Tasks
             settled = 0;
             generation = 0; // 0 is never issued, so no registered node can match a pooled instance
             ResetState();
+            // Clearing the request before the push makes a late callback's exit a no-op on its own;
+            // finalizing stays set only until Rent resets it, so no second finalize can be claimed.
+            Volatile.Write(ref returnRequested, 0);
             pool.TryPush((TSelf)(object)this);
         }
 

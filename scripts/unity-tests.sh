@@ -11,7 +11,10 @@ cd "$(dirname "$0")/.."
 
 UNITY="${UNITY:-/Applications/Unity/Unity.app/Contents/MacOS/Unity}"
 PROJECT="$PWD/src/NextTask"
-RESULTS_DIR="${RESULTS_DIR:-/tmp/nexttask-unity-results}"
+# A shared results directory lets concurrent runs (or agents) read each other's XML. Default to a
+# unique directory per run; set RESULTS_DIR only when a caller deliberately wants a fixed location.
+RESULTS_DIR="${RESULTS_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/nexttask-unity-results.XXXXXX")}"
+echo "results: $RESULTS_DIR"
 PLATFORMS="${*:-EditMode PlayMode}"
 
 if [[ ! -x "$UNITY" ]]; then

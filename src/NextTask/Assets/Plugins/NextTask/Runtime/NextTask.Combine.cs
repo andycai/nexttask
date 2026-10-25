@@ -106,20 +106,36 @@ namespace Next.Tasks
     internal static class CombineSubscribe
     {
         /// <summary>
-        /// Subscribe one child. Returns false when subscribing faulted and the promise has already been
-        /// told; the caller should stop subscribing.
+        /// Subscribe one child. Returns false when subscribing itself faulted and the promise has already
+        /// been told; callers still subscribe the remaining children, so the settled path consumes them.
+        /// An already-finished child is consumed on the fast path, where user continuations may run —
+        /// exceptions from those are not a "subscribe failure" and are allowed to propagate.
         /// </summary>
         public static bool TrySubscribe<TPromise>(TPromise parent, INextTaskSource source, short token,
             int index, long generation) where TPromise : class, ICombineSink
         {
+            NextTaskStatus status;
             try
             {
-                // Fast path: an already-finished child never needs a node at all.
-                if (source.GetStatus(token) != NextTaskStatus.Pending)
-                {
-                    parent.OnSourceCompleted(source, token, index, generation);
-                    return true;
-                }
+                status = source.GetStatus(token);
+            }
+            catch (Exception ex)
+            {
+                parent.OnSourceCompletedFailure(ex, generation);
+                return false;
+            }
+
+            // Fast path: an already-finished child never needs a node. Kept outside the catch because
+            // consuming it may deliver the aggregate and run user continuations; an exception from user
+            // code is not a subscription failure and must not be swallowed here.
+            if (status != NextTaskStatus.Pending)
+            {
+                parent.OnSourceCompleted(source, token, index, generation);
+                return true;
+            }
+
+            try
+            {
                 CombineNode<TPromise>.Subscribe(parent, source, token, index, generation);
                 return true;
             }
