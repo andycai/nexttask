@@ -93,12 +93,76 @@ namespace Next.Tasks
         }
     }
 
+    /// <summary>
+    /// What a combination does with a child that faults (or is canceled) after the aggregate has
+    /// already settled and nobody is left to await it. `Ignore` keeps the historical behaviour and
+    /// costs nothing; `Count` only maintains counters; `Publish` also routes the fault to
+    /// <see cref="NextTaskScheduler.UnobservedTaskException"/>.
+    /// </summary>
+    public enum LoserFaultPolicy
+    {
+        /// <summary>Drop it. The cheapest mode and the default (unchanged historical behaviour).</summary>
+        Ignore = 0,
+        /// <summary>Count it (and its type); never publish.</summary>
+        Count = 1,
+        /// <summary>Count it and publish it through the unobserved-exception hub.</summary>
+        Publish = 2,
+    }
+
     // No TaskScheduler; only handles unobserved exceptions.
     public static class NextTaskScheduler
     {
         public static event Action<Exception> UnobservedTaskException;
 
         public static bool PropagateOperationCanceledException = false;
+
+        /// <summary>
+        /// How a settled combination treats a child that fails afterwards (a losing <c>WhenAny</c>
+        /// branch, a sibling of a faulted <c>WhenAll</c>). Default <see cref="LoserFaultPolicy.Ignore"/>:
+        /// the documented behaviour, and the only mode that costs nothing on the loser path.
+        /// </summary>
+        public static LoserFaultPolicy LoserFaultPolicy { get; set; }
+
+        static long loserFaults;
+        static long loserCancellations;
+
+        /// <summary>Children whose fault was observed after settlement. Zero unless the policy counts.</summary>
+        public static long LoserFaultCount => Interlocked.Read(ref loserFaults);
+
+        /// <summary>Losers whose cancellation was observed after settlement. Zero unless the policy counts.</summary>
+        public static long LoserCancellationCount => Interlocked.Read(ref loserCancellations);
+
+        /// <summary>Type of the most recent loser fault, or null. Set only when the policy counts.</summary>
+        public static Type LastLoserFaultType { get; private set; }
+
+        /// <summary>Reset the loser counters (telemetry snapshots, tests).</summary>
+        public static void ResetLoserCounters()
+        {
+            Interlocked.Exchange(ref loserFaults, 0);
+            Interlocked.Exchange(ref loserCancellations, 0);
+            LastLoserFaultType = null;
+        }
+
+        /// <summary>
+        /// Called by a combination for a child that faulted after nobody was left to await it. The
+        /// exception is already the child's terminal state; ignoring it here does not lose it from the
+        /// child's own accounting, only from the aggregate's.
+        /// </summary>
+        internal static void ReportCombineLoserFault(Exception ex)
+        {
+            var policy = LoserFaultPolicy;
+            if (policy == LoserFaultPolicy.Ignore || ex == null) return;
+
+            Interlocked.Increment(ref loserFaults);
+            LastLoserFaultType = ex.GetType();
+            if (policy == LoserFaultPolicy.Publish) PublishUnobservedTaskException(ex);
+        }
+
+        internal static void ReportCombineLoserCancellation(Exception ex)
+        {
+            if (LoserFaultPolicy == LoserFaultPolicy.Ignore || ex == null) return;
+            Interlocked.Increment(ref loserCancellations);
+        }
 
         // Unobserved exceptions surface from the finalizer thread, where neither Unity API nor user
         // handlers are safe to run. The publish is therefore queued and drained on the player loop.

@@ -207,14 +207,30 @@ namespace Next.Tasks
         protected static void ConsumeQuietly(INextTaskSource source, short token)
         {
             if (source == null) return;
+
+            // The status has to be read before consuming: GetResult throws the child's own exception for
+            // a fault, so afterwards there is no way to tell "the child faulted" from "this handle was
+            // already consumed". A stale handle is exactly that second case and must stay silent.
+            NextTaskStatus status;
+            try
+            {
+                status = source.GetStatus(token);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
             try
             {
                 source.GetResult(token);
             }
-            catch
+            catch (Exception ex)
             {
-                // Already consumed, or cancelled with nothing to hand out. This path exists only so the
-                // child goes back to its pool; there is no consumer left to report a failure to.
+                // No consumer is left to hand the failure to, but silence used to be unconditional:
+                // a losing WhenAny branch could fault forever without a trace. The policy decides.
+                if (status == NextTaskStatus.Faulted) NextTaskScheduler.ReportCombineLoserFault(ex);
+                else if (status == NextTaskStatus.Canceled) NextTaskScheduler.ReportCombineLoserCancellation(ex);
             }
         }
 

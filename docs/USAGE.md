@@ -588,7 +588,22 @@ var (win, r1, r2) = await NextTask.WhenAny(task1, task2); // 只保证获胜者�
 - `IEnumerable` 重载在调用时同步物化；枚举器抛出的异常会同步抛出。
 - 异构元组重载只到 4 元；5 元以上请用同构数组或 `IEnumerable`。
 - 第一个**完成**的任务决定结果：成功则它获胜；故障或取消则组合以该错误结束，不会返回下标。
-- 结算后其余任务继续运行；它们完成时会被静默消费，之后的故障不会上报。`实测`：获胜后让失败者抛异常，`UnobservedTaskException` 不触发。
+- 结算后其余任务继续运行；它们完成时会被消费（否则池化实例泄漏），它们的结果与故障默认**不上报**。
+  这是 `LoserFaultPolicy.Ignore`，也是默认值与历史行为。需要可见性时改设置：
+
+  ```csharp
+  NextTaskScheduler.LoserFaultPolicy = LoserFaultPolicy.Publish; // 故障进 UnobservedTaskException
+  NextTaskScheduler.LoserFaultPolicy = LoserFaultPolicy.Count;   // 只计数
+  NextTaskScheduler.LoserFaultCount;            // 已观察到的败者故障数
+  NextTaskScheduler.LoserCancellationCount;     // 败者取消数
+  NextTaskScheduler.LastLoserFaultType;         // 最近一次故障的类型（不分配）
+  NextTaskScheduler.ResetLoserCounters();
+  ```
+
+  `Ignore` 在败者路径上零成本（一次 `enum` 比较，不计数、不入队）。`Publish` 走
+  `NextTaskScheduler.UnobservedTaskException`：在 player loop 上发布，并沿用现有的
+  `PropagateOperationCanceledException` 过滤规则。**取消**永远不进故障通道：`OperationCanceledException`
+  即使经 `TrySetException` 传入，也被内核归为 Canceled，只计入 `LoserCancellationCount`。
 - 空数组会同步抛 `ArgumentException`。
 - 同一个任务实例不能在一次 `WhenAny` 里出现两次。
 
@@ -1343,7 +1358,8 @@ public static class NextTaskDiagnostics
 | `AsyncUnit` | `Default` |
 | `INextTaskSource` | `GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, short)`、`GetResult(short)` |
 | `INextTaskSource<T>` | `new T GetResult(short)` |
-| `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount` |
+| `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount`、`LoserFaultPolicy`、`LoserFaultCount`、`LoserCancellationCount`、`LastLoserFaultType`、`ResetLoserCounters()` |
+| `LoserFaultPolicy` | `Ignore`（默认）、`Count`、`Publish` |
 | `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out short)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(short)`、`NextNode` |
 | `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |
 | `TaskPool<T>` | `Size`、`Clear()`、`TryPop(out T)`、`TryPush(T)`；自行持有可变字段，不要放在 `readonly` 字段里调用 |

@@ -598,6 +598,7 @@ static partial class Tests
         RunCombinerSemantics();
         RunLifecycleRegressions();
         RunPlayerLoopOwnership();
+        RunLoserDiagnostics();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;

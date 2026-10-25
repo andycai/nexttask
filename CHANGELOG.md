@@ -38,6 +38,12 @@
   per instance, so a repeat needs 65k reuses of the same wrapper. A released wrapper also rejects token 0.
 - `CombineSubscribe`'s fast path no longer swallows exceptions thrown by user continuations while an
   already-finished child is consumed; only the subscription itself is treated as a subscribe failure.
+- A losing `WhenAny` branch (or a sibling of a settled `WhenAll`) that faulted had its exception
+  swallowed by the combiner that consumed it: the child returned to its pool, and the failure left no
+  trace anywhere. `NextTaskScheduler.LoserFaultPolicy` now selects `Ignore` (default, unchanged and
+  zero-cost), `Count` (counters plus the last fault type) or `Publish` (route to
+  `UnobservedTaskException`). Cancellations are counted separately and are never published, including
+  an `OperationCanceledException` passed to `TrySetException`.
 - Replacing the player loop (`SetPlayerLoop`, exiting play mode, an ECS framework) detached every
   injected runner while `runners` stayed non-null, and `Init()` treated that static array as proof of
   health. Tasks created afterwards were queued into objects nobody pumped and stayed pending forever
