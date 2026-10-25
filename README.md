@@ -44,8 +44,8 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 20/20（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） |
-| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 22/22（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） |
+| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction` / `AsyncOperation`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比；`AsyncOperation` 用真实 `Resources.LoadAsync` 覆盖，见 `docs/COMPATIBILITY.md` |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
 | "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
 | 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 |
@@ -158,6 +158,7 @@ await transform.MoveCoroutine();                 // IEnumerator / CustomYieldIns
 - `yield return null` 恰好一帧；
 - `WaitForSeconds` 读真实时长并等游戏时钟，`WaitForSecondsRealtime` / `WaitUntil` / `WaitWhile` 走 `CustomYieldInstruction.keepWaiting` 每帧轮询；
 - `WaitForFixedUpdate` 由一个池化的固定步节点在 `FixedUpdate` 相位恢复，每个固定步一次（与 Unity 的物理节奏一致）；协程本身仍留在 `Update` runner 做取消看门狗，所以暂停/`timeScale = 0`（没有固定步）时取消依然在下一帧生效；之后的 `yield return null` 回到 `Update`；
+- 协程里 `yield return someAsyncOperation`（`Resources.LoadAsync`、`LoadSceneAsync`、`SendWebRequest`）同样被驱动：每 tick 轮询 `isDone`，完成后恰好恢复一次，取消只放弃等待、不 `Abort` 操作；
 - `WaitForEndOfFrame` 仍是 `Update` 侧近似（“渲染之后”未证实，见 `docs/COMPATIBILITY.md`）；
 - 解释不了的 `YieldInstruction` 以 `NotSupportedException` 失败，**不**会悄悄当成一帧；
 - 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都跑。

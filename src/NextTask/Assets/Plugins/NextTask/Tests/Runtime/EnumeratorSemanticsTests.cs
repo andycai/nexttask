@@ -154,6 +154,50 @@ namespace Next.Task.Tests
             task.GetAwaiter().GetResult();
         }
 
+        [UnityTest]
+        public IEnumerator AsyncOperation_YieldIsDrivenToCompletion()
+        {
+            // A migrated coroutine is full of `yield return Resources.LoadAsync(...)` /
+            // `yield return request.SendWebRequest()`. Those are real AsyncOperations, and the bridge
+            // used to throw NotSupportedException for them; this test runs the same body through the
+            // bridge and pins the contract: wait for isDone, resume exactly once, after completion.
+            var request = Resources.LoadAsync<TextAsset>("nexttask-async-probe");
+            var resumptions = 0;
+            var doneAtResume = false;
+            var frames = -1;
+
+            yield return MeasureOurFrames(AsyncOperationBody(request, () => { resumptions++; doneAtResume = request.isDone; }),
+                f => frames = f);
+
+            Debug.Log($"MEASURED async operation: frames={frames} resumptions={resumptions}");
+            Assert.AreEqual(1, resumptions, "yielding an AsyncOperation must resume exactly once");
+            Assert.IsTrue(doneAtResume, "the coroutine resumes only after the operation reports isDone");
+            Assert.GreaterOrEqual(frames, 2, "an AsyncOperation yield is not the yielding frame");
+            Assert.IsNotNull(request.asset, "the loaded asset is available after the yield");
+        }
+
+        [UnityTest]
+        public IEnumerator AsyncOperation_CancellationUnwindsTheCoroutine()
+        {
+            var request = Resources.LoadAsync<TextAsset>("nexttask-async-probe");
+            var log = new List<string>();
+            using var cts = new CancellationTokenSource();
+            var task = AsyncOperationWithFinally(request, log).WithCancellation(cts.Token);
+
+            // One frame first: a compiler iterator that has not started has no live try block, so
+            // disposing it would (correctly) skip the finally. The coroutine must be parked on the
+            // operation for this to test what it claims.
+            yield return null;
+            cts.Cancel();
+            while (task.Status == NextTaskStatus.Pending) yield return null;
+
+            Assert.AreEqual(NextTaskStatus.Canceled, task.Status,
+                "cancelling while parked on an AsyncOperation must still cancel the coroutine");
+            CollectionAssert.AreEqual(new[] { "finally" }, log,
+                "cancellation runs the coroutine's finally; the operation itself is the caller's");
+            Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
+        }
+
         // ---- measurement helpers ----
 
         static IEnumerator MeasureUnityFrames(IEnumerator body, Action<int> report)
@@ -255,6 +299,24 @@ namespace Next.Task.Tests
         static IEnumerator FixedUpdateBody()
         {
             yield return new WaitForFixedUpdate();
+        }
+
+        static IEnumerator AsyncOperationBody(AsyncOperation operation, Action onResumed)
+        {
+            yield return operation;
+            onResumed();
+        }
+
+        static IEnumerator AsyncOperationWithFinally(AsyncOperation operation, List<string> log)
+        {
+            try
+            {
+                yield return operation;
+            }
+            finally
+            {
+                log.Add("finally");
+            }
         }
 
         static IEnumerator OuterWithFinally(List<string> log)

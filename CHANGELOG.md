@@ -38,6 +38,13 @@
   per instance, so a repeat needs 65k reuses of the same wrapper. A released wrapper also rejects token 0.
 - `CombineSubscribe`'s fast path no longer swallows exceptions thrown by user continuations while an
   already-finished child is consumed; only the subscription itself is treated as a subscribe failure.
+- `await IEnumerator` threw `NotSupportedException` for `yield return someAsyncOperation`, so a migrated
+  coroutine containing `Resources.LoadAsync` / `LoadSceneAsync` / `SendWebRequest` failed on the first
+  frame. `AsyncOperation` (and its `ResourceRequest` / `UnityWebRequestAsyncOperation` subclasses) is now
+  polled once per tick and resumes on the tick after `isDone`, exactly once; cancellation still unwinds
+  the coroutine but never aborts the operation, which belongs to the caller. The host stub inherited
+  `AsyncOperation` from `Object` instead of `YieldInstruction`, which is why the gap only reproduced in a
+  real editor.
 - `PlayerLoopHelper.AddAction` before initialization threw a bare `NullReferenceException`; it now throws
   an actionable `InvalidOperationException` (`./scripts/verify.sh` runs the separate-process probe).
 - `CombineNode` leaked its pooled node when `OnCompleted` threw (stale token / double await).

@@ -21,7 +21,10 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
    `yield return new WaitForFixedUpdate()` 是阶段标记：由一个池化的固定步节点在 `FixedUpdate` 相位驱动，
    每个固定步恢复一次；promise 本身仍留在 `Update` runner 上做取消看门狗，所以暂停（没有固定步）时取消
    与 `finally` 不依赖物理恢复。
-3. 判断顺序固定为 `CustomYieldInstruction` → `IEnumerator` → `WaitForSeconds` → 阶段标记 → 未知值。`CustomYieldInstruction` 必须排在 `IEnumerator` 前，因为它本身就是 `IEnumerator`。
+3. 判断顺序固定为 `CustomYieldInstruction` → `IEnumerator` → `AsyncOperation` → `WaitForSeconds` → 阶段标记 → 未知值。`CustomYieldInstruction` 必须排在 `IEnumerator` 前，因为它本身就是 `IEnumerator`；`AsyncOperation` 必须排在通用 `YieldInstruction` 抛错前，因为真实 Unity 里它就继承自 `YieldInstruction`。
+   `yield return someAsyncOperation`（`Resources.LoadAsync`、`LoadSceneAsync`、`SendWebRequest`）每 tick 轮询
+   `isDone`，在观察到完成后的下一个 tick 恢复一次；已经完成的操作仍占一个 tick，与 Unity 不在 yielding 帧
+   恢复一致。取消只放弃等待，**不** `Abort`/`Dispose` 操作——它归调用方所有。
 4. `WaitForSeconds` 只能读私有字段 `m_Seconds`（Unity 无公开访问器）。读不到时抛 `NotSupportedException`。
 5. 取消时由内向外 `Dispose` 整个栈，每层 `finally` 都执行。
 6. 帧数对照 Unity 2022.3 实测（`Time.captureDeltaTime = 1/60`），数字与唯一的已知偏差记在 [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)：我们统一比 Unity 晚 1 帧开始（首次 `MoveNext` 在创建后的下一 tick），因此断言比较的是**相对同一基线的增量**；例外是“子协程第一步就结束”时 Unity 多花 1 帧而我不留。
@@ -49,6 +52,9 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
   `WaitForEndOfFrame` 仍是“至少一个 tick”的近似，不承诺“渲染之后”——该边界仍标为 `猜测`，见
   [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)。
 - 拒行器（执行者）：宿主 `src/NextTask.NetCoreTests/Tests.UnityAwaiters.cs` 钉死 tick 数；PlayMode `EnumeratorSemanticsTests` 在同一帧序里同时跑 Unity 协程与我们的 `await` 并比较。改语义必须同时改这两处。
+- `AsyncOperation` 路径的执行者是 PlayMode 的两条用例（真实 `Resources.LoadAsync`：完成、恰好一次恢复、
+  取消仍跑 `finally`）加宿主 `Tests.UnityAwaiters.cs` 的对应场景；宿主 stub 的 `AsyncOperation` 必须继承
+  `YieldInstruction`，否则宿主编译会把“认不出来”的分支藏起来——这正是该缺陷此前只在真机出现的原因。
 
 ## 验收判据
 

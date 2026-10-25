@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 20 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 22 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -48,6 +48,11 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - `WaitForSeconds` 的时长只能读其私有字段 `m_Seconds`（Unity 没有公开访问器）。反射失败
   （被裁剪/改名）时抛 `NotSupportedException`，**不**降级成“一帧”——静默降级正是这个缺陷
   原来的形态。
+- `yield return someAsyncOperation`（`Resources.LoadAsync` / `LoadSceneAsync` /
+  `SendWebRequest`）：每 tick 轮询 `isDone`，在观察到完成后的下一 tick 恢复一次；已经完成的操作仍占
+  一个 tick（与 Unity 一致，不在 yielding 帧恢复）。取消时协程的栈照常由内向外 `Dispose`，操作本身
+  是调用方的，**不** `Abort`/`Dispose`。PlayMode 用真实的 `Resources.LoadAsync` 覆盖该路径
+  （`AsyncOperation_YieldIsDrivenToCompletion` / `AsyncOperation_CancellationUnwindsTheCoroutine`）。
 - `WaitForFixedUpdate` 由一个池化的固定步节点在 `FixedUpdate` 相位恢复，每个固定步一次；之后的任何
   非固定步 `yield` 都回到 `Update`。等待期间协程本身仍留在 `Update` runner 上做取消看门狗，因此
   `timeScale = 0` / 暂停（没有固定步）时取消与 `finally` 不依赖物理恢复。PlayMode 用同一条协程分别交给
@@ -137,7 +142,8 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 `实测` 的回归在 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 租约与回收、2/3 元 `WhenAll` 跨租户、故障后 drain、`WhenAny` 回调内重入、协程异常重入、`Dispose` 抛错仍取消。跑 `./scripts/verify.sh il2cpp` 复验。
 
-**不在承诺内**：在非主线程完成 `AutoResetNextTaskCompletionSource` 会让续体在该线程执行（库不做线程编组）；`await IEnumerator` 遇到 `AsyncOperation` 等未识别的 `YieldInstruction` 会抛 `NotSupportedException`，不是完整协程替代。
+**不在承诺内**：在非主线程完成 `AutoResetNextTaskCompletionSource` 会让续体在该线程执行（库不做线程编组）；`await IEnumerator` 仍不是完整协程替代——`AsyncOperation` 家族与下文列出的指令之外，
+任何未识别的 `YieldInstruction` 抛 `NotSupportedException`。
 
 ### 取消时序
 

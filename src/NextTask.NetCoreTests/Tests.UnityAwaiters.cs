@@ -41,6 +41,13 @@ static partial class Tests
         return pumps;
     }
 
+    /// <summary>Consume an awaiter without throwing, so a red assertion still prints the whole scenario.</summary>
+    static Exception FaultOf(NextTask.Awaiter awaiter)
+    {
+        try { awaiter.GetResult(); return null; }
+        catch (Exception ex) { return ex; }
+    }
+
     static int RunUnityAwaiterSemantics()
     {
         // 40. The baseline offset: our first MoveNext runs on the frame after creation, Unity starts
@@ -214,6 +221,89 @@ static partial class Tests
             try { awaiter.GetResult(); }
             catch (Exception ex) { fault = ex; }
             Check(fault is NotSupportedException, $"an unresolvable yield instruction faults with NotSupportedException (got {fault?.GetType().Name ?? "none"})");
+        }
+
+        // 48b. `yield return` an AsyncOperation is a first-class coroutine yield in Unity, so the
+        //      bridge has to drive it: ResourceRequest and UnityWebRequestAsyncOperation are the
+        //      everyday async loads a migrated coroutine contains. It used to fall through to the
+        //      "uninterpretable YieldInstruction" throw; the host could not see that because the stub
+        //      derived AsyncOperation from Object instead of YieldInstruction.
+        {
+            var op = new AsyncOperation();
+            var log = new List<string>();
+            var awaiter = AwaitAsyncOperation(op, log).GetAwaiter();
+
+            HostLoop.Pump(3);
+            Check(!awaiter.IsCompleted && log.Count == 0,
+                $"async op: waits while the operation runs (completed={awaiter.IsCompleted}, resumptions=[{string.Join(",", log)}])");
+
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(awaiter.IsCompleted, "async op: resumes on the tick after isDone");
+            Check(log.Count == 1 && log[0] == "Update",
+                $"async op: resumes once, in the Update phase (got [{string.Join(",", log)}])");
+            Check(FaultOf(awaiter) == null,
+                "async op: the coroutine succeeds instead of faulting with NotSupportedException");
+
+            HostLoop.Pump(3);
+            Check(log.Count == 1, $"async op: never resumes twice (got {log.Count} resumptions)");
+        }
+        {
+            // An operation that is already done at yield time still costs one tick, like every other
+            // yield instruction: the scheduler evaluates the yield at the next player-loop step.
+            var op = new AsyncOperation { isDone = true };
+            var log = new List<string>();
+            var awaiter = AwaitAsyncOperation(op, log).GetAwaiter();
+            var pumps = 0;
+            while (!awaiter.IsCompleted && ++pumps <= MaxPumps) HostLoop.Pump();
+            Check(pumps == 2 && log.Count == 1,
+                $"async op: an already-finished operation costs one tick (got {pumps} pumps, {log.Count} resumptions)");
+            Check(FaultOf(awaiter) == null, "async op: an already-finished operation does not fault");
+        }
+        {
+            // ResourceRequest / UnityWebRequestAsyncOperation reach the same branch through their
+            // AsyncOperation base; checking the subclass proves the discriminator is the base type.
+            var request = new ResourceRequest { asset = new GameObject() };
+            var log = new List<string>();
+            var awaiter = AwaitAsyncOperation(request, log).GetAwaiter();
+            HostLoop.Pump(2);
+            Check(!awaiter.IsCompleted, "async op: a ResourceRequest is polled, not thrown at");
+            request.Complete();
+            HostLoop.Pump(1);
+            Check(awaiter.IsCompleted && log.Count == 1, "async op: a ResourceRequest completes the coroutine");
+            Check(FaultOf(awaiter) == null, "async op: the ResourceRequest coroutine succeeds");
+        }
+        {
+            // The yield can appear inside a nested coroutine; the driver has to poll it there too.
+            var op = new AsyncOperation();
+            var resumptions = 0;
+            var awaiter = NestedAsyncOperation(op, () => resumptions++).GetAwaiter();
+            HostLoop.Pump(3);
+            Check(!awaiter.IsCompleted && resumptions == 0, "async op: a nested yield waits too");
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(awaiter.IsCompleted && resumptions == 1,
+                $"async op: a nested yield resumes exactly once (got {resumptions})");
+            Check(FaultOf(awaiter) == null, "async op: the nested coroutine succeeds");
+        }
+        {
+            // Cancellation while waiting on an operation ends the coroutine and runs its finally; the
+            // operation itself belongs to the caller, so it is dropped, not aborted.
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            var op = new AsyncOperation();
+            var log = new List<string>();
+            var task = AwaitAsyncOperationWithFinally(op, log).WithCancellation(cts.Token);
+            HostLoop.Pump(2);
+            cts.Cancel();
+            PumpsToSettle(task);
+            Check(task.Status == NextTaskStatus.Canceled, $"async op: cancellation while waiting (got {task.Status})");
+            Check(log.Count == 1 && log[0] == "finally", "async op: cancellation runs the coroutine's finally");
+            try { task.GetAwaiter().GetResult(); } catch (Exception) { }
+            CheckTrackerDrained("async op: the canceled driver drains");
+            op.Complete();
+            HostLoop.Pump(2);
+            Check(log.Count == 1, "async op: a canceled coroutine does not resume when the operation finishes");
         }
 
         // 49. Cancelling a nested coroutine unwinds the whole stack: every level is disposed, innermost
@@ -441,6 +531,35 @@ static partial class Tests
     static IEnumerator AwaitUnknownInstruction()
     {
         yield return new UnsupportedYieldInstruction();
+    }
+
+    static IEnumerator AwaitAsyncOperation(AsyncOperation operation, List<string> resumptions)
+    {
+        yield return operation;
+        resumptions.Add(HostLoop.CurrentPhase.ToString());
+    }
+
+    static IEnumerator NestedAsyncOperation(AsyncOperation operation, Action onResumed)
+    {
+        yield return NestedAsyncOperationInner(operation, onResumed);
+    }
+
+    static IEnumerator NestedAsyncOperationInner(AsyncOperation operation, Action onResumed)
+    {
+        yield return operation;
+        onResumed();
+    }
+
+    static IEnumerator AwaitAsyncOperationWithFinally(AsyncOperation operation, List<string> log)
+    {
+        try
+        {
+            yield return operation;
+        }
+        finally
+        {
+            log.Add("finally");
+        }
     }
 
     /// <summary>Stand-in for an engine yield instruction we cannot interpret.</summary>

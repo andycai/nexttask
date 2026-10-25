@@ -233,13 +233,16 @@ namespace Next.Tasks
         //   * `yield return null` costs exactly one tick;
         //   * a CustomYieldInstruction is polled once per tick (WaitForSecondsRealtime is one);
         //   * WaitForSeconds waits on the game clock for its duration;
+        //   * an AsyncOperation (ResourceRequest, UnityWebRequestAsyncOperation, scene/asset loads) is
+        //     polled once per tick and resumes after isDone — Unity treats it as a normal coroutine
+        //     yield, so throwing NotSupportedException here made every migrated async load fail;
         //   * anything we cannot interpret fails loudly instead of silently mistiming.
         // Frame accounting was measured against Unity 2022.3 (see docs/COMPATIBILITY.md). The one known
         // deviation: a child that finishes on its very first step does not cost Unity's extra frame, so
         // we resume one frame earlier in that degenerate case.
         sealed class EnumeratorPromise : LoopPromise<EnumeratorPromise, AsyncUnit>
         {
-            enum WaitKind { None, Frame, Custom, GameTime, FixedStep }
+            enum WaitKind { None, Frame, Custom, GameTime, FixedStep, AsyncOperation }
 
             // Scratch buffer, reused across rentals. Deep nesting grows it only while it lasts.
             IEnumerator[] stack = new IEnumerator[4];
@@ -249,6 +252,11 @@ namespace Next.Tasks
             int waitFrames;
             double waitDeadline;
             CustomYieldInstruction customWait;
+
+            // The operation a `yield return asyncOperation` is parked on. Polled once per tick (the
+            // operation has no completion event we can trust across Unity versions, and it may be a
+            // ResourceRequest / UnityWebRequestAsyncOperation the caller still owns).
+            AsyncOperation operationWait;
 
             // Bumped on every reset. A fixed-step node carries the epoch it was scheduled under, so a
             // node that fires after a cancel or a re-rent is a no-op instead of driving a new tenant.
@@ -328,9 +336,15 @@ namespace Next.Tasks
                         case WaitKind.GameTime:
                             if (Time.timeAsDouble < waitDeadline) return true;
                             break;
+                        case WaitKind.AsyncOperation:
+                            // Like Unity, resume on the tick after isDone. The operation is the
+                            // caller's: a cancelled coroutine drops the reference, it does not abort.
+                            if (operationWait != null && !operationWait.isDone) return true;
+                            break;
                     }
                     waitKind = WaitKind.None;
                     customWait = null;
+                    operationWait = null;
 
                     return DriveInnermost();
                 }
@@ -411,6 +425,17 @@ namespace Next.Tasks
                         continue; // the child's first step runs now, not next tick
                     }
 
+                    // Order matters for the same reason: AsyncOperation derives from YieldInstruction,
+                    // so the generic "cannot interpret" throw below must not see it first.
+                    if (yielded is AsyncOperation operation)
+                    {
+                        // Unity never resumes in the yielding tick, even for a finished operation.
+                        if (operation.isDone) { Park(1); return true; }
+                        operationWait = operation;
+                        waitKind = WaitKind.AsyncOperation;
+                        return true;
+                    }
+
                     if (yielded is WaitForSeconds seconds)
                     {
                         waitDeadline = Time.timeAsDouble + SecondsOf(seconds);
@@ -479,6 +504,7 @@ namespace Next.Tasks
                 waitFrames = 0;
                 waitDeadline = 0;
                 customWait = null;
+                operationWait = null;
                 if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
             }
 

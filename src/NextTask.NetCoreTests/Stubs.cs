@@ -174,7 +174,10 @@ namespace UnityEngine
 
     public class WaitForFixedUpdate : YieldInstruction { }
 
-    public class AsyncOperation : Object
+    // Real Unity: `AsyncOperation : YieldInstruction` (it is NOT a UnityEngine.Object, so `== null`
+    // is a plain reference check). The stub used to derive from Object, which hid the fact that the
+    // coroutine bridge saw an AsyncOperation as an uninterpretable YieldInstruction and threw.
+    public class AsyncOperation : YieldInstruction
     {
         public bool isDone;
         public float progress;
