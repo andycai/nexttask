@@ -94,13 +94,50 @@ static partial class Tests
             Check(pumps != 1, "a custom instruction is never evaluated in the frame it is yielded");
         }
 
-        // 47. Marker instructions that we can only approximate must not throw and must not complete
-        //     in the yielding frame.
+        // 47. WaitForEndOfFrame is still an approximation (no rendering in batchmode), and the fixed
+        //     marker must not complete in the yielding frame either (the exact phase is 47b).
         {
             var pumps = PumpsUntilCompleted(AwaitEndOfFrame());
             Check(pumps == 2, $"WaitForEndOfFrame waits at least one frame (got {pumps})");
             var fixedPumps = PumpsUntilCompleted(AwaitFixedUpdate());
-            Check(fixedPumps == 2, $"WaitForFixedUpdate waits at least one frame (got {fixedPumps})");
+            Check(fixedPumps == 2, $"WaitForFixedUpdate waits at least one fixed tick (got {fixedPumps})");
+        }
+
+        // 47b. WaitForFixedUpdate is a phase marker, not a frame marker: Unity resumes the coroutine
+        //      right after the fixed step, so the driver must run on the FixedUpdate runner. The old
+        //      implementation parked one Update tick, which runs at frame rate (60/s at 60 fps) instead
+        //      of the fixed rate (50/s) and skips steps when a frame contains several fixed updates.
+        {
+            var phases = new List<HostLoop.Phase>();
+            var pumps = PumpsUntilCompleted(RecordFixedResumptions(3, phases));
+            Check(phases.Count == 3 && phases.TrueForAll(p => p == HostLoop.Phase.FixedUpdate),
+                $"fixed wait: every resumption runs in the FixedUpdate phase (got [{string.Join(", ", phases)}])");
+            Check(pumps == 4, $"fixed wait: one fixed tick per pump, plus the initial Update (got {pumps})");
+        }
+        {
+            var phases = new List<string>();
+            PumpsUntilCompleted(FixedThenNull(phases));
+            Check(phases.Count == 2 && phases[0] == "after-fixed:FixedUpdate" && phases[1] == "after-null:Update",
+                $"fixed wait: a following 'yield return null' resumes in Update (got [{string.Join(", ", phases)}])");
+        }
+
+        // 47c. Cancellation while parked on a fixed step is observed by the fixed runner, and the
+        //      canceled coroutine never resumes.
+        {
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            var phases = new List<HostLoop.Phase>();
+            var task = ((IEnumerator)RecordFixedResumptions(100, phases)).WithCancellation(cts.Token);
+            HostLoop.Pump(2);
+            var beforeCancel = phases.Count;
+            cts.Cancel();
+            PumpsToSettle(task);
+            Check(task.Status == NextTaskStatus.Canceled, $"fixed wait: cancellation is observed (got {task.Status})");
+            HostLoop.Pump(3);
+            Check(phases.Count == beforeCancel,
+                $"fixed wait: a canceled coroutine does not resume again (got {phases.Count - beforeCancel} extra)");
+            try { task.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+            CheckTrackerDrained("fixed wait: the canceled driver drains");
         }
 
         // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently
@@ -281,6 +318,23 @@ static partial class Tests
     static IEnumerator AwaitCustom(CustomYieldInstruction instruction)
     {
         yield return instruction;
+    }
+
+    static IEnumerator RecordFixedResumptions(int steps, List<HostLoop.Phase> phases)
+    {
+        for (var i = 0; i < steps; i++)
+        {
+            yield return new WaitForFixedUpdate();
+            phases.Add(HostLoop.CurrentPhase);
+        }
+    }
+
+    static IEnumerator FixedThenNull(List<string> phases)
+    {
+        yield return new WaitForFixedUpdate();
+        phases.Add("after-fixed:" + HostLoop.CurrentPhase);
+        yield return null;
+        phases.Add("after-null:" + HostLoop.CurrentPhase);
     }
 
     static IEnumerator AwaitEndOfFrame()

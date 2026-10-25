@@ -90,6 +90,34 @@ namespace Next.Task.Tests
         }
 
         [UnityTest]
+        public IEnumerator WaitForFixedUpdate_FollowsTheFixedStepCadence()
+        {
+            // The same body through Unity's StartCoroutine and through our await must resume the same
+            // number of times, once per fixed step (not once per rendered frame). The absolute fixed
+            // times differ because the two runs start on different frames, so compare the cadence:
+            // every consecutive resumption advances by exactly one fixed step.
+            var unityTimes = new List<double>();
+            yield return MeasureFixedTimes(unity: true, 6, unityTimes);
+
+            var ourTimes = new List<double>();
+            yield return MeasureFixedTimes(unity: false, 6, ourTimes);
+
+            Debug.Log($"MEASURED fixed steps: unity={unityTimes.Count} ours={ourTimes.Count} " +
+                      $"fixedDelta={Time.fixedDeltaTime}");
+            Assert.AreEqual(6, unityTimes.Count, "Unity's coroutine resumed six times");
+            Assert.AreEqual(unityTimes.Count, ourTimes.Count,
+                "our coroutine must resume once per fixed step, not once per frame");
+
+            for (var i = 1; i < ourTimes.Count; i++)
+            {
+                var delta = ourTimes[i] - ourTimes[i - 1];
+                Assert.Greater(delta, 0.0, $"step {i} did not wait for a fixed update (delta {delta})");
+                Assert.AreEqual(Time.fixedDeltaTime, delta, 0.0005,
+                    $"step {i} did not advance by one fixed step (delta {delta})");
+            }
+        }
+
+        [UnityTest]
         public IEnumerator Cancellation_UnwindsTheNestedStack()
         {
             var log = new List<string>();
@@ -150,7 +178,42 @@ namespace Next.Task.Tests
             task.GetAwaiter().GetResult();
         }
 
-        /// <summary>Needs a MonoBehaviour: StartCoroutine lives there, not on the test fixture.</summary>
+        static IEnumerator MeasureFixedTimes(bool unity, int steps, List<double> times)
+        {
+            var body = FixedStepBody(steps, times);
+            if (unity)
+            {
+                var host = new GameObject("fixed-step-measure");
+                try
+                {
+                    var runner = host.AddComponent<CoroutineHost>();
+                    yield return null;
+                    yield return runner.StartCoroutine(body);
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(host);
+                }
+            }
+            else
+            {
+                yield return null;
+                var task = body.WithCancellation(CancellationToken.None);
+                while (task.Status == NextTaskStatus.Pending) yield return null;
+                task.GetAwaiter().GetResult();
+            }
+        }
+
+        static IEnumerator FixedStepBody(int steps, List<double> times)
+        {
+            for (var i = 0; i < steps; i++)
+            {
+                yield return new WaitForFixedUpdate();
+                times.Add(Time.fixedTimeAsDouble);
+            }
+        }
+
+        /// <summary>Needs a MonoBehaviour: StartCoroutine lives on it, not on the test fixture.</summary>
         sealed class CoroutineHost : MonoBehaviour { }
 
         // ---- bodies ----

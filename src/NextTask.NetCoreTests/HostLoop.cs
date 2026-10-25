@@ -9,6 +9,38 @@ static class HostLoop
 {
     static int pumpedFrames;
 
+    /// <summary>Which player-loop header is being pumped. Allocations-free: a Type.Name lookup here
+    /// would put a one-off allocation inside the zero-allocation benchmark window.</summary>
+    public enum Phase
+    {
+        None,
+        Initialization,
+        EarlyUpdate,
+        FixedUpdate,
+        PreUpdate,
+        Update,
+        PreLateUpdate,
+        PostLateUpdate
+    }
+
+    /// <summary>
+    /// Phase currently being pumped. Coroutine drivers and continuations assert which phase they resume
+    /// in; None outside a pump.
+    /// </summary>
+    public static Phase CurrentPhase { get; private set; }
+
+    static Phase PhaseOf(System.Type type)
+    {
+        if (type == typeof(UnityEngine.PlayerLoop.FixedUpdate)) return Phase.FixedUpdate;
+        if (type == typeof(UnityEngine.PlayerLoop.Update)) return Phase.Update;
+        if (type == typeof(UnityEngine.PlayerLoop.PreUpdate)) return Phase.PreUpdate;
+        if (type == typeof(UnityEngine.PlayerLoop.PreLateUpdate)) return Phase.PreLateUpdate;
+        if (type == typeof(UnityEngine.PlayerLoop.PostLateUpdate)) return Phase.PostLateUpdate;
+        if (type == typeof(UnityEngine.PlayerLoop.EarlyUpdate)) return Phase.EarlyUpdate;
+        if (type == typeof(UnityEngine.PlayerLoop.Initialization)) return Phase.Initialization;
+        return Phase.None;
+    }
+
     /// <summary>Advance the injected player loop by <paramref name="frames"/> frames.</summary>
     public static void Pump(int frames = 1)
     {
@@ -27,11 +59,13 @@ static class HostLoop
             foreach (var header in loop.subSystemList)
             {
                 if (header.subSystemList == null) continue;
+                CurrentPhase = PhaseOf(header.type);
                 foreach (var sub in header.subSystemList)
                 {
                     sub.updateDelegate?.Invoke();
                 }
             }
+            CurrentPhase = Phase.None;
         }
     }
 
