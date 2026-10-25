@@ -60,14 +60,13 @@ namespace Next.Tasks
 
         ContinuationAction() { }
 
-        static bool poolRegistered;
+        static int poolRegistered;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ContinuationAction Create(Action continuation)
         {
-            if (!poolRegistered)
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
-                poolRegistered = true;
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
             if (!pool.TryPop(out var item))

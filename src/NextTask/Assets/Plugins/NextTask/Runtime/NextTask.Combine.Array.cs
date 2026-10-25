@@ -25,7 +25,7 @@ namespace Next.Tasks
         where TSelf : CombinePromiseBase<TSelf, TResult>, new()
     {
         static TaskPool<TSelf> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         TSelf nextNode;
         public ref TSelf NextNode => ref nextNode;
@@ -56,9 +56,8 @@ namespace Next.Tasks
 
         protected static TSelf Rent(int count)
         {
-            if (!poolRegistered)
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
-                poolRegistered = true;
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
             if (!pool.TryPop(out var result))

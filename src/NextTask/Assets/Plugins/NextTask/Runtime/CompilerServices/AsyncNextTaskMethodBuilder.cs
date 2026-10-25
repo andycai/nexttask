@@ -39,12 +39,11 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTaskVoid<TStateMachine>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
@@ -115,12 +114,11 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTask<TStateMachine>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
@@ -229,12 +227,11 @@ namespace Next.Tasks.CompilerServices
         where TStateMachine : IAsyncStateMachine
     {
         static TaskPool<AsyncNextTask<TStateMachine, T>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 

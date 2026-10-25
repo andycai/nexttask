@@ -14,7 +14,7 @@ namespace Next.Tasks
     internal sealed class PooledDelegate<T> : ITaskPoolNode<PooledDelegate<T>>
     {
         static TaskPool<PooledDelegate<T>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         PooledDelegate<T> nextNode;
         public ref PooledDelegate<T> NextNode => ref nextNode;
@@ -32,8 +32,7 @@ namespace Next.Tasks
         // so a "the pool is empty after teardown" assertion silently measures nothing for this type.
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
@@ -593,7 +592,7 @@ namespace Next.Tasks
             sealed class FixedStepNode : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<FixedStepNode>
             {
                 static TaskPool<FixedStepNode> pool;
-                static bool poolRegistered;
+                static int poolRegistered;
 
                 FixedStepNode nextNode;
                 public ref FixedStepNode NextNode => ref nextNode;
@@ -606,9 +605,8 @@ namespace Next.Tasks
 
                 public static void Schedule(EnumeratorPromise parent, int epoch)
                 {
-                    if (!poolRegistered)
+                    if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
                     {
-                        poolRegistered = true;
                         TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
                     }
                     if (!pool.TryPop(out var node))

@@ -17,7 +17,7 @@ namespace Next.Tasks
     internal sealed class ForgetState : ITaskPoolNode<ForgetState>
     {
         static TaskPool<ForgetState> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         ForgetState nextNode;
         public ref ForgetState NextNode => ref nextNode;
@@ -29,8 +29,7 @@ namespace Next.Tasks
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 

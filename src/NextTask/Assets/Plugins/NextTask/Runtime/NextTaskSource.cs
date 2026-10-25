@@ -495,13 +495,12 @@ namespace Next.Tasks
         protected abstract bool MoveNextCore();
         protected abstract void ResetState();
 
-        static bool poolRegistered;
+        static int poolRegistered;
 
         // Registered once per promise type so TaskPool.ClearAll() can reach this pool.
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
@@ -666,12 +665,11 @@ namespace Next.Tasks
 
         AutoResetNextTaskCompletionSource() { }
 
-        static bool poolRegistered;
+        static int poolRegistered;
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 

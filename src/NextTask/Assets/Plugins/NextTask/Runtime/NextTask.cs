@@ -68,7 +68,7 @@ namespace Next.Tasks
         sealed class AsyncUnitSource : INextTaskSource<AsyncUnit>, ITaskPoolNode<AsyncUnitSource>
         {
             static TaskPool<AsyncUnitSource> pool;
-            static bool poolRegistered;
+            static int poolRegistered;
 
             AsyncUnitSource nextNode;
             public ref AsyncUnitSource NextNode => ref nextNode;
@@ -94,9 +94,8 @@ namespace Next.Tasks
 
             public static AsyncUnitSource Rent(INextTaskSource source, short innerToken)
             {
-                if (!poolRegistered)
+                if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
                 {
-                    poolRegistered = true;
                     TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
                 }
                 if (!pool.TryPop(out var wrapper))

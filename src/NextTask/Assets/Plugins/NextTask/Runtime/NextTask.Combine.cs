@@ -30,7 +30,7 @@ namespace Next.Tasks
         where TPromise : class, ICombineSink
     {
         static TaskPool<CombineNode<TPromise>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         static readonly Action<object> s_onCompleted = state => ((CombineNode<TPromise>)state).Fire();
 
@@ -47,8 +47,7 @@ namespace Next.Tasks
 
         static void EnsurePoolRegistered()
         {
-            if (poolRegistered) return;
-            poolRegistered = true;
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
