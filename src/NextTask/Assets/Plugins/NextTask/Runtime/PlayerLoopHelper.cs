@@ -216,7 +216,7 @@ namespace Next.Tasks
                 }
                 catch (Exception ex)
                 {
-                    try { UnityEngine.Debug.LogException(ex); } catch { }
+                    PlayerLoopHelper.NoteItemFailure(action, ex);
 #if NEXTTASK_TASK_TRACKING
                     // Test build: a loop item that throws has stranded its task. Fail the run loudly
                     // instead of leaving a task pending with only a log line.
@@ -313,6 +313,36 @@ namespace Next.Tasks
 
         static int mainThreadId;
         static PlayerLoopRunner[] runners;
+
+        static long loopItemFailures;
+        static string lastLoopItemFailureItem;
+
+        /// <summary>
+        /// Loop items that threw and were dropped. Non-zero means at least one task was abandoned by
+        /// its driver: the runner cannot carry an item that throws, so its promise only completes if
+        /// the promise itself owns the terminal state (see <c>LoopPromise.MoveNext</c>). A counter is
+        /// the difference between "an await that never returns" and a diagnosable incident.
+        /// </summary>
+        public static long LoopItemFailureCount => Interlocked.Read(ref loopItemFailures);
+
+        /// <summary>Timing and type name of the most recent dropped item, or null.</summary>
+        public static string LastLoopItemFailureItem => Volatile.Read(ref lastLoopItemFailureItem);
+
+        internal static void NoteItemFailure(IPlayerLoopItem item, Exception exception)
+        {
+            Interlocked.Increment(ref loopItemFailures);
+            var name = item.GetType().FullName + " (" + item.GetType().Name + ")";
+            Volatile.Write(ref lastLoopItemFailureItem, name);
+            try
+            {
+                UnityEngine.Debug.LogException(
+                    new InvalidOperationException("NextTask: a loop item threw and was dropped: " + name, exception));
+            }
+            catch
+            {
+                // A failing logger must not take the pump down with it.
+            }
+        }
 
         static PlayerLoopSystem[] InsertRunner(PlayerLoopSystem loopSystem, bool injectOnFirst,
             Type loopRunnerType, PlayerLoopRunner runner)

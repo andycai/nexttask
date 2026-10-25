@@ -485,28 +485,41 @@ namespace Next.Tasks
 
         public bool MoveNext()
         {
-            if (BeforeMoveNext()) return false;
-
-            if (cancellationToken.IsCancellationRequested)
+            try
             {
-                // Teardown runs user code (an enumerator's Dispose/finally). It must not be able to
-                // prevent the terminal state: the task is canceled first-class, and a cleanup failure is
-                // reported through the unobserved sink instead of leaving the awaiter pending forever.
-                try
+                if (BeforeMoveNext()) return false;
+
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    OnCancellationRequested();
+                    // Teardown runs user code (an enumerator's Dispose/finally). It must not be able to
+                    // prevent the terminal state: the task is canceled first-class, and a cleanup failure is
+                    // reported through the unobserved sink instead of leaving the awaiter pending forever.
+                    try
+                    {
+                        OnCancellationRequested();
+                    }
+                    catch (Exception cleanupError)
+                    {
+                        NextTaskScheduler.PublishUnobservedTaskException(cleanupError);
+                    }
+                    core.TrySetCanceled(cancellationToken);
+                    return false;
                 }
-                catch (Exception cleanupError)
-                {
-                    NextTaskScheduler.PublishUnobservedTaskException(cleanupError);
-                }
-                core.TrySetCanceled(cancellationToken);
+
+                var keep = MoveNextCore();
+                if (keep) AfterKeep();
+                return keep;
+            }
+            catch (Exception ex)
+            {
+                // The base class owns the terminal state, so a subclass that forgets a try/catch cannot
+                // strand a task. Without this the runner drops the item and the awaiter waits forever:
+                // the one failure mode the API has no way to surface. Publishing the exception here is a
+                // last resort, not the normal path — subclasses that can attribute a failure to user
+                // code still catch it themselves (the coroutine bridge does, to release its stack).
+                core.TrySetException(ex);
                 return false;
             }
-
-            var keep = MoveNextCore();
-            if (keep) AfterKeep();
-            return keep;
         }
 
         // Hook for promises whose source needs active teardown on cancel (e.g. stop + dispose an

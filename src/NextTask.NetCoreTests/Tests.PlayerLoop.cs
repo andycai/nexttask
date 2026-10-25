@@ -314,6 +314,74 @@ static partial class Tests
         return failures;
     }
 
+    // 4. A promise whose driver throws must not be dropped by the runner: a dropped item is an
+    //    await that never returns, and nothing in the API surfaces it. The base class owns the
+    //    terminal state so a subclass cannot leave a task pending by forgetting a try/catch.
+    static void RunLoopContracts()
+    {
+        {
+            var source = ThrowingPromise.Create(PlayerLoopTiming.Update, out var token);
+            var task = new NextTask(source, token);
+            Check(task.Status == NextTaskStatus.Pending, "loop contracts: the promise has not moved yet");
+
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Faulted,
+                $"loop contracts: a throwing driver faults the task instead of stranding it (got {task.Status})");
+
+            Exception caught = null;
+            try { task.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException,
+                $"loop contracts: the thrown exception reaches the awaiter (got {caught?.GetType().Name})");
+        }
+
+        // 5. The runner names the offending item and keeps serving the queue.
+#if NEXTTASK_TASK_TRACKING
+        Skip("loop contracts: runner isolates a throwing item — tracking builds deliberately rethrow");
+#else
+        {
+            HostLoop.Pump(1); // settle
+            var before = PlayerLoopHelper.LoopItemFailureCount;
+
+            PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, new ThrowingLoopItem());
+            var neighbour = NextTask.NextFrame();
+            HostLoop.Pump(2);
+
+            Check(PlayerLoopHelper.LoopItemFailureCount == before + 1,
+                $"loop contracts: the failure is counted once (got {PlayerLoopHelper.LoopItemFailureCount - before})");
+            Check(PlayerLoopHelper.LastLoopItemFailureItem != null &&
+                  PlayerLoopHelper.LastLoopItemFailureItem.Contains(nameof(ThrowingLoopItem)),
+                $"loop contracts: the dropped item is named (got {PlayerLoopHelper.LastLoopItemFailureItem ?? "none"})");
+            Check(neighbour.Status == NextTaskStatus.Succeeded,
+                $"loop contracts: a throwing item does not stop the runner (got {neighbour.Status})");
+            RunUntilComplete(neighbour);
+        }
+#endif
+    }
+
+    /// <summary>A promise that violates the "never leave the task pending" contract on purpose.</summary>
+    sealed class ThrowingPromise : LoopPromise<ThrowingPromise, AsyncUnit>
+    {
+        public ThrowingPromise() { }
+
+        public static INextTaskSource Create(PlayerLoopTiming timing, out short token)
+        {
+            var result = Rent();
+            PlayerLoopHelper.AddAction(timing, result);
+            token = result.core.Version;
+            return result;
+        }
+
+        protected override bool MoveNextCore() => throw new ApplicationException("driver boom");
+
+        protected override void ResetState() => cancellationToken = default;
+    }
+
+    /// <summary>A loop item outside the promise contract that throws every tick.</summary>
+    sealed class ThrowingLoopItem : IPlayerLoopItem
+    {
+        public bool MoveNext() => throw new ApplicationException("item boom");
+    }
+
     /// <summary>Creating a task must still fail loudly when the library has no usable loop.</summary>
     static bool ThrowsNotInitialized()
     {
