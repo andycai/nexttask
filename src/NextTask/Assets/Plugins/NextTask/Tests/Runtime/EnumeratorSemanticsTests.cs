@@ -123,6 +123,23 @@ namespace Next.Task.Tests
         }
 
         [UnityTest]
+        public IEnumerator AwaitingCodeAfterAFixedEnd_ContinuesInTheFixedPhase()
+        {
+            // A coroutine that ends on a fixed wait completes in the FixedUpdate phase, so the awaiting
+            // method continues there too (Unity's nested-coroutine behaviour). Time.inFixedTimeStep is
+            // the engine's own answer to "am I in the fixed phase", so the assertion does not depend on
+            // our ordering assumptions.
+            var inFixed = -1;
+            var task = EndsOnFixedAsync(() => inFixed = Time.inFixedTimeStep ? 1 : 0);
+            yield return SettleOrFail(task, "fixed-end coroutine");
+            task.GetAwaiter().GetResult();
+
+            Debug.Log($"MEASURED await-after-fixed inFixedTimeStep={inFixed}");
+            Assert.AreEqual(1, inFixed,
+                "code after awaiting a coroutine that ends on a fixed wait runs in the fixed phase");
+        }
+
+        [UnityTest]
         public IEnumerator Cancellation_UnwindsTheNestedStack()
         {
             var log = new List<string>();
@@ -134,7 +151,7 @@ namespace Next.Task.Tests
             Assert.AreEqual(0, log.Count, "nothing is disposed while the coroutine runs");
 
             cts.Cancel();
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "canceled nested coroutine");
 
             Assert.AreEqual(NextTaskStatus.Canceled, task.Status);
             CollectionAssert.AreEqual(new[] { "inner", "outer" }, log,
@@ -147,7 +164,7 @@ namespace Next.Task.Tests
         {
             var log = new List<string>();
             var task = CompletedBody(log).WithCancellation(CancellationToken.None);
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "completed coroutine");
 
             Assert.AreEqual(NextTaskStatus.Succeeded, task.Status);
             Assert.AreEqual("done", string.Join(",", log), "a coroutine that ends still runs its finally block");
@@ -198,7 +215,7 @@ namespace Next.Task.Tests
             // operation for this to test what it claims.
             yield return null;
             cts.Cancel();
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "canceled async-operation coroutine");
 
             Assert.AreEqual(NextTaskStatus.Canceled, task.Status,
                 "cancelling while parked on an AsyncOperation must still cancel the coroutine");
@@ -208,6 +225,19 @@ namespace Next.Task.Tests
         }
 
         // ---- measurement helpers ----
+
+        const int SettleFrameBudget = 600;
+
+        /// <summary>Wait for a task, but fail the test instead of hanging the whole run if it never settles.</summary>
+        static IEnumerator SettleOrFail(NextTask task, string what)
+        {
+            for (var frame = 0; frame < SettleFrameBudget; frame++)
+            {
+                if (task.Status != NextTaskStatus.Pending) yield break;
+                yield return null;
+            }
+            Assert.Fail($"{what} stayed pending for {SettleFrameBudget} frames");
+        }
 
         static IEnumerator MeasureUnityFrames(IEnumerator body, Action<int> report)
         {
@@ -231,7 +261,7 @@ namespace Next.Task.Tests
             yield return null;
             var start = Time.frameCount;
             var task = body.WithCancellation(CancellationToken.None);
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "coroutine");
             report(Time.frameCount - start);
             task.GetAwaiter().GetResult();
         }
@@ -257,9 +287,20 @@ namespace Next.Task.Tests
             {
                 yield return null;
                 var task = body.WithCancellation(CancellationToken.None);
-                while (task.Status == NextTaskStatus.Pending) yield return null;
+                yield return SettleOrFail(task, "fixed-step coroutine");
                 task.GetAwaiter().GetResult();
             }
+        }
+
+        static async NextTask EndsOnFixedAsync(Action report)
+        {
+            await OneFixedStepBody();
+            report();
+        }
+
+        static IEnumerator OneFixedStepBody()
+        {
+            yield return new WaitForFixedUpdate();
         }
 
         static IEnumerator FixedStepBody(int steps, List<double> times)

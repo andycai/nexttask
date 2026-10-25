@@ -19,6 +19,11 @@ static partial class Tests
         throw new ApplicationException("enumerator boom");
     }
 
+    static IEnumerator OneFixedTickForTeardown()
+    {
+        yield return new WaitForFixedUpdate();
+    }
+
     static IEnumerator OneTick()
     {
         yield return null;
@@ -307,6 +312,26 @@ static partial class Tests
             var currentOk = true;
             try { current.GetAwaiter().GetResult(); } catch (Exception) { currentOk = false; }
             Check(currentOk, "lease (AsyncUnit wrapper): the current tenant still delivers");
+        }
+
+        // L12. A teardown clears the runner without calling MoveNext. A deferred pool return must still
+        //      happen, otherwise the instance leaves the pool and the tracker keeps the entry.
+        {
+            MarkTrackerBaseline();
+            var task = OneFixedTickForTeardown().WithCancellation(CancellationToken.None);
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);      // parks on the fixed node
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1); // completes in the fixed phase
+            task.GetAwaiter().GetResult();                    // consumed; the return waits for the Update entry
+
+            var before = TaskPool.PooledCount;
+            var dropped = PlayerLoopHelper.ClearTiming(PlayerLoopTiming.Update);
+            Check(dropped >= 1, $"teardown: the Update entry is dropped (got {dropped})");
+            Check(TaskPool.PooledCount > before,
+                $"teardown: the deferred promise returns to its pool (pool {before} -> {TaskPool.PooledCount})");
+            CheckTrackerDrained("teardown: no tracker residue after the drop");
+
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+            CheckTrackerDrained("teardown: nothing is resurrected by the next pump");
         }
 
         // L11. A wrapper consumed through a fault/cancel path must still go back to its pool.

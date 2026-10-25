@@ -206,6 +206,33 @@ static partial class Tests
             CheckTrackerDrained("fixed wait: no pool poisoning and no tracker residue");
         }
 
+        // 47h. The epoch guard's real target: a stale node from a canceled wait must not drive a *new*
+        //      tenant that is parked on its own fixed wait. Without the epoch the stale node would resume
+        //      the new coroutine one step early (two resumptions inside one fixed tick).
+        {
+            MarkTrackerBaseline();
+            using var cts = new CancellationTokenSource();
+            var old = OneFixedTick().WithCancellation(cts.Token);
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);        // old parks, its node is queued
+            cts.Cancel();
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);        // cancellation observed
+            try { old.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+
+            var phases = new List<HostLoop.Phase>();
+            var next = RecordFixedResumptions(2, phases).WithCancellation(CancellationToken.None);
+            Check(ReferenceEquals(old.SourceOrNull, next.SourceOrNull),
+                "fixed wait: precondition - the canceled instance is re-rented");
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);        // next parks, its own node is queued
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);   // stale node + current node both fire
+            Check(phases.Count == 1 && phases[0] == HostLoop.Phase.FixedUpdate,
+                $"fixed wait: a stale node must not resume the new tenant (got [{string.Join(", ", phases)}])");
+
+            HostLoop.Pump(2);
+            Check(phases.Count == 2, $"fixed wait: the new coroutine resumes once per fixed step (got {phases.Count})");
+            next.GetAwaiter().GetResult();
+            CheckTrackerDrained("fixed wait: the stale node and the new wait drain");
+        }
+
         // 48. A yield instruction whose duration cannot be resolved fails loudly instead of silently
         //     mistiming: the coroutine faults with NotSupportedException.
         {

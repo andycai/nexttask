@@ -27,6 +27,15 @@ namespace Next.Tasks
         bool MoveNext();
     }
 
+    /// <summary>
+    /// Optional hook for an item removed by a teardown (a runner Clear) instead of by MoveNext. A
+    /// promise whose pool return was deferred needs it, otherwise the instance leaves the pool.
+    /// </summary>
+    internal interface IPlayerLoopItemDropped
+    {
+        void OnLoopDropped();
+    }
+
     public static class NextTaskLoopRunners
     {
         public struct NextTaskLoopRunnerUpdate { };
@@ -139,17 +148,29 @@ namespace Next.Tasks
 
         public int Clear()
         {
+            IPlayerLoopItem[] droppedItems;
+            int droppedCount;
             lock (runningAndQueueLock)
             {
                 lock (arrayLock)
                 {
-                    var dropped = pendingCount + waitQueue.Count;
+                    droppedCount = pendingCount + waitQueue.Count;
+                    if (droppedCount == 0) return 0;
+                    droppedItems = new IPlayerLoopItem[droppedCount];
+                    Array.Copy(pendingItems, droppedItems, pendingCount);
+                    waitQueue.CopyTo(droppedItems, pendingCount);
                     Array.Clear(pendingItems, 0, pendingItems.Length);
                     pendingCount = 0;
                     waitQueue.Clear();
-                    return dropped;
                 }
             }
+
+            // Notify outside the locks: a dropped item may reset and push itself back to its pool.
+            for (var i = 0; i < droppedItems.Length; i++)
+            {
+                (droppedItems[i] as IPlayerLoopItemDropped)?.OnLoopDropped();
+            }
+            return droppedCount;
         }
 
         // delegate entrypoint (installed as the player loop updateDelegate).
@@ -625,6 +646,15 @@ namespace Next.Tasks
                 ThrowInvalidLoopTiming(timing);
             }
             runner.AddAction(action);
+        }
+
+        /// <summary>Test hook: model a runner teardown (play-mode exit) without touching the engine loop.</summary>
+        internal static int ClearTiming(PlayerLoopTiming timing)
+        {
+            var snapshot = runners;
+            if (snapshot == null) return 0;
+            var runner = snapshot[(int)timing];
+            return runner == null ? 0 : runner.Clear();
         }
 
         static void ThrowNotInitialized()

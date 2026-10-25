@@ -240,7 +240,7 @@ namespace Next.Tasks
         // Frame accounting was measured against Unity 2022.3 (see docs/COMPATIBILITY.md). The one known
         // deviation: a child that finishes on its very first step does not cost Unity's extra frame, so
         // we resume one frame earlier in that degenerate case.
-        sealed class EnumeratorPromise : LoopPromise<EnumeratorPromise, AsyncUnit>
+        sealed class EnumeratorPromise : LoopPromise<EnumeratorPromise, AsyncUnit>, IPlayerLoopItemDropped
         {
             enum WaitKind { None, Frame, Custom, GameTime, FixedStep, AsyncOperation }
 
@@ -288,9 +288,27 @@ namespace Next.Tasks
             // every level's `finally` blocks run.
             protected override void OnCancellationRequested() => ReleaseStack(dispose: true);
 
+            void IPlayerLoopItemDropped.OnLoopDropped()
+            {
+                // A teardown cleared the runner instead of calling MoveNext. Complete the deferred return
+                // so the instance goes back to its pool; a still-pending task is simply abandoned, which
+                // is the pre-existing Clear() contract.
+                if (!returnRequested) return;
+                returnRequested = false;
+                updateEntries = 0;
+                ReturnToPool(pendingReturnToken);
+            }
+
             protected override bool BeforeMoveNext()
             {
-                if (updateEntries > 0) updateEntries--;
+#if NEXTTASK_TASK_TRACKING
+                if (updateEntries == 0)
+                {
+                    throw new InvalidOperationException(
+                        "NextTask: Update entry accounting drifted (no live entry at MoveNext).");
+                }
+#endif
+                updateEntries--;
 
                 if (!returnRequested) return false;
 
@@ -546,7 +564,7 @@ namespace Next.Tasks
             /// One-shot item on the FixedUpdate runner. It carries the rental epoch, so a node that fires
             /// after a cancellation or a re-rent is a no-op instead of driving a new tenant.
             /// </summary>
-            sealed class FixedStepNode : IPlayerLoopItem, ITaskPoolNode<FixedStepNode>
+            sealed class FixedStepNode : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<FixedStepNode>
             {
                 static TaskPool<FixedStepNode> pool;
                 static bool poolRegistered;
@@ -583,6 +601,13 @@ namespace Next.Tasks
                         pool.TryPush(node);
                         throw;
                     }
+                }
+
+                void IPlayerLoopItemDropped.OnLoopDropped()
+                {
+                    parent = null;
+                    epoch = 0;
+                    pool.TryPush(this);
                 }
 
                 public bool MoveNext()
