@@ -599,6 +599,7 @@ static partial class Tests
         RunLifecycleRegressions();
         RunPlayerLoopOwnership();
         RunLoserDiagnostics();
+        RunThreading();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
