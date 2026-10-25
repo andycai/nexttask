@@ -28,6 +28,10 @@ echo "==> uninitialized player-loop probe (separate process)"
 dotnet run -c Release --project "$HOST_PROJECT" -- uninit
 
 echo
+echo "==> loop-repair probe (separate process: no runner state may survive a rejected loop)"
+dotnet run -c Release --project "$HOST_PROJECT" -- looprepair
+
+echo
 echo "==> host tests with NEXTTASK_TASK_TRACKING defined (tracker assertions are real here)"
 dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING
 

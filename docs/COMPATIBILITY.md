@@ -79,7 +79,11 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - 在该验证完成之前，不承诺与原生 `WaitForEndOfFrame` 等价。
 - `AsyncOperation` 的“已完成仍占一个 tick”由宿主用例钉住（`pumps == 2`）；**没有**把同一条 body 交给
   Unity 自身 `StartCoroutine` 做过逐帧基线，因此“与 Unity 一致”目前是 `推断`（依据是引擎对未就绪 yield
-  的通用语义），不是实测。
+  的通用语义），不是实测。PlayMode 的真实 `Resources.LoadAsync` 用例覆盖的是“不再抛、恰一次、完成后
+  恢复”；13 字节 TextAsset 在首次 `MoveNext` 前常已就绪，该环境通常走“已完成”分支，持续轮询分支由宿主
+  stub 确定性地钉住。
+- `yield return StartCoroutine(child)`（`Coroutine` 也是 `YieldInstruction`）**不在支持范围内**，仍抛
+  `NotSupportedException`。迁移时改成 `yield return child`（嵌套协程已被驱动）或 `await child`。
 
 可选路径（都还没实现，需要目标 Unity 版本实测后决定）：Unity 2023.1+ 的 `Awaitable.EndOfFrameAsync`；
 或在旧版本提供一个明确的 MonoBehaviour 协程执行器，由调用方显式选择“真协程时序”。
@@ -109,12 +113,13 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 ### 组合器的分配语义
 
-只有实测过的路径可以称为零分配。`scripts/bench.sh` 里每条都带**预算**，超出即以非零退出码失败，
-所以下面这张表不是一次性读数，而是一条会一直生效的约束：
+只有实测过的路径可以称为零分配。下表里带预算的路径由 `scripts/bench.sh` 强制（超出即非零退出码），
+所以它不是一次性读数，而是一条会一直生效的约束；表中未列预算的路径（异常、已取消等待、池超限）
+只记录实测值，没有预算，回归不会因此变红：
 
 | 路径 | 分配 | 状态 |
 | --- | --- | --- |
-| `await NextTask.Yield()` | 0 B/op | 实测 |
+| `await NextTask.Yield()` | 0 B/op（预算，超了 `bench.sh` 失败） | 实测 |
 | `whenall` 2/3/4 元 | 0 B/op | 实测 |
 | `whenany` 2/3/4 元 | 0 B/op（原 96） | 实测 |
 | `WhenAll<T>` 数组 | 40 B/op = 结果 `int[3]` 本身（原 304） | 实测 |
@@ -151,7 +156,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（候选 `5a1cb3f7`）：`./scripts/verify.sh il2cpp` 全绿——默认构建 304 项检查（271 PASS + 33 SKIP）、tracker 构建 305 项（303 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 304 项，外加独立进程的未初始化探针 1 项。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 22 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
+`实测`（候选 `9995220`）：`./scripts/verify.sh il2cpp` 全绿——默认构建 315 项检查（282 PASS + 33 SKIP）、tracker 构建 316 项（314 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 315 项，外加两个独立进程探针（未初始化 1 项、loop 修复 14 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 22 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
 
 ### 池化生命周期（租约、代际、重入）
 

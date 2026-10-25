@@ -250,8 +250,14 @@ namespace UnityEngine.LowLevel
 
         public static void SetPlayerLoop(PlayerLoopSystem loop)
         {
+            // Test-only hook: Unity throws for a loop it rejects, and the library must stay usable
+            // (i.e. not publish runner state) when that happens.
+            setPlayerLoopHook?.Invoke(loop);
             currentLoop = loop;
         }
+
+        /// <summary>Test-only: runs before the assignment, so a test can make the call throw.</summary>
+        public static System.Action<PlayerLoopSystem> setPlayerLoopHook;
 
         public static PlayerLoopSystem CreateDefault()
         {

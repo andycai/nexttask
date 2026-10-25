@@ -412,11 +412,14 @@ namespace Next.Tasks
         }
 
         static void InsertLoop(PlayerLoopSystem[] copyList, int index, bool injectOnFirst,
-            Type loopRunnerType, PlayerLoopTiming playerLoopTiming)
+            Type loopRunnerType, PlayerLoopTiming playerLoopTiming, PlayerLoopRunner[] target)
         {
             // Reuse the existing runner when re-initializing: replacing it would silently drop
             // everything already queued for that timing (domain-reload-disabled play mode re-entry).
-            var runner = runners[(int)playerLoopTiming] ?? (runners[(int)playerLoopTiming] = new PlayerLoopRunner(playerLoopTiming));
+            // The array is a local until SetPlayerLoop has succeeded, so a rejected loop leaves the
+            // published state untouched (see Initialize).
+            var runner = target[(int)playerLoopTiming] ??
+                         (target[(int)playerLoopTiming] = new PlayerLoopRunner(playerLoopTiming));
             copyList[index].subSystemList = InsertRunner(copyList[index], injectOnFirst, loopRunnerType, runner);
         }
 
@@ -479,29 +482,35 @@ namespace Next.Tasks
             var fixedIndex = RequireLoopSystemIndex(copyList, typeof(PlayerLoopType.FixedUpdate));
             var postLateIndex = RequireLoopSystemIndex(copyList, typeof(PlayerLoopType.PostLateUpdate));
 
-            if (runners == null)
-            {
-                runners = new PlayerLoopRunner[4];
-            }
+            // Build the new runner array as a LOCAL. `SetPlayerLoop` can reject a loop (it throws on a
+            // malformed tree), and publishing runner instances before that call would leave `runners`
+            // non-null while no loop pumps them: AddAction would then accept work into a detached queue
+            // and the task would hang with no error — the failure this whole area exists to prevent.
+            // Seeding from the current array keeps every queued item in its runner across re-injection.
+            var target = runners ?? new PlayerLoopRunner[4];
 
             // Update (runner first: runs before user Update scripts)
             InsertLoop(copyList, updateIndex, true,
-                typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate), PlayerLoopTiming.Update);
+                typeof(NextTaskLoopRunners.NextTaskLoopRunnerUpdate), PlayerLoopTiming.Update, target);
 
             // FixedUpdate (at end: matches coroutine's WaitForFixedUpdate position)
             InsertLoop(copyList, fixedIndex, false,
-                typeof(NextTaskLoopRunners.NextTaskLoopRunnerFixedUpdate), PlayerLoopTiming.FixedUpdate);
+                typeof(NextTaskLoopRunners.NextTaskLoopRunnerFixedUpdate), PlayerLoopTiming.FixedUpdate, target);
 
             // PostLateUpdate
             InsertLoop(copyList, postLateIndex, false,
-                typeof(NextTaskLoopRunners.NextTaskLoopRunnerPostLateUpdate), PlayerLoopTiming.PostLateUpdate);
+                typeof(NextTaskLoopRunners.NextTaskLoopRunnerPostLateUpdate), PlayerLoopTiming.PostLateUpdate, target);
 
             // LastPostLateUpdate (IL2CPP return-workaround continuation + WaitForEndOfFrame approximation)
             InsertLoop(copyList, postLateIndex, false,
-                typeof(NextTaskLoopRunners.NextTaskLoopRunnerLastPostLateUpdate), PlayerLoopTiming.LastPostLateUpdate);
+                typeof(NextTaskLoopRunners.NextTaskLoopRunnerLastPostLateUpdate), PlayerLoopTiming.LastPostLateUpdate, target);
 
             playerLoop.subSystemList = copyList;
             PlayerLoop.SetPlayerLoop(playerLoop);
+
+            // Only now is the library's state allowed to claim it owns a loop. `target` is either the
+            // same array (normal re-injection) or a fresh one that became visible at this instant.
+            runners = target;
         }
 
         static readonly Type[] RunnerTypes =
@@ -553,7 +562,13 @@ namespace Next.Tasks
         /// </summary>
         public static bool EnsureInstalled()
         {
-            if (IsInstalled) return false;
+            if (IsInstalled)
+            {
+                // Healthy: clear a stale diagnostic from an earlier failed attempt, so "is there a
+                // blocker?" is answerable from LastUnrepairableHeader alone.
+                lastUnrepairableHeader = null;
+                return false;
+            }
 
             var loop = PlayerLoop.GetCurrentPlayerLoop();
             if (!TryResolveHeaderIndexes(loop, out _, out var missing))
@@ -578,7 +593,8 @@ namespace Next.Tasks
 
         /// <summary>
         /// The header type that prevented the last <see cref="EnsureInstalled"/> repair, or null when
-        /// the loop was healthy or repairable. Diagnostic only.
+        /// the last call found a healthy or repairable loop. Diagnostic only.
+        /// Main-thread only (it is written by <see cref="EnsureInstalled"/>).
         /// </summary>
         public static Type LastUnrepairableHeader => lastUnrepairableHeader;
 

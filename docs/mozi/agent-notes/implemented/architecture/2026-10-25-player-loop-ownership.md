@@ -26,6 +26,8 @@ Status: implemented
 3. `PlayerLoopHelper.EnsureInstalled()` 是幂等的重装入口：健康时返回 `false` 且不做任何改动；不健康时
    对当前 loop 重新执行 `Initialize`，**复用** 已有 `PlayerLoopRunner` 实例，因此替换前已经排队的任务
    不会丢。
+   `Initialize` 本身也是原子的：runner 数组先在局部构建，`PlayerLoop.SetPlayerLoop` 成功之后才发布到静态字段——
+   Unity 会拒绝畸形 loop 并抛异常，提前发布会让 `AddAction` 在“没有 loop 泵”的状态下照常接受任务。
    它先校验 `Update` / `FixedUpdate` / `PostLateUpdate` 三个 header 全都在，**再**创建或复用任何 runner：
    旧写法边插入边建 runner，第二个 header 缺失时会留下半初始化的 `runners`，随后 `AddAction` 静默接受任务
    ——与它要修的缺陷同形。无法注入的 loop 上它返回 `false`、不改状态，并用 `LastUnrepairableHeader` 指出
@@ -61,9 +63,11 @@ Status: implemented
   `docs/USAGE.md` 写明。
 - `IsInstalled` 每次读一次 loop 快照（自建扫描不分配，`GetCurrentPlayerLoop` 自身的分配随 Unity 版本而异），
   不要每帧调用。
-- 执行者：`src/NextTask.NetCoreTests/Tests.PlayerLoop.cs`（失联任务确实 Pending、健康检查能识别、
-  重装后旧队列与新任务都能完成、只缺一个 runner 的部分替换也能识别与修复、缺标准 header 的 loop 返回
-  `false` 而不抛且不留半初始化、tracker 归零）。
+- 执行者分两层：`src/NextTask.NetCoreTests/Tests.PlayerLoop.cs`（共享进程：失联任务确实 Pending、
+  健康检查能识别、重装后旧队列与新任务都能完成、只缺一个 runner 的部分替换也能识别与修复、缺标准 header
+  的 loop 返回 `false` 而不抛且指出缺哪个、tracker 归零）；`dotnet run … -- looprepair`（**独立进程**：
+  进程内 `runners` 初始为 null，才能观察“失败的重装是否留下 runner 状态”。共享进程里 `runners` 早已被前面
+  的用例填满，半初始化在那一层不可观测——这条探针是为该盲点存在的，已验证删掉原子性/补发逻辑会让它变红）。
 - 与 [池化对象的租约、代际与回调重入](2026-10-25-pooled-lifecycle-lease.md) 的关系：那条讲“池化对象
   换租客后旧引用不能污染新租户”，这条讲“全局 loop 换主人后旧 runner 不能假装还在工作”。两者共享
   “陈旧引用必须先验证再用”的判据，但对象与失败模式不同，不合并。

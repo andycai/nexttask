@@ -181,4 +181,154 @@ static partial class Tests
         loop.subSystemList = headers;
         return loop;
     }
+
+    /// <summary>
+    /// Fresh-process probe for the state a failed repair may leave behind. It has to run in its own
+    /// process: in the shared suite `runners` is already populated by the time any test runs, so a
+    /// regression that creates runners before validating the loop is invisible there. Here `runners`
+    /// starts null, which is exactly the startup situation.
+    ///
+    /// The contract: a loop this library cannot inject into must leave NO runner state, so creating a
+    /// task afterwards still fails loudly instead of queueing into objects nobody pumps.
+    /// </summary>
+    internal static int RunLoopRepairProbe()
+    {
+        var failures = 0;
+        void Expect(bool condition, string what)
+        {
+            Console.WriteLine($"{(condition ? "PASS" : "FAIL")}  looprepair: {what}");
+            if (!condition) failures++;
+        }
+
+        // 1. A loop with no standard header at all (trimmed/custom tree).
+        var defaultLoop = PlayerLoop.CreateDefault();
+        var headerless = defaultLoop;
+        headerless.subSystemList = new[] { defaultLoop.subSystemList[0] };
+        PlayerLoop.SetPlayerLoop(headerless);
+
+        var threw = false;
+        var repaired = false;
+        try { repaired = PlayerLoopHelper.EnsureInstalled(); }
+        catch (Exception ex) { threw = true; Console.WriteLine($"       unexpected throw: {ex.GetType().Name}"); }
+
+        Expect(!threw, "an unrepairable loop does not throw");
+        Expect(!repaired, "an unrepairable loop reports false");
+        Expect(PlayerLoopHelper.LastUnrepairableHeader == typeof(UnityEngine.PlayerLoop.Update),
+            "the missing header is named");
+        Expect(!PlayerLoopHelper.IsInstalled, "a failed repair does not claim to be installed");
+        Expect(ThrowsNotInitialized(), "no runner state was left behind (task creation still fails loudly)");
+
+        // 2. The nastier shape: the first header exists and the second one does not. This is what makes
+        //    "create runners while inserting" dangerous — Update succeeds, FixedUpdate aborts.
+        var partial = defaultLoop;
+        var kept = new System.Collections.Generic.List<PlayerLoopSystem>();
+        foreach (var header in defaultLoop.subSystemList)
+        {
+            if (header.type == typeof(UnityEngine.PlayerLoop.Update) ||
+                header.type == typeof(UnityEngine.PlayerLoop.Initialization))
+            {
+                kept.Add(header);
+            }
+        }
+        partial.subSystemList = kept.ToArray();
+        PlayerLoop.SetPlayerLoop(partial);
+
+        threw = false;
+        repaired = false;
+        try { repaired = PlayerLoopHelper.EnsureInstalled(); }
+        catch (Exception ex) { threw = true; Console.WriteLine($"       unexpected throw: {ex.GetType().Name}"); }
+
+        Expect(!threw, "a partially standard loop does not throw");
+        Expect(!repaired, "a partially standard loop reports false");
+        Expect(PlayerLoopHelper.LastUnrepairableHeader == typeof(UnityEngine.PlayerLoop.FixedUpdate),
+            "the missing FixedUpdate header is named");
+        Expect(ThrowsNotInitialized(), "the partial loop left no runner state behind");
+
+        // 2b. Initialize is public API, so its own atomicity is tested directly - not via the
+        //     EnsureInstalled pre-check. A caller passing a loop without the standard headers must get
+        //     an exception AND no runner state: if the runners were created first, AddAction would
+        //     accept work into objects the rejected loop never pumps.
+        var direct = defaultLoop;
+        direct.subSystemList = new[] { defaultLoop.subSystemList[0] };
+        var initializeThrew = false;
+        try { PlayerLoopHelper.Initialize(ref direct); }
+        catch (Exception ex)
+        {
+            initializeThrew = ex is InvalidOperationException;
+            Console.WriteLine($"       Initialize rejected the loop: {ex.GetType().Name}");
+        }
+        Expect(initializeThrew, "Initialize rejects a loop without the standard headers");
+        Expect(ThrowsNotInitialized(), "a rejected Initialize left no runner state behind");
+
+        // 2c. The remaining atomicity hole: every header is present, but Unity itself rejects the loop
+        //     (SetPlayerLoop throws). Runner instances must not become visible before that call
+        //     succeeds, otherwise AddAction accepts work into a runner the engine never pumps.
+        var rejected = defaultLoop;
+        UnityEngine.LowLevel.PlayerLoop.setPlayerLoopHook = _ => throw new ArgumentException("engine rejected the loop");
+        var setThrew = false;
+        try
+        {
+            try { PlayerLoopHelper.Initialize(ref rejected); }
+            catch (Exception ex) { setThrew = ex is ArgumentException; Console.WriteLine($"       Initialize surfaced: {ex.GetType().Name}"); }
+        }
+        finally
+        {
+            UnityEngine.LowLevel.PlayerLoop.setPlayerLoopHook = null;
+        }
+        Expect(setThrew, "a rejected SetPlayerLoop is surfaced to the caller");
+        Expect(ThrowsNotInitialized(), "a rejected SetPlayerLoop left no runner state behind");
+
+        // 2d. An exception published while there is no loop to drain on must be flushed by the repair.
+        //     This only reproduces in a fresh process: once `runners` exists, AddContinuation succeeds
+        //     even on a detached loop, so the item waits in a runner that the repair later re-attaches.
+        var delivered = new System.Collections.Generic.List<Exception>();
+        Action<Exception> handler = ex => delivered.Add(ex);
+        NextTaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("queued before any loop"));
+            HostLoop.Pump(2);
+            Expect(delivered.Count == 0, "a publish made before initialization is not delivered yet");
+
+            PlayerLoop.SetPlayerLoop(defaultLoop);
+            Expect(PlayerLoopHelper.EnsureInstalled(), "the repair runs after the stranded publish");
+            HostLoop.Pump(2);
+            Expect(delivered.Count == 1,
+                $"the repair flushes the stranded exception (got {delivered.Count})");
+        }
+        finally
+        {
+            NextTaskScheduler.UnobservedTaskException -= handler;
+        }
+
+        // 3. Recovery still works from the same process once a usable loop is back.
+        PlayerLoop.SetPlayerLoop(defaultLoop);
+        Expect(PlayerLoopHelper.EnsureInstalled(), "a usable loop is repaired after the failed attempts");
+        Expect(PlayerLoopHelper.IsInstalled, "the repaired loop is reported installed");
+        Expect(PlayerLoopHelper.LastUnrepairableHeader == null, "the failure marker is cleared by a repair");
+        var task = NextTask.DelayFrame(1);
+        HostLoop.Pump(2);
+        Expect(task.Status == NextTaskStatus.Succeeded, "tasks run after the repair");
+        if (task.Status == NextTaskStatus.Succeeded) task.GetAwaiter().GetResult();
+
+        return failures;
+    }
+
+    /// <summary>Creating a task must still fail loudly when the library has no usable loop.</summary>
+    static bool ThrowsNotInitialized()
+    {
+        try
+        {
+            NextTask.Delay(1);
+            return false;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message.Contains("not initialized");
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }

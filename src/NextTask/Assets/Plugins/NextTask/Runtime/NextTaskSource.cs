@@ -95,13 +95,14 @@ namespace Next.Tasks
 
     /// <summary>
     /// What a combination does with a child that faults (or is canceled) after the aggregate has
-    /// already settled and nobody is left to await it. `Ignore` keeps the historical behaviour and
-    /// costs nothing; `Count` only maintains counters; `Publish` also routes the fault to
-    /// <see cref="NextTaskScheduler.UnobservedTaskException"/>.
+    /// already settled and nobody is left to await it. `Ignore` keeps the historical behaviour: no
+    /// counting, no queueing, no allocation (the consumption itself already costs one extra
+    /// <c>GetStatus</c> so that a stale handle stays silent); `Count` only maintains counters;
+    /// `Publish` also routes the fault to <see cref="NextTaskScheduler.UnobservedTaskException"/>.
     /// </summary>
     public enum LoserFaultPolicy
     {
-        /// <summary>Drop it. The cheapest mode and the default (unchanged historical behaviour).</summary>
+        /// <summary>Drop it: no counters, no queue, no allocation. The default (historical behaviour).</summary>
         Ignore = 0,
         /// <summary>Count it (and its type); never publish.</summary>
         Count = 1,
@@ -214,6 +215,11 @@ namespace Next.Tasks
         /// </summary>
         internal static void RetryPendingUnobserved()
         {
+            // Clear the latch first: the scheduled drain item can be dropped without ever running
+            // (PlayerLoopRunner.Clear), which leaves `drainScheduled` at 1 and silently blocks every
+            // later publish. Retrying must therefore be able to recover from that state, not just
+            // call ScheduleDrain, which would see the stale 1 and do nothing.
+            Volatile.Write(ref drainScheduled, 0);
             ScheduleDrain();
         }
 
@@ -225,6 +231,9 @@ namespace Next.Tasks
                 Publish(ex);
             }
         }
+
+        /// <summary>Test-only entry point for the publish queue (the host suite is a separate assembly).</summary>
+        internal static void PublishUnobservedForTest(Exception ex) => PublishUnobservedTaskException(ex);
 
         /// <summary>Number of unobserved exceptions waiting for the player loop to publish them.</summary>
         public static int PendingUnobservedCount => pendingUnobserved.Count;

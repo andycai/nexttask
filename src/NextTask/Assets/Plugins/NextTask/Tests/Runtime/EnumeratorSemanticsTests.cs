@@ -173,14 +173,15 @@ namespace Next.Task.Tests
                 f => frames = f);
 
             // A 13-byte TextAsset is often already loaded by the time our first MoveNext runs (one frame
-            // after the request), so this test cannot claim the polling branch. Say which branch ran and
-            // assert the appropriate shape; the continuous-polling branch is pinned deterministically by
-            // the host suite (Tests.UnityAwaiters.cs), where the stub keeps the operation pending.
+            // after the request), so this run usually exercises the "already done" branch, not polling.
+            // It therefore asserts only what holds for both branches; a frame-count branch here would be
+            // flaky (isDone can flip between our first MoveNext and the next tick, which is a correct
+            // implementation resuming one frame later). The continuous-polling branch is pinned
+            // deterministically by the host suite, where the stub keeps the operation pending.
             Debug.Log($"MEASURED async operation: frames={frames} resumptions={resumptions} pendingAtYield={pendingAtYield}");
             Assert.AreEqual(1, resumptions, "yielding an AsyncOperation must resume exactly once");
             Assert.IsTrue(doneAtResume, "the coroutine resumes only after the operation reports isDone");
             Assert.GreaterOrEqual(frames, 2, "an AsyncOperation yield is not the yielding frame");
-            if (pendingAtYield) Assert.GreaterOrEqual(frames, 3, "a pending operation must be polled, not parked one tick");
             Assert.IsNotNull(request.asset, "the loaded asset is available after the yield");
         }
 

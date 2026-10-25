@@ -1,7 +1,8 @@
 // Losing-branch diagnostics: a WhenAny winner settles the aggregate, and the branches that are still
 // running are consumed by the combiner so they return to their pool. Until now that consumption
 // swallowed their outcome unconditionally, so a losing branch could fault forever without a trace.
-// The policy decides what happens; the default keeps the documented silence and the zero-cost path.
+// The policy decides what happens; the default keeps the documented silence (no counters, no queue,
+// no allocation - apart from the status read that keeps a stale handle quiet).
 #pragma warning disable CS1591
 
 using System;
@@ -98,6 +99,37 @@ static partial class Tests
                         $"loser diagnostics: a cancellation is not a fault (got {NextTaskScheduler.LoserFaultCount})");
                     Check(observed.Count == 0, $"loser diagnostics: a canceled loser is not published (got {observed.Count})");
                     Consume(combined);
+                });
+            }
+
+            // 77b. WhenAll's siblings take the same path: two children faulting means the aggregate keeps
+            //      the first exception and the other lands in the loser channel (the CHANGELOG names this
+            //      case, so it needs an executor of its own).
+            {
+                NextTaskScheduler.LoserFaultPolicy = LoserFaultPolicy.Publish;
+                NextTaskScheduler.ResetLoserCounters();
+                WithUnobservedHandler(observed =>
+                {
+                    var first = AutoResetNextTaskCompletionSource<int>.Create();
+                    var second = AutoResetNextTaskCompletionSource<int>.Create();
+                    var combined = NextTask.WhenAll(
+                        new NextTask<int>(first, first.Version),
+                        new NextTask<int>(second, second.Version));
+
+                    first.TrySetException(new ApplicationException("first boom"));
+                    HostLoop.Pump(1);
+                    second.TrySetException(new ApplicationException("second boom"));
+                    HostLoop.Pump(2);
+
+                    Exception aggregate = null;
+                    try { combined.GetAwaiter().GetResult(); }
+                    catch (Exception ex) { aggregate = ex; }
+                    Check(aggregate is ApplicationException && aggregate.Message == "first boom",
+                        $"whenall losers: the aggregate keeps its first exception (got {aggregate?.Message ?? "none"})");
+                    Check(NextTaskScheduler.LoserFaultCount == 1,
+                        $"whenall losers: the remaining fault is counted once (got {NextTaskScheduler.LoserFaultCount})");
+                    Check(observed.Count == 1 && observed[0] is ApplicationException,
+                        $"whenall losers: the remaining fault is published once (got {observed.Count})");
                 });
             }
 

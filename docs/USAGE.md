@@ -486,7 +486,9 @@ await new WaitUntil(() => Input.anyKeyDown);
 - 等待固定步期间协程仍挂在 `Update` runner 上做取消看门狗：`timeScale = 0`、暂停或任何没有固定步的时段，取消仍在下一帧生效并执行 `finally`。
 - 协程在固定步里结束时，`await` 之后的代码也在 `FixedUpdate` 相位继续（与 Unity 的嵌套协程一致）。
 - `WaitForEndOfFrame` 仍在 `Update` 侧近似（至少一个 tick），不承诺“渲染/呈现之后”。
-- 无法解释的 `YieldInstruction` 抛 `NotSupportedException`，不会静默当成一帧。
+- 无法解释的 `YieldInstruction` 抛 `NotSupportedException`，不会静默当成一帧。注意 `Coroutine`
+  （`yield return StartCoroutine(child)` 的返回值）也不在支持范围内：改成 `yield return child`
+  或 `await child`，嵌套协程会被驱动。
 - 其它无法解释的值按 Unity 的警告行为等待一帧。
 
 PlayMode 实测的帧数（Unity 2022.3.60f1，`Time.captureDeltaTime = 1/60`）：

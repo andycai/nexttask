@@ -6,6 +6,7 @@ static class Program
     {
         if (args.Length > 0 && args[0] == "bench") return Bench.Run();
         if (args.Length > 0 && args[0] == "uninit") return Tests.RunUninitializedProbe();
+        if (args.Length > 0 && args[0] == "looprepair") return Tests.RunLoopRepairProbe();
         return Tests.Run();
     }
 }

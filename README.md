@@ -45,14 +45,15 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
 | 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 22/22（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） |
-| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction` / `AsyncOperation`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比；`AsyncOperation` 用真实 `Resources.LoadAsync` 覆盖，见 `docs/COMPATIBILITY.md` |
+| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
+| 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
 | "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
 | 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 |
 | 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） |
 | 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
 | 组合器败者故障可见性可配置（默认静默，可计数/发布） | ✅ 宿主 `Tests.Diagnostics.cs`：Ignore/Count/Publish 三档、OCE 归取消、败者仍被消费 |
-| PlayerLoop 被外部重设后能识别并重装、重装不丢已排队任务 | ✅ 宿主 `Tests.PlayerLoop.cs`：失联即 `Pending`、`IsInstalled` 识别、`EnsureInstalled` 修复且保留旧队列、部分 runner 缺失也能诊断 |
+| PlayerLoop 被外部重设后能识别并重装、重装不丢已排队任务 | ✅ 宿主 `Tests.PlayerLoop.cs` + 独立进程探针 `-- looprepair`：失联即 `Pending`、`IsInstalled` 识别、`EnsureInstalled` 修复且保留旧队列、不可注入的 loop 不抛且不留半初始化 |
 | 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
 | `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op |

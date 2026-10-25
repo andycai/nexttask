@@ -56,9 +56,14 @@
 - `scripts/bench.sh` now carries explicit zero-allocation budgets for `yield` and `whenall` 2/3/4-ary; they
   were reported as 0 B/op but a regression could not turn the benchmark red.
 - `EnsureInstalled()` reports an unrepairable loop (one without the standard headers) instead of
-  throwing, and validates every header before creating any runner: a failed repair used to leave
-  `runners` half-populated, after which `AddAction` silently accepted tasks into detached objects. It
-  also retries the unobserved-exception drain after a successful repair.
+  throwing, and validates every header before creating any runner; `Initialize` now publishes the
+  runner array only after `SetPlayerLoop` succeeds, so a loop the engine rejects cannot leave the
+  library claiming a loop it does not have (which made `AddAction` accept work into a queue nobody
+  pumps). A successful repair also retries the unobserved-exception drain, including recovery from a
+  drain latch left stuck by `PlayerLoopRunner.Clear`.
+- A dedicated fresh-process probe (`dotnet run … -- looprepair`, wired into `scripts/verify.sh`) covers
+  the half-initialized states: they are invisible in the shared suite, where `runners` is already
+  populated before any test runs.
 - Replacing the player loop (`SetPlayerLoop`, exiting play mode, an ECS framework) detached every
   injected runner while `runners` stayed non-null, and `Init()` treated that static array as proof of
   health. Tasks created afterwards were queued into objects nobody pumped and stayed pending forever
