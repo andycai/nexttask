@@ -182,7 +182,7 @@
   `NextTaskScheduler.UnobservedTaskException` (previously only discovered at GC time).
 - `WithCancellation(CancellationToken)`: races the task against a token without stopping the source.
 - `Timeout(TimeSpan|int)`: faults with `TimeoutException` when the task outlives the budget
-  (game time, like `Delay`).
+  (realtime, unlike `Delay`).
 - `SuppressCancellationThrow()`: reports cancellation as `(IsCanceled, Result)` / `bool` instead of
   throwing; faults still propagate.
 - Unity cancellation bridges: `AsyncOperation`, `ResourceRequest`, `UnityWebRequestAsyncOperation`

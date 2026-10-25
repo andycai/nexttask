@@ -198,13 +198,22 @@ namespace Next.Tasks
         {
             int initialFrame;
             double deadline;
+            double duration;
             DelayType delayType;
+            bool deadlinePending;
 
             public static INextTaskSource Create(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
             {
                 var result = Rent();
                 result.delayType = delayType;
-                result.deadline = NextTaskClock.Now(delayType) + delayTimeSpan.TotalSeconds;
+                result.duration = delayTimeSpan.TotalSeconds;
+                // A Delay can be created off the main thread (a RunOnThreadPool continuation does exactly
+                // that), and the neighbouring frameCount read is already guarded for that reason. Reading
+                // a Unity clock is not something this library may assume works there, so resolve the
+                // deadline on the first tick instead — the player loop is on the main thread, so that
+                // read is safe. The only cost is that the budget starts at the first tick, under a frame.
+                result.deadlinePending = !PlayerLoopHelper.IsMainThread;
+                result.deadline = result.deadlinePending ? 0d : NextTaskClock.Now(delayType) + result.duration;
                 result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
@@ -214,6 +223,11 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
+                if (deadlinePending)
+                {
+                    deadline = NextTaskClock.Now(delayType) + duration;
+                    deadlinePending = false;
+                }
                 if (initialFrame == Time.frameCount) return true; // never completes in the creating frame
                 if (NextTaskClock.Now(delayType) < deadline) return true;
                 core.TrySetResult(AsyncUnit.Default);
@@ -223,7 +237,9 @@ namespace Next.Tasks
             protected override void ResetState()
             {
                 deadline = default;
+                duration = default;
                 delayType = default;
+                deadlinePending = default;
                 cancellationToken = default;
             }
         }

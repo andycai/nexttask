@@ -45,7 +45,14 @@ namespace Next.Tasks.Editor
         {
             using (new EditorGUILayout.HorizontalScope())
             {
-                enableAutoReload = EditorGUILayout.ToggleLeft("Auto Reload", enableAutoReload);
+                var autoReload = EditorGUILayout.ToggleLeft("Auto Reload", enableAutoReload);
+                if (autoReload != enableAutoReload)
+                {
+                    // Persist the toggle: the value is read from EditorPrefs in OnEnable, so without this
+                    // the user's choice was forgotten every time the window closed and the read was dead.
+                    enableAutoReload = autoReload;
+                    EditorPrefs.SetBool("NextTaskTrackerWindow_EnableAutoReload", enableAutoReload);
+                }
                 if (GUILayout.Button("Reload", GUILayout.Width(60)))
                 {
                     Repaint();

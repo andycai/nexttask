@@ -350,6 +350,41 @@ static partial class Tests
             RunUntilComplete(gameTime); // succeeds once time resumes
         }
 
+        // 31d. The same clock choice on Timeout: the overload exists and it actually picks the clock,
+        //      not just the default. A game-time budget must NOT fire while the game is paused, which is
+        //      exactly the opposite of the default, so this fails if the parameter is ignored.
+        {
+            using var cts = new CancellationTokenSource();
+            NextTask gameTimeBudget;
+            HostLoop.TimeScale = 0f;
+            try
+            {
+                var realtime = NextTask.DelayFrame(400, PlayerLoopTiming.Update, cts.Token)
+                    .Timeout(TimeSpan.FromMilliseconds(50), DelayType.Realtime);
+                gameTimeBudget = NextTask.DelayFrame(400, PlayerLoopTiming.Update, cts.Token)
+                    .Timeout(TimeSpan.FromMilliseconds(50), DelayType.DeltaTime);
+                HostLoop.Pump(6);
+
+                Check(realtime.Status == NextTaskStatus.Faulted,
+                    $"Timeout(Realtime) fires while paused (got {realtime.Status})");
+            }
+            finally
+            {
+                HostLoop.TimeScale = 1f;
+            }
+
+            Check(gameTimeBudget.Status == NextTaskStatus.Pending,
+                $"Timeout(DeltaTime) does not fire while paused (got {gameTimeBudget.Status})");
+
+            // Resume the clock: the game-time budget is still unspent, so it must expire now.
+            HostLoop.Pump(6);
+            Check(gameTimeBudget.Status == NextTaskStatus.Faulted,
+                $"Timeout(DeltaTime) fires once the scaled clock runs (got {gameTimeBudget.Status})");
+
+            cts.Cancel();
+            HostLoop.Pump(2);
+        }
+
         return failures;
     }
 

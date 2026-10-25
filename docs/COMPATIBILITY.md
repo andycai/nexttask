@@ -94,7 +94,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 `实测`（宿主）+ `推断`（真机需验证）：
 
-- `NextTask.Delay` 累加 `Time.deltaTime`（`ignoreTimeScale` 时用 `Time.unscaledDeltaTime`），
+- `NextTask.Delay` 比较所选 `DelayType` 时钟上的绝对截止时刻（默认 `Time.timeAsDouble`；`ignoreTimeScale` 时用 `Time.unscaledTimeAsDouble`），
   `DelayFrame` / `Yield` 数 player loop tick；`Timeout` 也只在这些 tick 上观察。
 - 应用进入后台时 Unity 通常**停止泵 player loop**，因此这些等待整体冻结，回到前台后继续；
   冻结期间 `Timeout` 同样不走，即“后台不会被超时取消”。
@@ -107,7 +107,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 ### `Delay` 的时间基准
 
-`NextTask.Delay(...)` 累加 `Time.deltaTime`（或 `ignoreTimeScale` 时的 `Time.unscaledDeltaTime`），
+`NextTask.Delay(...)` 比较 `DelayType` 所选时钟上的绝对截止时刻（默认 `Time.timeAsDouble`，`ignoreTimeScale` 时 `Time.unscaledTimeAsDouble`），
 即**游戏时间**，不是墙钟时间。`-batchmode` 下循环跑得比实时快，因此用
 `realtimeSinceStartup` 断言会测到帧节奏而不是延时契约；测试改用 `Time.unscaledTime`。
 
@@ -139,7 +139,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 - **同一 tick 内源已完成、token 又刚好取消 → 交付结果**（不丢数据）。
 - **源仍在跑 → 取消/超时生效**，源被交给 fire-and-forget 路径消费；它**不会被停止**（不接收 token 的源无法停止）。
-- 时间预算用**游戏时间**（`Time.deltaTime`），与 `Delay` 同一条时钟。
+- 时间预算默认用**墙钟**（`DelayType.Realtime`，`Time.realtimeSinceStartupAsDouble`），因此 `timeScale = 0` 或编辑器暂停时**仍会**超时；要游戏时间语义传 `DelayType.DeltaTime`。
 - 只有 `IEnumerator` 是取消优先：无法预知下一次 `MoveNext` 是否会结束协程，且取消后不应再执行用户代码。
 - `AsyncOperation` 家族同样是"结果优先"，且**已完成的 web request 不会被 `Abort()`**——同一 tick 内
   操作完成与 token 触发同时发生时，交付结果。

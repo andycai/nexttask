@@ -669,7 +669,7 @@ cts.CancelAfter(1000); // BCL 定时器；token 线程安全，任务在主线�
 await NextTask.Delay(5000, cancellationToken: cts.Token);
 ```
 
-`CancellationTokenSource.CancelAfter` 是墙钟时间；`NextTask.Timeout` 是游戏时间。需要墙钟超时并真正停止传输时，用 `CancelAfter` 加 `WithCancellation`。
+`CancellationTokenSource.CancelAfter` 与 `NextTask.Timeout`（默认 `DelayType.Realtime`）都按墙钟计时。两者的差别不在时钟，而在**是否真正取消源**：`Timeout` 只是放弃等待并消费源，源本身继续跑；需要真的中止传输时用 `CancelAfter` 加 `WithCancellation`。
 
 ### 8.2 对象销毁 token
 
@@ -1025,7 +1025,7 @@ TaskPool.ClearAll();            // 丢弃所有保留实例；活跃租借不受
 
 `SetMaxPoolSize` 传负值会抛 `ArgumentOutOfRangeException`。它只影响之后的 `TryPush`；已经保留的实例不会立即被裁掉。超限时新完成的实例不会入池，会正常被 GC。
 
-`TaskPool<T>` 是给库内和自定义池化类型使用的底层结构，不会自动注册到 `TaskPool.ClearAll()` 的全局清理列表；全局统计与清理只覆盖库内部注册的池。`PooledDelegate<T>`（Unity awaiter 的 continuation 桥）目前也没有注册，因此 `PooledCount` / `ClearAll` 不包含它。
+`TaskPool<T>` 是给库内和自定义池化类型使用的底层结构，不会自动注册到 `TaskPool.ClearAll()` 的全局清理列表；全局统计与清理只覆盖库内部注册的池。`PooledDelegate<T>`（Unity awaiter 的 continuation 桥）**已注册**，所以 `PooledCount` / `ClearAll` 覆盖它。自己写的池化类型要进全局统计，同样需要在首次使用时调用 `TaskPool.RegisterPool`。
 
 高级用法：`TaskPool<T>` + `ITaskPoolNode<T>` 可以给自己的池化类型复用同一套有界池：
 
@@ -1170,7 +1170,7 @@ public sealed class HttpRequestController : MonoBehaviour
         {
             using (var request = UnityWebRequest.Get(url))
             {
-                // Timeout 是游戏时间预算；超时后请求会被放弃。
+                // Timeout 默认按墙钟；超时后请求会被放弃（不会收到取消信号）。
                 // 如果要超时时真正 Abort，请用 CancelAfter + WithCancellation。
                 var result = await request.SendWebRequest()
                     .WithCancellation(ct)
@@ -1409,7 +1409,7 @@ public static class NextTaskDiagnostics
 | `Not yet completed, NextTask only allows await.` | 对未完成任务调用 `GetAwaiter().GetResult()` | 用 `await`；不要阻塞等待 |
 | `Token version mismatch, can not await twice or use after completion.` | 二次 `await`、`await` 后读 `Status`、二次 `Forget`（已消费）、复用已消费的 source | 每个任务只消费一次；需要结果就先保存 |
 | `Already continuation registered, can not await twice.` | 同一个未完成任务被 `await` 两次、二次 `Forget`（仍在 pending），或在组合里出现两次 | 拆成两个任务；不要重复使用同一个实例 |
-| `TimeoutException` | `Timeout` 预算耗尽 | 检查游戏时间是否被暂停；必要时改用墙钟 `CancelAfter` + `WithCancellation` |
+| `TimeoutException` | `Timeout` 预算耗尽 | 默认墙钟，暂停也会触发；要游戏时间语义传 `DelayType.DeltaTime`。需要真正中止源时用 `CancelAfter` + `WithCancellation` |
 | `OperationCanceledException` | token 取消或销毁 token 触发 | 正常路径可捕获；需要数据化时用 `SuppressCancellationThrow` |
 | `NotSupportedException: NextTask cannot drive the yield instruction ...` | 协程 `yield` 了桥接不认识的 `YieldInstruction` | 改用 `NextTask.Delay` / `WaitUntil`，或 yield `CustomYieldInstruction` |
 | `Cannot read WaitForSeconds.m_Seconds` | IL2CPP 裁剪或字段改名 | 用 `NextTask.Delay(seconds)` 替代 `yield return new WaitForSeconds(...)` |

@@ -206,7 +206,7 @@ await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回�
 // 外层取消：返回的任务被取消，源本身继续运行（无法停止不接收 token 的源），但会被放弃而非泄漏
 await NextTask.Delay(5000).WithCancellation(cts.Token);
 
-// 超时：游戏时间计，超时 → TimeoutException（Faulted，不是 Canceled）
+// 超时：默认墙钟计（DelayType.Realtime），超时 → TimeoutException（Faulted，不是 Canceled）
 await LoadAsync().Timeout(TimeSpan.FromSeconds(1));
 await LoadAsync().Timeout(1000);
 

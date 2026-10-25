@@ -201,28 +201,43 @@ namespace Next.Tasks
             }
 
             var survivors = 0;
-            for (int i = 0; i < count; i++)
+            try
             {
-                var action = runItems[i];
-                runItems[i] = null;
-                if (action == null) continue;
-
-                try
+                for (int i = 0; i < count; i++)
                 {
-                    if (action.MoveNext())
+                    var action = runItems[i];
+                    runItems[i] = null;
+                    if (action == null) continue;
+
+                    try
                     {
-                        runItems[survivors++] = action;
+                        if (action.MoveNext())
+                        {
+                            runItems[survivors++] = action;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        PlayerLoopHelper.NoteItemFailure(action, ex);
+#if NEXTTASK_TASK_TRACKING
+                        // Test build: a loop item that throws has stranded its task. Fail the run loudly
+                        // instead of leaving a task pending with only a log line.
+                        throw;
+#endif
                     }
                 }
-                catch (Exception ex)
+            }
+            catch
+            {
+                // The tracking build rethrows to fail the test run. `running` must still be released:
+                // leaving it set makes every later AddAction queue into waitQueue behind a pump that
+                // never runs again, turning one loud failure into a silently dead loop. The items after
+                // the throw are dropped (the run is already failing); no survivor is re-queued.
+                lock (runningAndQueueLock)
                 {
-                    PlayerLoopHelper.NoteItemFailure(action, ex);
-#if NEXTTASK_TASK_TRACKING
-                    // Test build: a loop item that throws has stranded its task. Fail the run loudly
-                    // instead of leaving a task pending with only a log line.
-                    throw;
-#endif
+                    running = false;
                 }
+                throw;
             }
 
             lock (runningAndQueueLock)

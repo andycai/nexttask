@@ -550,7 +550,15 @@ namespace Next.Tasks
                 // the one failure mode the API has no way to surface. Publishing the exception here is a
                 // last resort, not the normal path — subclasses that can attribute a failure to user
                 // code still catch it themselves (the coroutine bridge does, to release its stack).
-                core.TrySetException(ex);
+                //
+                // TrySet* is first-completion-wins: if this step already completed the core (a
+                // TrySetResult followed by a throwing AfterKeep, say), the exception would otherwise be
+                // dropped on the floor — neither delivered nor reported. Hand it to the unobserved sink
+                // instead, which is where "nobody will ever see this" belongs.
+                if (!core.TrySetException(ex))
+                {
+                    NextTaskScheduler.PublishUnobservedTaskException(ex);
+                }
                 return false;
             }
         }

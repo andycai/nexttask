@@ -122,7 +122,9 @@ namespace Next.Tasks
     //
     // Ordering is deliberate and is the library's unified cancellation rule:
     //   1. an already-available result wins (never throw away data the source produced);
-    //   2. otherwise the abort condition (token, then deadline) decides.
+    //   2. otherwise the single abort condition decides — each flavour has exactly one (a token for
+    //      WithCancellation, a deadline for Timeout), so "token before deadline" is not an ordering
+    //      this code chooses; both are simply consulted in the order the fields exist.
     //
     // The inner source is kept as the non-generic INextTaskSource so the AsyncUnit flavours need no
     // adapter object: TResult alone decides the result shape.

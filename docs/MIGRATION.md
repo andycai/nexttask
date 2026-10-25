@@ -47,8 +47,9 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 **2. 非泛型 `SuppressCancellationThrow` 返回 `bool`**，不是 UniTask 的 `(bool, AsyncUnit)`。
 `AsyncUnit` 对调用方没有信息量，多一层解构只是噪音。跨两者迁移时这一行要改。
 
-**3. `Timeout` 用游戏时间**，与 `Delay` 同一条时钟（`Time.deltaTime`）。UniTask 的 `Timeout` 默认按
-真实时间。编辑器暂停或用 `Time.timeScale = 0` 时两者行为不同。
+**3. `Timeout` 默认按墙钟**（`DelayType.Realtime`），与 UniTask 一致：编辑器暂停或
+`Time.timeScale = 0` 时**仍然**会超时。要旧行为就显式传 `DelayType.DeltaTime`。
+`Delay` 的默认仍是游戏时间。
 
 **4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAll`/`WhenAny`
 的 2–4 元实测 0 B/op，`WhenAll<T>` 数组只剩结果数组本身）。UniTask 靠代码生成把 2–15 元都做成零分配，
@@ -114,7 +115,7 @@ var loaded = await Task.Run(() => Load(path)).AsNextTask();           // BCL Tas
 - **`WaitForEndOfFrame` 与 Unity 原生是否等价未证实**（`猜测`）。它被实现在 `LastPostLateUpdate`，
   PlayMode 测试只证明"在 Update 之后恢复"，不证明与渲染/呈现的相对顺序一致。
   证实或推翻方式见 `docs/COMPATIBILITY.md`。
-- **移动端后台/暂停期间的 `Delay`/`Timeout` 语义未定**（`推断`）：等待按游戏时间与前台 tick 推进，
+- **移动端后台/暂停期间的语义**：`Delay`（默认 `DeltaTime`）不会前进，`Timeout`（默认 `Realtime`）会继续计时并超时；
   后台期间冻结、不会被超时取消，库也不桥接 `OnApplicationPause`。需要“后台即取消”的项目自己接 token；
   详见 `docs/COMPATIBILITY.md` 的“移动端后台 / 暂停期间的等待语义”。
 - **IL2CPP 只做了条件编译验证**，不是真机验证。ARM64 与 HybridCLR 均标为待验证。
