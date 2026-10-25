@@ -9,7 +9,7 @@ using Next.Tasks;
 using UnityEngine;
 using UnityEngine.TestTools;
 
-namespace Next.Task.Tests
+namespace Next.Tasks.Tests
 {
     /// <summary>
     /// Semantics of the coroutine bridge, checked against the engine rather than against our own

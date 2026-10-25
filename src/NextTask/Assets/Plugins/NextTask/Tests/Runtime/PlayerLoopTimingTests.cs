@@ -8,7 +8,7 @@ using Next.Tasks;
 using UnityEngine;
 using UnityEngine.TestTools;
 
-namespace Next.Task.Tests
+namespace Next.Tasks.Tests
 {
     /// <summary>
     /// Real-PlayerLoop tests. These deliberately run inside a Unity player loop (not a host stub),

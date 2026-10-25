@@ -7,7 +7,7 @@ using Next.Tasks;
 using UnityEngine;
 using UnityEngine.TestTools;
 
-namespace Next.Task.Tests
+namespace Next.Tasks.Tests
 {
     /// <summary>
     /// The two places where code leaves the main thread: SwitchToThreadPool / RunOnThreadPool, and the

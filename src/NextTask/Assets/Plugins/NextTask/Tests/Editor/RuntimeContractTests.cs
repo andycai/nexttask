@@ -11,7 +11,7 @@ using UnityEngine.LowLevel;
 using UnityEngine.TestTools;
 using PlayerLoopType = UnityEngine.PlayerLoop;
 
-namespace Next.Task.Tests.Editor
+namespace Next.Tasks.Tests.Editor
 {
     /// <summary>
     /// EditMode coverage: the parts of the runtime that must hold without a running player loop —

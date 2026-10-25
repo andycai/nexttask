@@ -1,6 +1,6 @@
 {
     "name": "Next.Task.Tests.Editor",
-    "rootNamespace": "Next.Task.Tests.Editor",
+    "rootNamespace": "Next.Tasks.Tests.Editor",
     "references": [
         "NextTask.Runtime",
         "Next.Task.Tests.Runtime",

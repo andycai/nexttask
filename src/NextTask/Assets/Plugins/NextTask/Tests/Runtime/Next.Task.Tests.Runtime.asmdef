@@ -1,6 +1,6 @@
 {
     "name": "Next.Task.Tests.Runtime",
-    "rootNamespace": "Next.Task.Tests",
+    "rootNamespace": "Next.Tasks.Tests",
     "references": [
         "NextTask.Runtime",
         "UnityEngine.TestRunner",
