@@ -133,7 +133,7 @@ await NextTask.Delay(500);                       // 500ms，受 timeScale 影响
 await NextTask.Delay(TimeSpan.FromSeconds(1.5), ignoreTimeScale: true); // 真实时间
 await NextTask.DelayFrame(3);                    // 3 帧
 await NextTask.WaitForFixedUpdate();             // 等价协程 WaitForFixedUpdate（注入在末尾）
-await NextTask.WaitForEndOfFrame();              // 等价 WaitForEndOfFrame（PostLateUpdate 末尾）
+await NextTask.WaitForEndOfFrame();              // WaitForEndOfFrame 的近似（PostLateUpdate 末尾，非等价）
 await NextTask.WaitUntil(() => hp <= 0);         // 每 tick 轮询，false 不重入池
 await NextTask.WaitUntil(enemy, e => e.IsDead);  // state 重载：闭包零分配
 ```

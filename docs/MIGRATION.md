@@ -99,6 +99,9 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 - **`WaitForEndOfFrame` 与 Unity 原生是否等价未证实**（`猜测`）。它被实现在 `LastPostLateUpdate`，
   PlayMode 测试只证明"在 Update 之后恢复"，不证明与渲染/呈现的相对顺序一致。
   证实或推翻方式见 `docs/COMPATIBILITY.md`。
+- **移动端后台/暂停期间的 `Delay`/`Timeout` 语义未定**（`推断`）：等待按游戏时间与前台 tick 推进，
+  后台期间冻结、不会被超时取消，库也不桥接 `OnApplicationPause`。需要“后台即取消”的项目自己接 token；
+  详见 `docs/COMPATIBILITY.md` 的“移动端后台 / 暂停期间的等待语义”。
 - **IL2CPP 只做了条件编译验证**，不是真机验证。ARM64 与 HybridCLR 均标为待验证。
 - **域重载后的任务丢失**属于 Unity 语义（重载会清空所有托管状态），不做恢复。
 - `AutoResetNextTaskCompletionSource<T>` 归还池后旧 token 失效；对已消费的任务再取 `Status`

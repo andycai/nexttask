@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Documentation: `WaitForEndOfFrame` is no longer described as equivalent to Unity's native yield anywhere
+  (it is an approximation; the screenshot/order comparison is still unproven), and the mobile
+  background/pause semantics of `Delay`/`Timeout` are written down as an explicitly open contract instead
+  of being silently undefined.
+
 ### Fixed
 
 - The pooled combiners could be handed to a second tenant while a completion callback was still on the

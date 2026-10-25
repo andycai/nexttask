@@ -78,6 +78,26 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - 证实或推翻方式：在目标 Unity 版本下用 PlayMode 做截屏前后对比，或对比两者的回调帧序号。
 - 在该验证完成之前，不承诺与原生 `WaitForEndOfFrame` 等价。
 
+可选路径（都还没实现，需要目标 Unity 版本实测后决定）：Unity 2023.1+ 的 `Awaitable.EndOfFrameAsync`；
+或在旧版本提供一个明确的 MonoBehaviour 协程执行器，由调用方显式选择“真协程时序”。
+两条路都要用图形开启的 Editor/Development Player 跑截屏对照，`-batchmode -nographics` 下的
+`WaitForEndOfFrame` 永不返回，不能作为证据。
+
+### 移动端后台 / 暂停期间的等待语义（未定契约）
+
+`实测`（宿主）+ `推断`（真机需验证）：
+
+- `NextTask.Delay` 累加 `Time.deltaTime`（`ignoreTimeScale` 时用 `Time.unscaledDeltaTime`），
+  `DelayFrame` / `Yield` 数 player loop tick；`Timeout` 也只在这些 tick 上观察。
+- 应用进入后台时 Unity 通常**停止泵 player loop**，因此这些等待整体冻结，回到前台后继续；
+  冻结期间 `Timeout` 同样不走，即“后台不会被超时取消”。
+- 本库**不**在后台自动取消任务，也不提供 `OnApplicationPause`/`OnApplicationFocus` 桥接；
+  需要“后台即取消”的项目必须自己把 `CancellationToken` 接到生命周期事件上。
+- 尚未决定、需要产品裁决：后台是否应补时（elapsed 按墙钟推进）、`timeScale = 0` 与系统后台是否要区分、
+  App 退出时是否统一取消。判据在 Android/iOS 真机与 Editor 三种环境分别记录。
+
+在这些问题有结论之前，跨设备的时间语义只能按“游戏时间 + 前台 tick”理解。
+
 ### `Delay` 的时间基准
 
 `NextTask.Delay(...)` 累加 `Time.deltaTime`（或 `ignoreTimeScale` 时的 `Time.unscaledDeltaTime`），
