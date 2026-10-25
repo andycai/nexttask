@@ -314,13 +314,33 @@ static partial class Tests
             Check(currentOk, "lease (AsyncUnit wrapper): the current tenant still delivers");
         }
 
-        // L12. A teardown clears the runner without calling MoveNext. A deferred pool return must still
-        //      happen, otherwise the instance leaves the pool and the tracker keeps the entry.
+        // L12. The real play-mode teardown runs each timing's Run() then Clear(), Update before
+        //      FixedUpdate. A coroutine parked on a fixed wait is dropped by Update.Clear while still
+        //      pending; its fixed node still runs afterwards and completes it. The deferred return must
+        //      then see no outstanding entry and pool the instance.
         {
             MarkTrackerBaseline();
             var task = OneFixedTickForTeardown().WithCancellation(CancellationToken.None);
             HostLoop.PumpOnly(HostLoop.Phase.Update, 1);      // parks on the fixed node
-            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1); // completes in the fixed phase
+            var before = TaskPool.PooledCount;
+            PlayerLoopHelper.ClearTiming(PlayerLoopTiming.Update); // Run already no-op'd; Clear drops it
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);      // the node still fires and completes it
+            task.GetAwaiter().GetResult();
+            // Two returns: the fixed-step node and the coroutine promise itself.
+            Check(TaskPool.PooledCount >= before + 2,
+                $"teardown: real order - the node and the instance return to their pools (pool {before} -> {TaskPool.PooledCount})");
+            CheckTrackerDrained("teardown: real order - no tracker residue");
+
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+            CheckTrackerDrained("teardown: real order - nothing is resurrected");
+        }
+
+        // L12b. A completed but still-registered promise dropped by Clear returns immediately.
+        {
+            MarkTrackerBaseline();
+            var task = OneFixedTickForTeardown().WithCancellation(CancellationToken.None);
+            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
+            HostLoop.PumpOnly(HostLoop.Phase.FixedUpdate, 1);
             task.GetAwaiter().GetResult();                    // consumed; the return waits for the Update entry
 
             var before = TaskPool.PooledCount;
@@ -329,9 +349,6 @@ static partial class Tests
             Check(TaskPool.PooledCount > before,
                 $"teardown: the deferred promise returns to its pool (pool {before} -> {TaskPool.PooledCount})");
             CheckTrackerDrained("teardown: no tracker residue after the drop");
-
-            HostLoop.PumpOnly(HostLoop.Phase.Update, 1);
-            CheckTrackerDrained("teardown: nothing is resurrected by the next pump");
         }
 
         // L11. A wrapper consumed through a fault/cancel path must still go back to its pool.

@@ -290,12 +290,14 @@ namespace Next.Tasks
 
             void IPlayerLoopItemDropped.OnLoopDropped()
             {
-                // A teardown cleared the runner instead of calling MoveNext. Complete the deferred return
-                // so the instance goes back to its pool; a still-pending task is simply abandoned, which
-                // is the pre-existing Clear() contract.
+                // The runner will never call MoveNext for this entry again. Zero the count first: the real
+                // play-mode teardown clears Update before FixedUpdate runs, so a coroutine parked on a
+                // fixed wait is dropped here and completed by its node afterwards. That completion must
+                // see no outstanding entry and pool the instance. A task that never completes is
+                // abandoned, which is the pre-existing Clear() contract.
+                updateEntries = 0;
                 if (!returnRequested) return;
                 returnRequested = false;
-                updateEntries = 0;
                 ReturnToPool(pendingReturnToken);
             }
 
@@ -574,6 +576,7 @@ namespace Next.Tasks
 
                 EnumeratorPromise parent;
                 int epoch;
+                bool live;
 
                 FixedStepNode() { }
 
@@ -590,6 +593,7 @@ namespace Next.Tasks
                     }
                     node.parent = parent;
                     node.epoch = epoch;
+                    node.live = true;
                     try
                     {
                         PlayerLoopHelper.AddAction(PlayerLoopTiming.FixedUpdate, node);
@@ -598,6 +602,7 @@ namespace Next.Tasks
                     {
                         node.parent = null;
                         node.epoch = 0;
+                        node.live = false;
                         pool.TryPush(node);
                         throw;
                     }
@@ -605,6 +610,8 @@ namespace Next.Tasks
 
                 void IPlayerLoopItemDropped.OnLoopDropped()
                 {
+                    if (!live) return;
+                    live = false;
                     parent = null;
                     epoch = 0;
                     pool.TryPush(this);
@@ -612,6 +619,8 @@ namespace Next.Tasks
 
                 public bool MoveNext()
                 {
+                    if (!live) return false;
+                    live = false;
                     var target = parent;
                     var scheduledEpoch = epoch;
                     parent = null;

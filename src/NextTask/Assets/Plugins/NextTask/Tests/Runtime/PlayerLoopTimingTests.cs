@@ -145,7 +145,7 @@ namespace Next.Task.Tests
             Assert.IsTrue(afterDestroy.IsCancellationRequested, "the token read after destroy is already canceled");
 
             var task = NextTask.DelayFrame(1, PlayerLoopTiming.Update, afterDestroy);
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "destroy-canceled task");
             CheckCanceled(task);
         }
 
@@ -190,7 +190,7 @@ namespace Next.Task.Tests
 
             // Let the player loop complete it (still without consuming), then assert the terminal
             // Status is visible. Consuming happens afterwards, so the token is still valid here.
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "pending-GetResult task");
             Assert.AreEqual(NextTaskStatus.Succeeded, task.Status, "the task must still complete");
 
             // Consume exactly once. After this the source returns to the pool, so the old token is
@@ -314,11 +314,24 @@ namespace Next.Task.Tests
             Assert.Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
         }
 
+        const int SettleFrameBudget = 600;
+
+        /// <summary>Wait for a task, but fail the test instead of hanging the whole run if it never settles.</summary>
+        static IEnumerator SettleOrFail(NextTask task, string what)
+        {
+            for (var frame = 0; frame < SettleFrameBudget; frame++)
+            {
+                if (task.Status != NextTaskStatus.Pending) yield break;
+                yield return null;
+            }
+            Assert.Fail($"{what} stayed pending for {SettleFrameBudget} frames");
+        }
+
         /// <summary>Drives a NextTask to completion from inside a UnityTest coroutine.</summary>
         static IEnumerator RunAsync(Func<NextTask> body)
         {
             var task = body();
-            while (task.Status == NextTaskStatus.Pending) yield return null;
+            yield return SettleOrFail(task, "task");
             task.GetAwaiter().GetResult();
         }
 
