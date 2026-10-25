@@ -255,6 +255,20 @@ static partial class Tests
             RunUntilComplete(task); // drain
         }
 
+        // 3a. Time waits compare an absolute deadline rather than summing Time.deltaTime. Unity clamps
+        // deltaTime to Time.maximumDeltaTime (0.333s) on a hitch, so an accumulated sum under-counts the
+        // wall clock by however long the hitch lasted.
+        {
+            var task = NextTask.Delay(2000, DelayType.Realtime);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending, "Delay(2s) is pending after two 16ms frames");
+
+            HostLoop.PumpHitch(realSeconds: 5f); // 5s wall clock, 0.333s scaled
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"a 5s hitch completes Delay(2s) on the realtime clock (got {task.Status})");
+            RunUntilComplete(task);
+        }
+
         // 4. Same source double await throws (not dirty value).
         {
             var task = NextTask.DelayFrame(2);

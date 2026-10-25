@@ -286,6 +286,70 @@ static partial class Tests
             Check(caught is ApplicationException, $"the original fault beats the timeout (got {caught?.GetType().Name})");
         }
 
+        // 31a. The budget is wall clock, not an accumulation of Time.deltaTime. Unity clamps
+        // deltaTime to Time.maximumDeltaTime (0.333s) on a hitch, so an accumulating timer cannot
+        // see the hitch at all: it fires late, or never if the game is paused.
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.DelayFrame(400, PlayerLoopTiming.Update, cts.Token)
+                .Timeout(TimeSpan.FromSeconds(2));
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending,
+                $"two 16ms frames do not spend a 2s budget (got {task.Status})");
+
+            HostLoop.PumpHitch(realSeconds: 5f); // 5s of wall clock, 0.333s of scaled time
+            Check(task.Status == NextTaskStatus.Faulted,
+                $"a 5s hitch exhausts a 2s wall-clock budget (got {task.Status})");
+
+            cts.Cancel();
+            HostLoop.Pump(2);
+        }
+
+        // 31b. A paused game (Time.timeScale == 0) still exhausts a realtime budget.
+        {
+            using var cts = new CancellationTokenSource();
+            NextTask paused;
+            HostLoop.TimeScale = 0f;
+            try
+            {
+                paused = NextTask.DelayFrame(400, PlayerLoopTiming.Update, cts.Token)
+                    .Timeout(TimeSpan.FromMilliseconds(50));
+                HostLoop.Pump(6);
+            }
+            finally
+            {
+                HostLoop.TimeScale = 1f;
+            }
+
+            Check(paused.Status == NextTaskStatus.Faulted,
+                $"timeScale 0 still times out on the realtime clock (got {paused.Status})");
+
+            cts.Cancel();
+            HostLoop.Pump(2);
+        }
+
+        // 31c. A DelayType overload picks the clock explicitly.
+        {
+            NextTask gameTime;
+            HostLoop.TimeScale = 0f;
+            try
+            {
+                var realtime = NextTask.Delay(50, DelayType.Realtime);
+                gameTime = NextTask.Delay(50, DelayType.DeltaTime);
+                HostLoop.Pump(6);
+                Check(realtime.Status == NextTaskStatus.Succeeded,
+                    $"DelayType.Realtime advances while paused (got {realtime.Status})");
+            }
+            finally
+            {
+                HostLoop.TimeScale = 1f;
+            }
+
+            Check(gameTime.Status == NextTaskStatus.Pending,
+                $"DelayType.DeltaTime waits for the scaled clock (got {gameTime.Status})");
+            RunUntilComplete(gameTime); // succeeds once time resumes
+        }
+
         return failures;
     }
 

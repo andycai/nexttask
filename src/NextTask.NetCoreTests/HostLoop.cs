@@ -9,6 +9,28 @@ static class HostLoop
 {
     static int pumpedFrames;
 
+    /// <summary>
+    /// Models <c>Time.timeScale</c>: <c>Time.deltaTime</c> is scaled, while <c>unscaledDeltaTime</c> and
+    /// the realtime clock keep advancing. 0 is a paused game.
+    /// </summary>
+    public static float TimeScale = 1f;
+
+    static float? nextScaledDelta;
+    static float? nextRealtimeAdvance;
+
+    /// <summary>
+    /// One frame whose wall clock advances by <paramref name="realSeconds"/> while the scaled clock only
+    /// advances by <paramref name="scaledSeconds"/>, which is what Unity's <c>Time.maximumDeltaTime</c>
+    /// clamp (0.333s by default) does to a hitch. A timer that accumulates <c>Time.deltaTime</c> cannot
+    /// see the hitch at all; one that compares an absolute deadline can.
+    /// </summary>
+    public static void PumpHitch(float realSeconds, float scaledSeconds = 0.333f)
+    {
+        nextRealtimeAdvance = realSeconds;
+        nextScaledDelta = scaledSeconds;
+        Pump(1);
+    }
+
     /// <summary>Which player-loop header is being pumped. Allocations-free: a Type.Name lookup here
     /// would put a one-off allocation inside the zero-allocation benchmark window.</summary>
     // Note: the LastPostLateUpdate runner is injected inside the PostLateUpdate header (the same place
@@ -58,13 +80,15 @@ static class HostLoop
         for (int f = 0; f < frames; f++)
         {
             Time.frameCount = ++pumpedFrames;
-            Time.deltaTime = 0.016f;
+            Time.deltaTime = nextScaledDelta ?? 0.016f * TimeScale;
             Time.unscaledDeltaTime = 0.016f;
             // Double-precision clocks advance by the same step, so deadline-based waits (Delay,
             // WaitForSeconds, Timeout) are deterministic in the host loop.
             Time.timeAsDouble += Time.deltaTime;
-            Time.unscaledTimeAsDouble += Time.deltaTime;
-            Time.realtimeSinceStartupAsDouble += Time.deltaTime;
+            Time.unscaledTimeAsDouble += Time.unscaledDeltaTime;
+            Time.realtimeSinceStartupAsDouble += nextRealtimeAdvance ?? 0.016f;
+            nextScaledDelta = null;
+            nextRealtimeAdvance = null;
 
             var loop = PlayerLoop.currentLoop;
             foreach (var header in loop.subSystemList)

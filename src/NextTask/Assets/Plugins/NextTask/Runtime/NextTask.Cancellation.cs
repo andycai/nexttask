@@ -133,7 +133,8 @@ namespace Next.Tasks
         protected short innerToken;
         protected CancellationToken abortToken;
         protected float timeoutSeconds = -1f; // < 0 == no deadline
-        protected float elapsed;
+        protected double timeoutDeadline;
+        protected DelayType timeoutType;
 
         protected static TSelf RentRace()
         {
@@ -142,13 +143,15 @@ namespace Next.Tasks
             result.innerToken = 0;
             result.abortToken = default;
             result.timeoutSeconds = -1f;
-            result.elapsed = 0f;
+            result.timeoutDeadline = 0d;
+            result.timeoutType = DelayType.Realtime;
             return result;
         }
 
         // Single entry point so every race flavour schedules and initialises identically.
         public static TSelf Create(INextTaskSource inner, short innerToken,
-            CancellationToken abortToken, float timeoutSeconds, PlayerLoopTiming timing, out short token)
+            CancellationToken abortToken, float timeoutSeconds, DelayType timeoutType,
+            PlayerLoopTiming timing, out short token)
         {
             // Validate before renting. GetStatus throws "Token version mismatch" for a token whose
             // source has been consumed; doing that after RentRace() leaked the rented promise —
@@ -160,6 +163,14 @@ namespace Next.Tasks
             promise.innerToken = innerToken;
             promise.abortToken = abortToken;
             promise.timeoutSeconds = timeoutSeconds;
+            promise.timeoutType = timeoutType;
+            // The deadline is fixed at creation on the chosen clock. Summing Time.deltaTime instead
+            // would under-count a hitch (Unity clamps deltaTime to maximumDeltaTime) and would never
+            // spend the budget at all while the game is paused.
+            if (timeoutSeconds >= 0f)
+            {
+                promise.timeoutDeadline = NextTaskClock.Now(timeoutType) + timeoutSeconds;
+            }
 
             // An inner that is already finished completes the race right here. Scheduling it for the
             // next tick would hand the caller a Pending wrapper for a result it can already have.
@@ -219,11 +230,11 @@ namespace Next.Tasks
                 }
             }
 
-            // 2. deadline (game time, same clock as Delay).
+            // 2. deadline on the configured clock (Realtime by default: a guard that stops ticking
+            // while the game is paused is not a guard).
             if (timeoutSeconds >= 0f)
             {
-                elapsed += Time.deltaTime;
-                if (elapsed >= timeoutSeconds)
+                if (NextTaskClock.Now(timeoutType) >= timeoutDeadline)
                 {
                     AbandonInner();
                     OnTimedOut();
@@ -279,7 +290,8 @@ namespace Next.Tasks
             innerToken = 0;
             abortToken = default;
             timeoutSeconds = -1f;
-            elapsed = 0f;
+            timeoutDeadline = 0d;
+            timeoutType = DelayType.Realtime;
             // Cleared for the same reason RaceToken is on the Unity promises: a rented instance must
             // never inherit the previous tenant's token.
             cancellationToken = default;
@@ -374,26 +386,36 @@ namespace Next.Tasks
             // than dropped — a hand-written fast path leaked it.
 
             var promise = RacePromise<CancellationPromise, AsyncUnit>.Create(
-                source, token, cancellationToken, -1f, timing, out var newToken);
+                source, token, cancellationToken, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask(promise, newToken);
         }
 
         /// <summary>
         /// Faults with <see cref="TimeoutException"/> when the task outlives <paramref name="timeout"/>.
-        /// Measured in game time, like <see cref="Delay(TimeSpan, bool, PlayerLoopTiming, CancellationToken)"/>.
+        /// Measured on the realtime clock, so a paused game (or a hitch Unity clamps out of
+        /// <c>Time.deltaTime</c>) still spends the budget; pass a <see cref="DelayType"/> to choose
+        /// otherwise.
         /// </summary>
         public NextTask Timeout(TimeSpan timeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(timeout, DelayType.Realtime, timing);
+
+        public NextTask Timeout(TimeSpan timeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
             if (source == null) return this;
 
             var promise = RacePromise<TimeoutPromise, AsyncUnit>.Create(
-                source, token, default, (float)timeout.TotalSeconds, timing, out var newToken);
+                source, token, default, (float)timeout.TotalSeconds, delayType, timing, out var newToken);
             return new NextTask(promise, newToken);
         }
 
         public NextTask Timeout(int millisecondsTimeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
-            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), timing);
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), DelayType.Realtime, timing);
+
+        public NextTask Timeout(int millisecondsTimeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
 
         /// <summary>
         /// Turns cancellation into a bool result (<c>true</c> == canceled) instead of an exception.
@@ -404,7 +426,7 @@ namespace Next.Tasks
             if (source == null) return new NextTask<bool>(false);
 
             var promise = RacePromise<SuppressCancellationPromise, bool>.Create(
-                source, token, default, -1f, timing, out var newToken);
+                source, token, default, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask<bool>(promise, newToken);
         }
     }
@@ -423,26 +445,34 @@ namespace Next.Tasks
             // See the non-generic overload: no synchronous short-circuit, one ordering rule.
 
             var promise = RacePromise<CancellationPromise<T>, T>.Create(
-                source, token, cancellationToken, -1f, timing, out var newToken);
+                source, token, cancellationToken, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask<T>(promise, newToken);
         }
 
         /// <summary>
         /// Faults with <see cref="TimeoutException"/> when the task outlives <paramref name="timeout"/>.
-        /// Measured in game time, like Delay.
+        /// Measured on the realtime clock; see the non-generic overload.
         /// </summary>
         public NextTask<T> Timeout(TimeSpan timeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(timeout, DelayType.Realtime, timing);
+
+        public NextTask<T> Timeout(TimeSpan timeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
             if (source == null) return this;
 
             var promise = RacePromise<TimeoutPromise<T>, T>.Create(
-                source, token, default, (float)timeout.TotalSeconds, timing, out var newToken);
+                source, token, default, (float)timeout.TotalSeconds, delayType, timing, out var newToken);
             return new NextTask<T>(promise, newToken);
         }
 
         public NextTask<T> Timeout(int millisecondsTimeout, PlayerLoopTiming timing = PlayerLoopTiming.Update)
-            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), timing);
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), DelayType.Realtime, timing);
+
+        public NextTask<T> Timeout(int millisecondsTimeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
 
         /// <summary>
         /// Turns cancellation into <c>(IsCanceled, Result)</c> instead of an exception.
@@ -454,7 +484,7 @@ namespace Next.Tasks
             if (source == null) return new NextTask<(bool, T)>((false, result));
 
             var promise = RacePromise<SuppressCancellationPromise<T>, (bool, T)>.Create(
-                source, token, default, -1f, timing, out var newToken);
+                source, token, default, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask<(bool, T)>(promise, newToken);
         }
     }

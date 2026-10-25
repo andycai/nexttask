@@ -7,6 +7,37 @@ using UnityEngine;
 
 namespace Next.Tasks
 {
+    /// <summary>
+    /// Which clock a time-based wait measures. A deadline on a paused game is the reason this is
+    /// explicit instead of implied: <see cref="DeltaTime"/> stops while <see cref="Realtime"/> does not.
+    /// </summary>
+    public enum DelayType
+    {
+        /// <summary>Scaled game time (<c>Time.timeAsDouble</c>): stops when <c>Time.timeScale</c> is 0.</summary>
+        DeltaTime = 0,
+        /// <summary>Unscaled game time (<c>Time.unscaledTimeAsDouble</c>): ignores <c>timeScale</c>, still pauses with the editor.</summary>
+        UnscaledDeltaTime = 1,
+        /// <summary>Wall clock (<c>Time.realtimeSinceStartupAsDouble</c>): never stops.</summary>
+        Realtime = 2
+    }
+
+    // Every time-based wait compares an absolute deadline on one of these clocks instead of summing
+    // per-frame deltas. Summing cannot see a hitch: Unity clamps Time.deltaTime to Time.maximumDeltaTime
+    // (0.333s), so 5 seconds of wall clock can advance a delta-time sum by a third of a second — the wait
+    // then finishes late by however long the hitch lasted.
+    internal static class NextTaskClock
+    {
+        public static double Now(DelayType type)
+        {
+            switch (type)
+            {
+                case DelayType.UnscaledDeltaTime: return Time.unscaledTimeAsDouble;
+                case DelayType.Realtime: return Time.realtimeSinceStartupAsDouble;
+                default: return Time.timeAsDouble;
+            }
+        }
+    }
+
     public readonly partial struct NextTask
     {
         public static YieldAwaitable Yield()
@@ -72,7 +103,7 @@ namespace Next.Tasks
             return new YieldAwaitable(PlayerLoopTiming.FixedUpdate);
         }
 
-        /// <summary>Delay by time; ignoreTimeScale=true uses Time.unscaledDeltaTime.</summary>
+        /// <summary>Delay by time; ignoreTimeScale=true uses the unscaled clock, exactly like <see cref="Delay(TimeSpan, DelayType, PlayerLoopTiming, CancellationToken)"/>.</summary>
         public static NextTask Delay(int millisecondsDelay, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
         {
             return Delay(TimeSpan.FromMilliseconds(millisecondsDelay), ignoreTimeScale, delayTiming, cancellationToken);
@@ -80,8 +111,24 @@ namespace Next.Tasks
 
         public static NextTask Delay(TimeSpan delayTimeSpan, bool ignoreTimeScale = false, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
         {
+            return Delay(delayTimeSpan, ignoreTimeScale ? DelayType.UnscaledDeltaTime : DelayType.DeltaTime,
+                delayTiming, cancellationToken);
+        }
+
+        public static NextTask Delay(int millisecondsDelay, DelayType delayType, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
+        {
+            return Delay(TimeSpan.FromMilliseconds(millisecondsDelay), delayType, delayTiming, cancellationToken);
+        }
+
+        /// <summary>
+        /// Delay by <paramref name="delayType"/> clock. The wait compares an absolute deadline, so a
+        /// clamped hitch (or a paused game, for <see cref="DelayType.Realtime"/>) spends the budget instead
+        /// of stretching it.
+        /// </summary>
+        public static NextTask Delay(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
+        {
             if (delayTimeSpan < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delayTimeSpan));
-            return new NextTask(DelayPromise.Create(delayTimeSpan, ignoreTimeScale, delayTiming, cancellationToken, out var token), token);
+            return new NextTask(DelayPromise.Create(delayTimeSpan, delayType, delayTiming, cancellationToken, out var token), token);
         }
 
         public static NextTask DelayFrame(int delayFrameCount, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
@@ -150,16 +197,14 @@ namespace Next.Tasks
         sealed class DelayPromise : LoopPromise<DelayPromise, AsyncUnit>
         {
             int initialFrame;
-            float delayTimeSpan;
-            float elapsed;
-            bool ignoreTimeScale;
+            double deadline;
+            DelayType delayType;
 
-            public static INextTaskSource Create(TimeSpan delayTimeSpan, bool ignoreTimeScale, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
             {
                 var result = Rent();
-                result.elapsed = 0.0f;
-                result.delayTimeSpan = (float)delayTimeSpan.TotalSeconds;
-                result.ignoreTimeScale = ignoreTimeScale;
+                result.delayType = delayType;
+                result.deadline = NextTaskClock.Now(delayType) + delayTimeSpan.TotalSeconds;
                 result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
@@ -169,22 +214,16 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
-                if (elapsed == 0.0f && initialFrame == Time.frameCount) return true; // skip in initial frame
-
-                elapsed += ignoreTimeScale ? Time.unscaledDeltaTime : Time.deltaTime;
-                if (elapsed >= delayTimeSpan)
-                {
-                    core.TrySetResult(AsyncUnit.Default);
-                    return false;
-                }
-                return true;
+                if (initialFrame == Time.frameCount) return true; // never completes in the creating frame
+                if (NextTaskClock.Now(delayType) < deadline) return true;
+                core.TrySetResult(AsyncUnit.Default);
+                return false;
             }
 
             protected override void ResetState()
             {
-                delayTimeSpan = default;
-                elapsed = default;
-                ignoreTimeScale = default;
+                deadline = default;
+                delayType = default;
                 cancellationToken = default;
             }
         }
