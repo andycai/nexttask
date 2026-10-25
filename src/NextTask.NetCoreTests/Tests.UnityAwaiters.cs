@@ -112,7 +112,9 @@ static partial class Tests
             var pumps = PumpsUntilCompleted(RecordFixedResumptions(3, phases));
             Check(phases.Count == 3 && phases.TrueForAll(p => p == HostLoop.Phase.FixedUpdate),
                 $"fixed wait: every resumption runs in the FixedUpdate phase (got [{string.Join(", ", phases)}])");
-            Check(pumps == 4, $"fixed wait: one fixed tick per pump, plus the initial Update (got {pumps})");
+            // Pins "not in the yielding frame", not the cadence: a frame-parked implementation also
+            // needs four pumps. The phase assertion above is what discriminates.
+            Check(pumps == 4, $"fixed wait: not in the yielding frame (got {pumps} pumps)");
         }
         {
             var phases = new List<string>();
@@ -121,8 +123,8 @@ static partial class Tests
                 $"fixed wait: a following 'yield return null' resumes in Update (got [{string.Join(", ", phases)}])");
         }
 
-        // 47c. Cancellation while parked on a fixed step is observed by the fixed runner, and the
-        //      canceled coroutine never resumes.
+        // 47c. Cancellation while parked on a fixed step is observed by the Update watchdog (47d), and
+        //      the canceled coroutine never resumes.
         {
             MarkTrackerBaseline();
             using var cts = new CancellationTokenSource();
