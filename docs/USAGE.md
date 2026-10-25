@@ -456,7 +456,9 @@ await new WaitUntil(() => Input.anyKeyDown);
 - `yield return null` 恰好一帧。
 - `WaitForSeconds` 按游戏时钟等待真实时长；时长通过反射读取私有字段 `m_Seconds`。
 - `WaitForSecondsRealtime`、`WaitUntil`、`WaitWhile` 等 `CustomYieldInstruction` 每个 tick 轮询 `keepWaiting`。
-- `WaitForFixedUpdate` 会把这个协程 promise 切到 `FixedUpdate` runner：每个固定步恢复一次（与 Unity 一致），之后的 `yield return null` 回到 `Update`。
+- `WaitForFixedUpdate` 由池化的固定步节点在 `FixedUpdate` 相位恢复：每个固定步一次（与 Unity 一致），之后的 `yield return null` 回到 `Update`。
+- 等待固定步期间协程仍挂在 `Update` runner 上做取消看门狗：`timeScale = 0`、暂停或任何没有固定步的时段，取消仍在下一帧生效并执行 `finally`。
+- 协程在固定步里结束时，`await` 之后的代码也在 `FixedUpdate` 相位继续（与 Unity 的嵌套协程一致）。
 - `WaitForEndOfFrame` 仍在 `Update` 侧近似（至少一个 tick），不承诺“渲染/呈现之后”。
 - 无法解释的 `YieldInstruction` 抛 `NotSupportedException`，不会静默当成一帧。
 - 其它无法解释的值按 Unity 的警告行为等待一帧。

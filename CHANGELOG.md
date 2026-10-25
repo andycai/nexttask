@@ -45,9 +45,10 @@
   forever; it now completes with an empty array, matching the `params` overload.
 - `await IEnumerator` with `yield return new WaitForFixedUpdate()` was parked on the Update runner, so it
   resumed at frame rate (60/s at 60 fps) instead of the fixed rate (50/s) and skipped steps when one
-  frame contained several fixed updates. The promise now moves to the FixedUpdate runner for that wait,
-  resumes once per fixed step, and returns to Update for any other yield. Host phase assertions plus a
-  PlayMode cadence comparison against Unity's own coroutine pin both sides.
+  frame contained several fixed updates. A pooled fixed-step node now resumes the coroutine in the
+  FixedUpdate phase once per fixed step, while the promise itself stays on the Update runner as a
+  cancellation watchdog: a paused game (no fixed steps) still cancels and disposes on the next frame.
+  Host phase/watchdog assertions plus a PlayMode cadence comparison against Unity's own coroutine pin it.
 - `await` on an `IEnumerator` ignored everything the coroutine yielded: a nested coroutine
   (`yield return OtherCoroutine()`) had its own frames collapsed into one, and `WaitForSeconds(1)`
   was indistinguishable from `yield return null`. The bridge now drives a nested-enumerator stack,
@@ -100,7 +101,7 @@
   `AsNextTask` / `AsAsyncUnitNextTask` fast paths.
 - Coroutine-bridge semantics tests on both sides: the host suite pins exact tick counts, and the
   PlayMode suite compares our frame counts against Unity's own coroutine running the same body
-  (`EnumeratorSemanticsTests`, 6 cases), plus a real `Destroy` + fake-null token case.
+  (`EnumeratorSemanticsTests`, 7 cases), plus a real `Destroy` + fake-null token case.
 - `scripts/verify.sh` — re-runnable host verification, including the `ENABLE_IL2CPP` branch.
 - `scripts/unity-tests.sh` — real Unity EditMode + PlayMode suite (EditMode 13, PlayMode 20).
 - `scripts/ci.sh` / `scripts/release-check.sh` — the CI command set, runnable locally, plus the

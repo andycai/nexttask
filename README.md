@@ -157,7 +157,7 @@ await transform.MoveCoroutine();                 // IEnumerator / CustomYieldIns
 - 嵌套协程（`yield return OtherCoroutine()`）会被推进到结束，父协程在子协程结束的同一 tick 恢复；
 - `yield return null` 恰好一帧；
 - `WaitForSeconds` 读真实时长并等游戏时钟，`WaitForSecondsRealtime` / `WaitUntil` / `WaitWhile` 走 `CustomYieldInstruction.keepWaiting` 每帧轮询；
-- `WaitForFixedUpdate` 会把这个协程切到 `FixedUpdate` runner，每个固定步恢复一次（与 Unity 的物理节奏一致）；之后的 `yield return null` 回到 `Update`；
+- `WaitForFixedUpdate` 由一个池化的固定步节点在 `FixedUpdate` 相位恢复，每个固定步一次（与 Unity 的物理节奏一致）；协程本身仍留在 `Update` runner 做取消看门狗，所以暂停/`timeScale = 0`（没有固定步）时取消依然在下一帧生效；之后的 `yield return null` 回到 `Update`；
 - `WaitForEndOfFrame` 仍是 `Update` 侧近似（“渲染之后”未证实，见 `docs/COMPATIBILITY.md`）；
 - 解释不了的 `YieldInstruction` 以 `NotSupportedException` 失败，**不**会悄悄当成一帧；
 - 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都跑。

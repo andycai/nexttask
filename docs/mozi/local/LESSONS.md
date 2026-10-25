@@ -24,7 +24,7 @@
 
 - [2026-10-25｜缺陷] **池化对象的外部入口先验租约/代际：** 陈旧 producer 把停放中的 source 写成“出生即成功”；结算回调同步重入时旧 `Bump` 改写新租户 -> 生产/订阅/回调都验租约，回池等回调栈退出 ｜ 执行者: test
 
-- [2026-10-25｜缺陷] **阶段标记要落到对应 runner：** `WaitForFixedUpdate` 在 Update 轮询会按帧率跑、一帧多个固定步时丢步（同类第二次） -> 标记迁移到 FixedUpdate runner，host 断言恢复相位 + PlayMode 对照步长 ｜ 执行者: test
+- [2026-10-25｜缺陷] **阶段标记要对相位，取消不能依赖它：** `WaitForFixedUpdate` 在 Update 轮询按帧率跑、丢步；直接迁到 Fixed runner 又让取消依赖物理步 -> 池化固定步节点驱动、promise 留 Update 看门狗 ｜ 执行者: test
 
 ## 什么时候写
 

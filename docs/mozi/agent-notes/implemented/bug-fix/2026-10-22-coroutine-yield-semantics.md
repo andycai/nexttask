@@ -18,8 +18,9 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
 
 1. 维护一个嵌套 `IEnumerator` 栈，子协程被推到栈顶后先被驱动，父协程不前进。
 2. `yield return null` 恰好占一个 tick；时间等待用**绝对时间戳比较**（`Time.timeAsDouble`），不累加 delta。
-   `yield return new WaitForFixedUpdate()` 是阶段标记：把这个 promise 交给 `FixedUpdate` runner，每个
-   固定步恢复一次，之后的其它 `yield` 再切回 `Update`。
+   `yield return new WaitForFixedUpdate()` 是阶段标记：由一个池化的固定步节点在 `FixedUpdate` 相位驱动，
+   每个固定步恢复一次；promise 本身仍留在 `Update` runner 上做取消看门狗，所以暂停（没有固定步）时取消
+   与 `finally` 不依赖物理恢复。
 3. 判断顺序固定为 `CustomYieldInstruction` → `IEnumerator` → `WaitForSeconds` → 阶段标记 → 未知值。`CustomYieldInstruction` 必须排在 `IEnumerator` 前，因为它本身就是 `IEnumerator`。
 4. `WaitForSeconds` 只能读私有字段 `m_Seconds`（Unity 无公开访问器）。读不到时抛 `NotSupportedException`。
 5. 取消时由内向外 `Dispose` 整个栈，每层 `finally` 都执行。
@@ -31,21 +32,27 @@ Status: implemented — 已交付的缺陷修正，语义对着 Unity 量过
 - **读不到 `m_Seconds` 时降级为一帧 + `Debug.LogWarning`**：否决。静默降级正是原缺陷的形态；“看起来在跑、时序是错的”比直接失败更难查。因此选择 `NotSupportedException`，把失败留给调用栈。
 - **自己维护一套协程调度表（不注入 player loop）**：否决，会与现有 `LoopPromise` 生命周期、池化和取消语义分叉。
 - **精确复刻 Unity 的“首步即结束多一帧”**：否决。这是引擎内部队列行为的产物，复刻它只会让代码更脆；我们早一帧恢复，方向上是更快而不是更慢。
+- **把 promise 自己迁移到 `FixedUpdate` runner**（第一版修复）：能对上相位，但取消只能等下一个固定步；
+  `timeScale = 0` / 暂停时没有固定步，被取消的协程会一直 Pending、`finally` 不跑。否决。
+- **在 promise 内部维护固定步计数器、仍从 Update 轮询**：否决。它只能“至少等够一个固定步”，低帧率时
+  仍然每个渲染帧恢复一次，恢复时刻也不在固定步里。
 
 ## 后果
 
 - `Runtime/UnityAwaiters.cs::EnumeratorPromise` 成为唯一的 yield 解释点：新增引擎指令只改这里。
 - 反射读 `m_Seconds` 每次 `WaitForSeconds` yield 装箱一个 `float`（不是每帧）；字段被裁剪时行为是明确失败。
-- `WaitForFixedUpdate` 由 `FixedUpdate` runner 驱动，每个固定步恢复一次；PlayMode 用同一条协程与 Unity
-  自身 `StartCoroutine` 比较恢复次数与相邻恢复的固定步长。`WaitForEndOfFrame` 仍是“至少一个 tick”的
-  近似，不承诺“渲染之后”——该边界仍标为 `猜测`，见 [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)。
+- `WaitForFixedUpdate` 由池化的 `FixedStepNode` 在 `FixedUpdate` 相位驱动，每个固定步恢复一次；节点带
+  租约（epoch），取消/回池后的旧节点不会驱动新租户。promise 留在 `Update` 做取消看门狗，暂停时取消
+  仍在下一帧生效。PlayMode 用同一条协程与 Unity 自身 `StartCoroutine` 比较恢复次数与固定步长。
+  `WaitForEndOfFrame` 仍是“至少一个 tick”的近似，不承诺“渲染之后”——该边界仍标为 `猜测`，见
+  [docs/COMPATIBILITY.md](../../../../COMPATIBILITY.md)。
 - 拒行器（执行者）：宿主 `src/NextTask.NetCoreTests/Tests.UnityAwaiters.cs` 钉死 tick 数；PlayMode `EnumeratorSemanticsTests` 在同一帧序里同时跑 Unity 协程与我们的 `await` 并比较。改语义必须同时改这两处。
 
 ## 验收判据
 
 - C-1：协程 `yield return new WaitForFixedUpdate()` 后在 `FixedUpdate` 相位恢复，每个固定步恰好一次；`await` 3 个固定步对应 3 次 FixedUpdate 恢复（host 相位断言）。
 - C-2：固定步等待之后的 `yield return null` 回到 `Update` 相位恢复（host）。
-- C-3：停靠在固定步上的协程被取消后立刻进入 Canceled，且不再恢复（host + tracker 归零）。
+- C-3：停靠在固定步上的协程被取消后在下一个 `Update` 帧进入 Canceled（即使没有固定步 / `timeScale = 0`），`finally` 执行，且不再恢复（host + tracker 归零）。
 - C-4：PlayMode 里同一条协程分别交给 Unity 的 `StartCoroutine` 与 `await`，恢复次数相同，相邻恢复的 `fixedTimeAsDouble` 差为一个 `fixedDeltaTime`。
 - C-5：既有协程语义（嵌套 / `WaitForSeconds` / `CustomYieldInstruction` / `WaitForEndOfFrame`）与三趟宿主验证仍全绿，基准分配预算不退化。
 - C-6：文档写明“`WaitForFixedUpdate` 由 FixedUpdate runner 驱动、`WaitForEndOfFrame` 仍是近似”，`check.py` 与 `release-check.sh` 通过。

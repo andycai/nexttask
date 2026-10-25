@@ -48,9 +48,10 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - `WaitForSeconds` 的时长只能读其私有字段 `m_Seconds`（Unity 没有公开访问器）。反射失败
   （被裁剪/改名）时抛 `NotSupportedException`，**不**降级成“一帧”——静默降级正是这个缺陷
   原来的形态。
-- `WaitForFixedUpdate` 把持有它的协程 promise 交给 `FixedUpdate` runner：每个固定步恢复一次，
-  之后任何非固定步的 `yield` 都回到 `Update` runner。PlayMode 用同一条协程分别交给 Unity 与
-  `await`，比较恢复次数与相邻恢复的 `fixedTimeAsDouble` 步长
+- `WaitForFixedUpdate` 由一个池化的固定步节点在 `FixedUpdate` 相位恢复，每个固定步一次；之后的任何
+  非固定步 `yield` 都回到 `Update`。等待期间协程本身仍留在 `Update` runner 上做取消看门狗，因此
+  `timeScale = 0` / 暂停（没有固定步）时取消与 `finally` 不依赖物理恢复。PlayMode 用同一条协程分别交给
+  Unity 与 `await`，比较恢复次数与相邻恢复的 `fixedTimeAsDouble` 步长
   （`WaitForFixedUpdate_FollowsTheFixedStepCadence`）。
 - `WaitForEndOfFrame` 仍是近似：promise 在 `Update` 轮询，按“至少一个 tick”处理，不承诺
   “渲染/呈现之后”（见下一节）。
@@ -122,7 +123,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 244 项检查（216 PASS + 28 SKIP）、tracker 构建 245 项（243 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 244 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
+`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 247 项检查（218 PASS + 29 SKIP）、tracker 构建 248 项（246 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 247 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
 
 ### 池化生命周期（租约、代际、重入）
 
