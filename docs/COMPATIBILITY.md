@@ -128,7 +128,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 | --- | --- | --- | --- |
 | `AutoResetNextTaskCompletionSource<T>` | producer 租约（`Create` 时捕获 version，`TrySet*` 校验） | 陈旧引用给**停放在池里**的实例写入 → 下一个任务“出生即成功” | 实例被重新租走后，旧引用与新租户是同一个对象 → 用 `CreateUnpooled()` 或一次性门 |
 | `AsyncUnitSource` | wrapper 自有租约（不借 inner token） | 陈旧 wrapper task 消费重租后的 inner（token 撞号） | 同类：旧 wrapper task 只能被租约拒绝，不能“认领”新 inner |
-| 组合器（2/3/4 元与数组 `WhenAll`/`WhenAny`） | 单调代际 + 活动回调计数 | 上一租户的迟到回调、回调栈内重入重租、结算后不消费子任务 | 跨线程完成（见下） |
+| 组合器（2/3/4 元与数组 `WhenAll`/`WhenAny`） | 单调代际 + 活动回调计数 | 上一租户的迟到回调、回调栈内重入重租、结算后不消费子任务 | 跨线程完成（见下）；回池推迟的回调栈内，重复 `GetResult` 会重复交付（回调退出后恢复） |
 
 `实测` 的回归在 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 租约与回收、2/3 元 `WhenAll` 跨租户、故障后 drain、`WhenAny` 回调内重入、协程异常重入、`Dispose` 抛错仍取消。跑 `./scripts/verify.sh il2cpp` 复验。
 

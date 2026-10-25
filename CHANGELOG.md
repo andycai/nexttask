@@ -34,6 +34,10 @@
   `TrySetCanceled`, leaving the task pending forever. Every level is now disposed even if an inner one
   throws, cancellation remains the terminal state, and the cleanup error goes to
   `NextTaskScheduler.UnobservedTaskException`.
+- `AsyncUnitSource` lease was a process-wide counter (it could repeat after 65k wrapper rentals); it is now
+  per instance, so a repeat needs 65k reuses of the same wrapper. A released wrapper also rejects token 0.
+- `CombineSubscribe`'s fast path no longer swallows exceptions thrown by user continuations while an
+  already-finished child is consumed; only the subscription itself is treated as a subscribe failure.
 - `PlayerLoopHelper.AddAction` before initialization threw a bare `NullReferenceException`; it now throws
   an actionable `InvalidOperationException` (`./scripts/verify.sh` runs the separate-process probe).
 - `CombineNode` leaked its pooled node when `OnCompleted` threw (stale token / double await).
@@ -118,6 +122,8 @@
 
 ### Changed
 
+- `scripts/unity-tests.sh` defaults `RESULTS_DIR` to a unique per-run temp directory, so concurrent runs
+  cannot read each other's XML; set `RESULTS_DIR` explicitly when a fixed location is wanted.
 - Two bugs found by the new combiner tests, both of which the old engine hid behind its extra
   allocation:
   - `ResetState` cleared the result array that had just been handed to the caller, so `WhenAll<T>`

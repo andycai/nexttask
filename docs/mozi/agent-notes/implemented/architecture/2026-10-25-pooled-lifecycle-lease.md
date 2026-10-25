@@ -28,8 +28,9 @@ Status: implemented
 1. `AutoResetNextTaskCompletionSource<T>` 在 `Create()` 捕获 `lease`，`TrySet*` 校验 `lease == core.Version`；
    `Version` 返回租约。新增 `CreateUnpooled()`：生产者句柄可能活过任务时用非池化实例（一次性分配，
    不会被复用，陈旧引用只能写自己的死对象）。
-2. `AsyncUnitSource` 自带单调租约（0 不发放），内部另存 inner token；`GetStatus`/`OnCompleted`/`GetResult`
-   先验 wrapper 租约。成功、故障、取消都在 `finally` 归还 wrapper；pending 仍拒绝且不归还。
+2. `AsyncUnitSource` 自带**每实例**单调租约（0 不发放），内部另存 inner token；`GetStatus`/`OnCompleted`/`GetResult`
+   先验 wrapper 租约。成功、故障、取消都在 `finally` 归还 wrapper；pending 仍拒绝且不归还。租约按实例递增而不是
+   全局计数，回绕需要同一个实例被复用 65k 次（short token 的固有限制，与 `core.Version` 同级）。
 3. 组合器统一到一个引擎（`CombinePromiseBase`）：池化订阅节点 + 单调代际（0 不发放）+ 活动回调计数。
    `Return` 只登记归还请求；最后一个回调退出时才 `core.Reset()` + 入池。
 4. 结算后仍消费：每个已订阅子任务恰好被消费一次（`ConsumeQuietly`），订阅循环不再因为“已 settled”
@@ -52,7 +53,8 @@ Status: implemented
 - 改动集中在 `Runtime/NextTaskSource.cs`、`Runtime/NextTask.cs`、`Runtime/NextTask.Combine.Array.cs`、
   `Runtime/NextTask.WhenAll.cs`、`Runtime/NextTask.Combine.cs`、`Runtime/UnityAwaiters.cs`、`Runtime/PlayerLoopHelper.cs`。
 - 每个组合器实例多 3 个 int 字段、每个 wrapper 多 1 个 short；每次完成回调多一对 `Interlocked`。基准仍是
-  `0 B/op`（`scripts/bench.sh` 的预算自检未变）。
+  `0 B/op`（`scripts/bench.sh` 的预算自检未变）。归还成功时先清 `returnRequested` 再入池，迟到回调的退出
+  因此不会再次入池；`finalizing` 留到下一次 `Rent` 重置。
 - 回归执行者：`src/NextTask.NetCoreTests/Tests.Lifecycle.cs`（`./scripts/verify.sh il2cpp` 三趟全绿）。
 - 不覆盖：实例被重新租走后的**裸 producer 引用**（用 `CreateUnpooled` 或一次性门）、跨线程完成后的续体线程、
   `await IEnumerator` 遇到 `AsyncOperation` 等未识别 `YieldInstruction`（仍是 `NotSupportedException`）。

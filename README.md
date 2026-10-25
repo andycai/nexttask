@@ -27,7 +27,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 ## 关键语义（与 UniTask 对齐）
 
 - **零分配**：`await NextTask.Yield()` 走 `YieldAwaitable`（continuation 直入 runner），状态机 runner / promise / PooledDelegate 全部池化；实测 10 万次 await 0 字节（见验收）。
-- **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。
+- **二次 await 抛异常**：promise 消费后回池，`core.Reset()` 递增 version；旧 token 的 `GetResult/OnCompleted` 抛 `InvalidOperationException`，绝不返回脏值。已消费源的 GetResult 不会重复入池（stale token 守卫，防池污染——这是对原版一个隐患的加固）。**唯一例外**：组合器在结算回调的调用栈内把回池推迟到回调退出，这段时间里对同一任务再 `GetResult` 会重复交付同一个结果；回调返回后恢复抛异常。正常 `await` 流不会进入这个窗口。
 - **池化生命周期**：每个池化对象在被外部引用时都带租约/代际——`AutoResetNextTaskCompletionSource`（producer 租约，`CreateUnpooled` 给活过任务的回调）、`AsyncUnitSource`（wrapper 自有租约，不借 inner 的 token）、组合器（单调代际 + 活动回调计数，回调执行期间不回池）。订阅型组合器在结算后仍会消费每个子任务；回调里同步创建的新组合不会复用调用栈上的实例。测试见 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`。
 - **pending 不被消费**：对未完成的任务调 `GetResult()`（即 `GetAwaiter().GetResult()`）抛 `InvalidOperationException`，且**不**归还对象池——活跃 promise 的 token 保持有效，任务照常完成，池里也不会出现被后续租用者复写的实例。
 - **取消**：promise 在每次 player loop tick 轮询 token；已取消的 token 创建任务 → 下一 tick 抛 `OperationCanceledException`（无同步短路）。
