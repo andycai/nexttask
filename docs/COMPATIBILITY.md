@@ -7,7 +7,7 @@
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 19 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 20 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
@@ -48,8 +48,12 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 - `WaitForSeconds` 的时长只能读其私有字段 `m_Seconds`（Unity 没有公开访问器）。反射失败
   （被裁剪/改名）时抛 `NotSupportedException`，**不**降级成“一帧”——静默降级正是这个缺陷
   原来的形态。
-- `WaitForEndOfFrame` / `WaitForFixedUpdate` 是阶段标记，而 promise 在 `Update` 轮询，所以两者
-  都按“至少一个 tick”实现：不挂起、不撕裂，但不等价于“渲染之后”。
+- `WaitForFixedUpdate` 把持有它的协程 promise 交给 `FixedUpdate` runner：每个固定步恢复一次，
+  之后任何非固定步的 `yield` 都回到 `Update` runner。PlayMode 用同一条协程分别交给 Unity 与
+  `await`，比较恢复次数与相邻恢复的 `fixedTimeAsDouble` 步长
+  （`WaitForFixedUpdate_FollowsTheFixedStepCadence`）。
+- `WaitForEndOfFrame` 仍是近似：promise 在 `Update` 轮询，按“至少一个 tick”处理，不承诺
+  “渲染/呈现之后”（见下一节）。
 - 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都执行（PlayMode
   `Cancellation_UnwindsTheNestedStack`）。
 
@@ -118,7 +122,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 237 项检查（210 PASS + 27 SKIP）、tracker 构建 238 项（236 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 237 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 19 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、以及与 Unity 自身协程的逐帧对比）。
+`实测`：`./scripts/verify.sh il2cpp` 全绿——默认构建 244 项检查（216 PASS + 28 SKIP）、tracker 构建 245 项（243 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 244 项，外加独立进程的未初始化探针 1 项。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 20 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比，以及 `WaitForFixedUpdate` 固定步长对照）。
 
 ### 池化生命周期（租约、代际、重入）
 

@@ -44,7 +44,7 @@ async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressab
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 19/19 |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 20/20（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
 | "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
@@ -157,6 +157,8 @@ await transform.MoveCoroutine();                 // IEnumerator / CustomYieldIns
 - 嵌套协程（`yield return OtherCoroutine()`）会被推进到结束，父协程在子协程结束的同一 tick 恢复；
 - `yield return null` 恰好一帧；
 - `WaitForSeconds` 读真实时长并等游戏时钟，`WaitForSecondsRealtime` / `WaitUntil` / `WaitWhile` 走 `CustomYieldInstruction.keepWaiting` 每帧轮询；
+- `WaitForFixedUpdate` 会把这个协程切到 `FixedUpdate` runner，每个固定步恢复一次（与 Unity 的物理节奏一致）；之后的 `yield return null` 回到 `Update`；
+- `WaitForEndOfFrame` 仍是 `Update` 侧近似（“渲染之后”未证实，见 `docs/COMPATIBILITY.md`）；
 - 解释不了的 `YieldInstruction` 以 `NotSupportedException` 失败，**不**会悄悄当成一帧；
 - 取消时整个嵌套栈由内向外 `Dispose`，每层 `finally` 都跑。
 

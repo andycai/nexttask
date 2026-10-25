@@ -16,7 +16,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.FromResult/FromException/FromCanceled` | 同名 | |
 | `UniTask.Delay/DelayFrame/NextFrame/Yield` | 同名 | 参数形状一致；`PlayerLoopTiming` **只有 4 个成员**（Update / FixedUpdate / PostLateUpdate / LastPostLateUpdate），UniTask 的 EarlyUpdate/PreUpdate 等不存在 |
 | `UniTask.WaitUntil/WaitUntilValueChanged` | `WaitUntil`（含 `WaitUntil<T>(state, predicate)`） | 没有单独的 `WaitUntilValueChanged` |
-| `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | 时序见[已知限制](#已知限制) |
+| `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | `WaitForFixedUpdate` 按固定步长驱动；`WaitForEndOfFrame` 是近似，见[已知限制](#已知限制) |
 | `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
 | `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
 | `UniTask.SwitchToThreadPool/MainThread`、`Run` | **不存在** | 纯主线程模型，见下 |
