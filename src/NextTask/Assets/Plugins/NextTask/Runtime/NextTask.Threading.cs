@@ -9,16 +9,16 @@ namespace Next.Tasks
     public readonly partial struct NextTask
     {
         /// <summary>
-        /// Resume on the Unity main thread at <paramref name="timing"/>. Safe to call from any thread:
-        /// the promise is queued on the player loop and its continuation runs there. It always takes at
-        /// least one loop tick, even when called on the main thread (predictable timing beats a fast path
-        /// that silently changes ordering).
+        /// Resume on the Unity main thread at <paramref name="timing"/>. The continuation is always posted
+        /// to the player loop (never invoked inline), so it cannot run on the calling pool thread even if
+        /// the loop ticks before the awaiter subscribes. Safe from any thread; always takes at least one
+        /// tick. A cancelled token is observed by GetResult on the main thread, like every other wait.
         /// </summary>
-        public static NextTask SwitchToMainThread(
+        public static SwitchToMainThreadAwaitable SwitchToMainThread(
             PlayerLoopTiming timing = PlayerLoopTiming.Update,
             CancellationToken cancellationToken = default)
         {
-            return new NextTask(MainThreadSwitchPromise.Create(timing, cancellationToken, out var token), token);
+            return new SwitchToMainThreadAwaitable(timing, cancellationToken);
         }
 
         /// <summary>
@@ -81,24 +81,50 @@ namespace Next.Tasks
             return new NextTask<T>(source, source.Version);
         }
 
-        sealed class MainThreadSwitchPromise : LoopPromise<MainThreadSwitchPromise, AsyncUnit>
+    }
+
+    /// <summary>
+    /// Posts the continuation to the player loop. Deliberately an awaitable rather than a promise: a
+    /// source can complete between "schedule" and "subscribe", and a promise would then resume the state
+    /// machine inline on the calling thread — for a main-thread hop that is the wrong thread.
+    /// </summary>
+    public readonly struct SwitchToMainThreadAwaitable
+    {
+        readonly PlayerLoopTiming timing;
+        readonly CancellationToken cancellationToken;
+
+        public SwitchToMainThreadAwaitable(PlayerLoopTiming timing, CancellationToken cancellationToken)
         {
-            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            this.timing = timing;
+            this.cancellationToken = cancellationToken;
+        }
+
+        public Awaiter GetAwaiter() => new Awaiter(timing, cancellationToken);
+
+        public readonly struct Awaiter : ICriticalNotifyCompletion
+        {
+            readonly PlayerLoopTiming timing;
+            readonly CancellationToken cancellationToken;
+
+            public Awaiter(PlayerLoopTiming timing, CancellationToken cancellationToken)
             {
-                var result = Rent();
-                result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
-                token = result.core.Version;
-                return result;
+                this.timing = timing;
+                this.cancellationToken = cancellationToken;
             }
 
-            protected override bool MoveNextCore()
+            /// <summary>Never complete at await time: the continuation is always posted.</summary>
+            public bool IsCompleted => false;
+
+            public void GetResult()
             {
-                core.TrySetResult(AsyncUnit.Default);
-                return false;
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
             }
 
-            protected override void ResetState() => cancellationToken = default;
+            public void OnCompleted(Action continuation) => PlayerLoopHelper.AddContinuation(timing, continuation);
+            public void UnsafeOnCompleted(Action continuation) => PlayerLoopHelper.AddContinuation(timing, continuation);
         }
     }
 
@@ -120,7 +146,7 @@ namespace Next.Tasks
     internal sealed class ThreadPoolWorkItem : ITaskPoolNode<ThreadPoolWorkItem>
     {
         static TaskPool<ThreadPoolWorkItem> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
         static readonly WaitCallback Invoke = state => ((ThreadPoolWorkItem)state).Run();
 
         ThreadPoolWorkItem nextNode;
@@ -132,9 +158,8 @@ namespace Next.Tasks
 
         public static void Schedule(Action continuation)
         {
-            if (!poolRegistered)
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
-                poolRegistered = true;
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
             if (!pool.TryPop(out var item))
@@ -182,7 +207,7 @@ namespace Next.Tasks
     internal sealed class TaskBridge : ITaskPoolNode<TaskBridge>
     {
         static TaskPool<TaskBridge> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         TaskBridge nextNode;
         public ref TaskBridge NextNode => ref nextNode;
@@ -201,9 +226,8 @@ namespace Next.Tasks
 
         public static TaskBridge Rent(Task task, AutoResetNextTaskCompletionSource<AsyncUnit> source, bool mainThread)
         {
-            if (!poolRegistered)
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
-                poolRegistered = true;
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
             if (!pool.TryPop(out var bridge)) bridge = new TaskBridge();
@@ -217,8 +241,25 @@ namespace Next.Tasks
 
         void Run()
         {
-            if (mainThread) PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, complete);
-            else Complete();
+            if (!mainThread)
+            {
+                Complete();
+                return;
+            }
+            try
+            {
+                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, complete);
+            }
+            catch (Exception ex)
+            {
+                // No player loop to post to (host or a custom loop that was never initialized). Fail the
+                // awaitable here; an exception escaping this pool callback would crash the process.
+                var s = source;
+                source = null;
+                task = null;
+                pool.TryPush(this);
+                s.TrySetException(ex);
+            }
         }
 
         void Complete()
@@ -238,7 +279,7 @@ namespace Next.Tasks
     internal sealed class TaskBridge<T> : ITaskPoolNode<TaskBridge<T>>
     {
         static TaskPool<TaskBridge<T>> pool;
-        static bool poolRegistered;
+        static int poolRegistered;
 
         TaskBridge<T> nextNode;
         public ref TaskBridge<T> NextNode => ref nextNode;
@@ -257,9 +298,8 @@ namespace Next.Tasks
 
         public static TaskBridge<T> Rent(Task<T> task, AutoResetNextTaskCompletionSource<T> source, bool mainThread)
         {
-            if (!poolRegistered)
+            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
-                poolRegistered = true;
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
             if (!pool.TryPop(out var bridge)) bridge = new TaskBridge<T>();
@@ -273,8 +313,25 @@ namespace Next.Tasks
 
         void Run()
         {
-            if (mainThread) PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, complete);
-            else Complete();
+            if (!mainThread)
+            {
+                Complete();
+                return;
+            }
+            try
+            {
+                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, complete);
+            }
+            catch (Exception ex)
+            {
+                // No player loop to post to (host or a custom loop that was never initialized). Fail the
+                // awaitable here; an exception escaping this pool callback would crash the process.
+                var s = source;
+                source = null;
+                task = null;
+                pool.TryPush(this);
+                s.TrySetException(ex);
+            }
         }
 
         void Complete()

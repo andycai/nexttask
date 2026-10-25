@@ -136,8 +136,9 @@
 
 ### Added
 
-- Thread dispatch, explicit and testable: `NextTask.SwitchToMainThread` (safe from any thread, at least one
-  player-loop tick), `NextTask.SwitchToThreadPool`, `NextTask.RunOnThreadPool(Action/Func, ct)`, and
+- Thread dispatch, explicit and testable: `NextTask.SwitchToMainThread` (an awaitable that unconditionally
+  posts the continuation, so it cannot resume inline on a worker thread; at least one player-loop tick),
+  `NextTask.SwitchToThreadPool`, `NextTask.RunOnThreadPool(Action/Func, ct)`, and
   `Task.AsNextTask(continueOnMainThread = true)` (a BCL Task bridge that posts its completion to the main
   thread by default; `false` stays on the completing thread). Faults and cancellation map unchanged. Host
   and PlayMode tests pin both hops; the hops are not part of the zero-allocation budget.

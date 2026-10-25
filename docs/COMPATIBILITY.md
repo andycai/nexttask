@@ -156,7 +156,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 367 项检查（321 PASS + 46 SKIP）、tracker 构建 368 项（366 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 367 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 25 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照、`await` 后固定相位断言，以及 worker→main / pool→main 两个线程 hop）。
+`实测`（候选见交付报告）：`./scripts/verify.sh il2cpp` 全绿——默认构建 368 项检查（322 PASS + 46 SKIP）、tracker 构建 369 项（367 PASS + 2 SKIP）、`ENABLE_IL2CPP` 构建 368 项，外加两个独立进程探针（未初始化 1 项、loop 修复 20 项）。这些是**取数命令的读数**，条目数随测试增删而变，比较基线时请重跑而不是引用本行。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 25 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照、`await` 后固定相位断言，以及 worker→main / pool→main 两个线程 hop）。
 
 ### 池化生命周期（租约、代际、重入）
 
@@ -181,8 +181,10 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 ### 线程与调度
 
-- `SwitchToMainThread` 从任意线程入队（`PlayerLoopHelper.AddAction` 用锁），继续体在 player loop 上执行；
-  主线程调用也会排到下一个 tick，取消在 tick 上观察。
+- `SwitchToMainThread` 是纯 awaitable：`OnCompleted` 无条件把续体交给 `PlayerLoopHelper.AddContinuation`，
+  `IsCompleted` 恒为 false，因此即使 player loop 在“入队”和“订阅”之间完成一次 tick，也不会在调用线程内联执行
+  （promise 方案曾因此在线程池上恢复；压力探针实测 400k 次里有 2469 次跑错线程）。主线程调用也会排到下一个
+  tick；取消在 tick 上由 `GetResult` 抛出，异常在主线程上出现。
 - `SwitchToThreadPool` / `RunOnThreadPool` 的继续体在 .NET 线程池上；池线程里不得调用 Unity API。
   `RunOnThreadPool` 的 token 只在动作开始前生效（开始后无法停止）。
 - `Task.AsNextTask()` 默认把源完成投回主线程（`AddContinuation`），`false` 时留在完成线程；`.NET Task`

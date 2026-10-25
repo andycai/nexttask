@@ -18,6 +18,8 @@ static partial class Tests
     static int runOnPoolThread = -1;
     static int asyncTaskThread = -1;
     static int asyncTaskValue;
+    static Exception switchCancelError;
+    static int switchCancelThread = -1;
 
     static async NextTaskVoid SwitchFromWorkerAsync()
     {
@@ -32,6 +34,16 @@ static partial class Tests
         poolHopThread = Environment.CurrentManagedThreadId;
         await NextTask.SwitchToMainThread();
         mainHopThread = Environment.CurrentManagedThreadId;
+    }
+
+    static async NextTaskVoid SwitchWithCancelledTokenAsync(CancellationToken ct)
+    {
+        try { await NextTask.SwitchToMainThread(PlayerLoopTiming.Update, ct); }
+        catch (Exception ex)
+        {
+            switchCancelError = ex;
+            switchCancelThread = Environment.CurrentManagedThreadId;
+        }
     }
 
     static async NextTaskVoid AwaitTaskOnPoolAsync(Task<int> task)
@@ -68,9 +80,12 @@ static partial class Tests
     {
         var mainThread = Environment.CurrentManagedThreadId;
 
-        // T1. SwitchToMainThread from a worker.
+        // T1. SwitchToMainThread from a worker; the awaitable never completes at await time, which is what
+        //     makes the "posts unconditionally" guarantee structural instead of a race with the loop.
         {
             MarkTrackerBaseline();
+            Check(!NextTask.SwitchToMainThread().GetAwaiter().IsCompleted,
+                "threading: the main-thread switch is never completed at await time");
             switchStartThread = switchEndThread = -1;
             var worker = new Thread(() => SwitchFromWorkerAsync().Forget());
             worker.Start();
@@ -133,17 +148,21 @@ static partial class Tests
             CheckTrackerDrained("threading: the cancelled pool action drains");
         }
 
-        // T5. SwitchToMainThread with a cancelled token: Pending, then Canceled on the tick (library rule).
+        // T5. SwitchToMainThread with a cancelled token: the continuation is still posted, then GetResult
+        //     throws on the main thread at the tick (the same "no synchronous short-circuit" rule).
         {
             MarkTrackerBaseline();
             using var cts = new CancellationTokenSource();
             cts.Cancel();
-            var task = NextTask.SwitchToMainThread(PlayerLoopTiming.Update, cts.Token);
-            Check(task.Status == NextTaskStatus.Pending, "threading: a pre-cancelled switch is Pending until the tick");
+            switchCancelError = null;
+            switchCancelThread = -1;
+            SwitchWithCancelledTokenAsync(cts.Token).Forget();
             HostLoop.Pump(1);
-            Check(task.Status == NextTaskStatus.Canceled, $"threading: the switch cancels on the tick (got {task.Status})");
-            try { task.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
-            CheckTrackerDrained("threading: the cancelled switch drains");
+            Check(switchCancelError is OperationCanceledException,
+                $"threading: a pre-cancelled switch throws OCE on the tick (got {switchCancelError?.GetType().Name ?? "none"})");
+            Check(switchCancelThread == mainThread,
+                $"threading: the cancellation surfaces on the main thread (got {switchCancelThread})");
+            CheckTrackerDrained("threading: the cancelled switch leaves no source");
         }
 
         // T6. Task<T>.AsNextTask: main-thread continuation by default, value preserved.

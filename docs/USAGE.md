@@ -26,6 +26,7 @@
 - [13. 公共 API 索引](#13-公共-api-索引)
 - [14. 常见错误与排查](#14-常见错误与排查)
 - [15. 验证与维护](#15-验证与维护)
+- [16. 线程与调度](#16-线程与调度)
 
 ## 1. 安装与最小示例
 
@@ -1332,7 +1333,8 @@ public static class NextTaskDiagnostics
 - `DelayFrame(int, PlayerLoopTiming, CancellationToken)`
 - `WaitUntil(Func<bool>, PlayerLoopTiming, CancellationToken)`
 - `WaitUntil<T>(T, Func<T, bool>, PlayerLoopTiming, CancellationToken)`
-- `SwitchToMainThread(PlayerLoopTiming = Update, CancellationToken = default)`、`SwitchToThreadPool()`、`RunOnThreadPool(Action, CancellationToken = default)`、`RunOnThreadPool<T>(Func<T>, CancellationToken = default)`
+- `SwitchToMainThread(PlayerLoopTiming = Update, CancellationToken = default)` → `SwitchToMainThreadAwaitable`（纯 awaitable，不分配 source）
+- `SwitchToThreadPool()`、`RunOnThreadPool(Action, CancellationToken = default)`、`RunOnThreadPool<T>(Func<T>, CancellationToken = default)`
 
 组合：
 
@@ -1378,6 +1380,7 @@ public static class NextTaskDiagnostics
 | `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`IsInstalled`、`IsTimingInstalled(PlayerLoopTiming)`、`EnsureInstalled()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
 | `PlayerLoopHelper.TimingStatistics` | `TimingStatistics(...)` 构造函数、`Timing`、`PendingCount`、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun` |
 | `TaskInteropExtensions` | `AsNextTask(this Task, bool continueOnMainThread = true)`、`AsNextTask<T>(this Task<T>, bool = true)` |
+| `SwitchToMainThreadAwaitable` | `GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`（恒 false）、`GetResult()`（取消时在**主线程**抛 OCE）、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `SwitchToThreadPoolAwaitable` | `GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `NextTaskLoopRunners` | 嵌套空结构体：`NextTaskLoopRunnerUpdate`、`NextTaskLoopRunnerYieldUpdate`、`NextTaskLoopRunnerFixedUpdate`、`NextTaskLoopRunnerYieldFixedUpdate`、`NextTaskLoopRunnerPostLateUpdate`、`NextTaskLoopRunnerYieldPostLateUpdate`、`NextTaskLoopRunnerLastPostLateUpdate`、`NextTaskLoopRunnerLastYieldPostLateUpdate`；`Yield*` 变体当前未注入，仅保留为标记类型 |
 | `YieldAwaitable` | `YieldAwaitable(PlayerLoopTiming)`、`GetAwaiter()`、`ToNextTask()`；嵌套 `Awaiter`：`Awaiter(PlayerLoopTiming)`、`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
@@ -1453,7 +1456,7 @@ var parsed = await Task.Run(() => Parse(path)).AsNextTask(continueOnMainThread: 
 
 | API | 返回 | 续体线程 |
 | --- | --- | --- |
-| `NextTask.SwitchToMainThread(timing, ct)` | `NextTask` | Unity 主线程（至少一个 tick；任意线程可调用） |
+| `SwitchToMainThreadAwaitable` | 由 `NextTask.SwitchToMainThread(timing, ct)` 返回 | Unity 主线程（纯 awaitable，续体无条件投递；至少一个 tick；任意线程可调用） |
 | `NextTask.SwitchToThreadPool()` | awaitable | 线程池（`ThreadPool.QueueUserWorkItem`） |
 | `NextTask.RunOnThreadPool(Action/Func, ct)` | `NextTask` / `NextTask<T>` | 完成线程（池）；已取消的 token 在开始前跳过动作 |
 | `Task.AsNextTask(continueOnMainThread = true)` | `NextTask` / `NextTask<T>` | 默认主线程；`false` 留在完成线程 |
@@ -1461,7 +1464,7 @@ var parsed = await Task.Run(() => Parse(path)).AsNextTask(continueOnMainThread: 
 规则：
 
 - **在池线程上不要碰 Unity API**；回来用 `SwitchToMainThread`。
-- `SwitchToMainThread` 在主线程调用也会排到下一个 tick（可预测优先）；取消在 tick 上观察，和 `Delay` 一致。
+- `SwitchToMainThread` 在主线程调用也会排到下一个 tick（可预测优先）；取消在 tick 上由 `GetResult` 抛 `OperationCanceledException`（异常在主线程上出现），和 `Delay` 一样不在创建时同步短路。
 - `RunOnThreadPool` 的取消只在动作开始前生效；开始后无法停止，结果照常完成。
 - 线程 hop 不是零分配路径：每个 hop 有一个池化的状态对象，`RunOnThreadPool` 还有一次闭包分配。它不该出现在每帧热路径上。
 - `AutoResetNextTaskCompletionSource` 从工作线程完成时，续体就在该线程执行（见 MIGRATION 的线程模型）；需要回主线程就用 `SwitchToMainThread` 或 `AsNextTask`。

@@ -13,9 +13,10 @@ Unity API，属于随机崩溃。
 
 把线程切换做成显式的 hop，每个 hop 都有单一职责：
 
-1. `NextTask.SwitchToMainThread(timing, ct)`：池化的 `LoopPromise` 入队到指定 player-loop 时机；
-   `PlayerLoopHelper.AddAction` 本身是加锁的，所以任意线程都能调用。主线程调用也会排到下一个 tick
-   （可预测优先），取消在 tick 上观察。
+1. `NextTask.SwitchToMainThread(timing, ct)`：**纯 awaitable**。`IsCompleted` 恒为 false，`OnCompleted`
+   无条件把续体交给 `PlayerLoopHelper.AddContinuation`（加锁，任意线程可调用），所以即使 player loop 在
+   “入队”和“订阅”之间完成一次 tick，也不会在调用线程内联执行。主线程调用也排到下一个 tick（可预测优先），
+   取消在 tick 上由 `GetResult` 抛 OCE——异常出现在主线程。
 2. `NextTask.SwitchToThreadPool()`：一个轻量 awaitable，把续体交给 `ThreadPool.QueueUserWorkItem`；
    状态对象池化，wait callback 每进程缓存一次。
 3. `NextTask.RunOnThreadPool(Action/Func, ct)`：把一段工作交给池并返回 `NextTask`；token 在动作开始前
@@ -36,6 +37,9 @@ Unity API，属于随机崩溃。
   本轮只提供 `RunOnThreadPool`，不做上下文捕获。
 - **`Task.ConfigureAwait(false)` 风格**：`AsNextTask` 的 `continueOnMainThread` 参数已经表达同样的选择，
   不需要再引入一个 awaiter 配置对象。
+- **用池化的 `LoopPromise` 实现 `SwitchToMainThread`**（第一版）：看起来与其它等待一致，但 source 可能在
+  awaiter 订阅之前完成，`OnCompleted` 的 sentinel 分支会在注册线程（线程池）上内联执行续体，违背“回到主线程”
+  的承诺。压力探针在 400k 次 hop 中抓到 2469 次跑错线程；改用纯 awaitable 后该路径不存在。
 - **`IThreadPoolWorkItem` / `UnsafeQueueUserWorkItem`**：在 Unity 2022 的 Mono 上可用性不一致；先用
   `QueueUserWorkItem` + 池化状态，代价是每次 hop 可能有运行库内部的少量分配，已写进文档。
 
@@ -53,7 +57,7 @@ Unity API，属于随机崩溃。
 
 ## 验收判据
 
-- C-1：从工作线程 `await NextTask.SwitchToMainThread()` 后在主线程继续（host + PlayMode）；预取消 token 先 Pending，下一个 tick Canceled。
+- C-1：从工作线程 `await NextTask.SwitchToMainThread()` 后在主线程继续（host + PlayMode）；该 awaitable 在 await 时永远不是已完成（`IsCompleted == false`），预取消 token 在一个 tick 后于主线程抛 OCE。
 - C-2：`await NextTask.SwitchToThreadPool()` 后不在主线程，`await NextTask.SwitchToMainThread()` 后回到主线程（host + PlayMode）。
 - C-3：`RunOnThreadPool` 返回值、异常原样传播，预取消 token 跳过动作。
 - C-4：`Task.AsNextTask()` 默认在主线程 tick 完成，`continueOnMainThread: false` 留在完成线程；faulted/canceled 任务映射为 Faulted/Canceled。

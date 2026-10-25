@@ -20,7 +20,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | `WaitForFixedUpdate` 按固定步长驱动（取消不依赖固定步）；`WaitForEndOfFrame` 是近似，见[已知限制](#已知限制) |
 | `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
 | `UniTask.WhenAny` 返回值 | `(int winArgumentIndex, T result)` | 元组元素名不同 |
-| `UniTask.SwitchToThreadPool/MainThread` | `SwitchToThreadPool()` / `SwitchToMainThread(timing, ct)` | `SwitchToMainThread` 至少占一个 tick，从任意线程可调用 |
+| `UniTask.SwitchToThreadPool/MainThread` | `SwitchToThreadPool()` / `SwitchToMainThread(timing, ct)` | 两者都是 awaitable；`SwitchToMainThread` 无条件投递续体、至少占一个 tick，从任意线程可调用 |
 | `UniTask.RunOnThreadPool` | `RunOnThreadPool(Action/Func, ct)` | 续体在池线程；回到 Unity 前要 `SwitchToMainThread` |
 | `UniTask.Run` | **不存在** | 带捕获上下文的 Run 不在范围内 |
 | `Task.AsUniTask` | `Task.AsNextTask(continueOnMainThread = true)` | 默认回主线程；`false` 留在完成线程 |
@@ -86,11 +86,12 @@ var loaded = await Task.Run(() => Load(path)).AsNextTask();           // BCL Tas
 - **回调线程就是恢复线程**：在工作线程里调用 `AutoResetNextTaskCompletionSource.TrySetResult`，会让
   `await` 之后的代码在该工作线程继续执行（不会自动回主线程）。要么先 `await NextTask.SwitchToMainThread()`，
   要么用 `Task.AsNextTask()` 的默认主线程续体。
-- `SwitchToMainThread` 从任意线程调用都安全（promise 入队走锁），且**至少占一个 tick**；在主线程调用也一样，
-  这样时序可预测。
+- `SwitchToMainThread` 是纯 awaitable：续体无条件投递到 player loop（不会在调用线程内联），从任意线程调用都安全，
+  且**至少占一个 tick**；在主线程调用也一样，这样时序可预测。
 - `RunOnThreadPool` / `Task.AsNextTask(continueOnMainThread: false)` 的续体在池线程上；`NextTaskScheduler`、
   `TaskPool`、`TaskTracker` 的读写仍是主线程/线程安全的既有约束。
-- `TaskPool`、`TaskTracker`、统计计数都只在主线程读写。
+- `TaskPool` 的结构本身用 CAS 保护、`TaskTracker` 用锁，所以在工作线程创建/归还 hop 的任务是安全的；但
+  游戏代码与 Unity API 仍只在主线程。
 - 例外：`NextTaskScheduler.UnobservedTaskException` 的上报时机在 player loop 上
   （不是 finalizer 线程，见 `docs/COMPATIBILITY.md`）。
 
