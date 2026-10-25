@@ -14,6 +14,7 @@ namespace Next.Tasks
     internal sealed class PooledDelegate<T> : ITaskPoolNode<PooledDelegate<T>>
     {
         static TaskPool<PooledDelegate<T>> pool;
+        static bool poolRegistered;
 
         PooledDelegate<T> nextNode;
         public ref PooledDelegate<T> NextNode => ref nextNode;
@@ -26,9 +27,20 @@ namespace Next.Tasks
             runDelegate = Run;
         }
 
+        // Registered per closed generic type, like every other pooled node: without this the delegates
+        // this bridge retains are invisible to TaskPool.PooledCount and survive TaskPool.ClearAll(),
+        // so a "the pool is empty after teardown" assertion silently measures nothing for this type.
+        static void EnsurePoolRegistered()
+        {
+            if (poolRegistered) return;
+            poolRegistered = true;
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Action<T> Create(Action continuation)
         {
+            EnsurePoolRegistered();
             if (!pool.TryPop(out var item))
             {
                 item = new PooledDelegate<T>();

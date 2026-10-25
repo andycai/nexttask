@@ -175,6 +175,63 @@ static partial class Tests
         return (combined, loser);
     }
 
+    // 91. A subscriber that throws must not silence the other subscribers, and must not strand the
+    //     rest of the unobserved queue (the next publish would have to wait for an unrelated failure
+    //     to re-arm the drain).
+    static int RunUnobservedHandlerFaults()
+    {
+        var observed = new System.Collections.Generic.List<Exception>();
+        Action<Exception> throwing = _ => throw new ApplicationException("handler boom");
+        Action<Exception> recording = ex => observed.Add(ex);
+
+        var before = NextTaskScheduler.UnobservedHandlerFailureCount;
+        NextTaskScheduler.UnobservedTaskException += throwing;
+        NextTaskScheduler.UnobservedTaskException += recording;
+        try
+        {
+            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("first"));
+            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("second"));
+
+            // Drive the scheduled drain. A throwing handler is caught per exception, so the second
+            // queued exception still reaches the healthy subscriber in the same pass.
+            for (var i = 0; i < 8 && observed.Count < 2; i++) HostLoop.Pump();
+
+            Check(NextTaskScheduler.UnobservedHandlerFailureCount - before == 2,
+                $"a throwing handler is counted per exception (got {NextTaskScheduler.UnobservedHandlerFailureCount - before})");
+            Check(observed.Count == 2,
+                $"the remaining subscribers still see every exception (got {observed.Count})");
+            Check(NextTaskScheduler.PendingUnobservedCount == 0,
+                $"the queue drains even when a handler throws (got {NextTaskScheduler.PendingUnobservedCount})");
+        }
+        finally
+        {
+            NextTaskScheduler.UnobservedTaskException -= throwing;
+            NextTaskScheduler.UnobservedTaskException -= recording;
+        }
+
+        return failures;
+    }
+
+    // 92. PooledDelegate retains one delegate per subscription; the retention has to be visible to
+    //     TaskPool.PooledCount and reachable by ClearAll, like every other pooled node.
+    static int RunPooledDelegateOwnership()
+    {
+        var before = TaskPool.PooledCount;
+
+        Action<AsyncOperation> first = PooledDelegate<AsyncOperation>.Create(() => { });
+        var grew = TaskPool.PooledCount - before;
+        first(new AsyncOperation()); // returns the delegate to its pool
+
+        Check(TaskPool.PooledCount > before,
+            $"PooledDelegate retention is counted by the pool (pool {before} -> {TaskPool.PooledCount}, grew {grew})");
+
+        TaskPool.ClearAll();
+        Check(TaskPool.PooledCount == 0,
+            $"ClearAll reaches the PooledDelegate pool (got {TaskPool.PooledCount})");
+
+        return failures;
+    }
+
     static (int win, int r1, int r2) Consume(NextTask<(int win, int r1, int r2)> combined)
         => combined.GetAwaiter().GetResult();
 }

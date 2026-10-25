@@ -12,6 +12,40 @@ using UnityEngine;
 
 static partial class Tests
 {
+    // 90. Every combinator validates its arguments. A null array or enumerable used to reach
+    //     `tasks.Length` / `foreach` and surface as a NullReferenceException from library internals,
+    //     which reads like a library bug rather than a caller mistake.
+    static int RunCombinerArgumentChecks()
+    {
+        void ExpectNull(string what, Action call)
+        {
+            try
+            {
+                call();
+                Check(false, $"{what} throws ArgumentNullException (it returned normally)");
+            }
+            catch (ArgumentNullException ex)
+            {
+                Check(ex.ParamName != null, $"{what} names the parameter (got {ex.ParamName ?? "none"})");
+            }
+            catch (Exception ex)
+            {
+                Check(false, $"{what} throws ArgumentNullException (got {ex.GetType().Name})");
+            }
+        }
+
+        ExpectNull("WhenAll<T>(null array)", () => NextTask.WhenAll<int>(null));
+        ExpectNull("WhenAll(null array)", () => NextTask.WhenAll((NextTask[])null));
+        ExpectNull("WhenAll<T>(null enumerable)", () => NextTask.WhenAll<int>((System.Collections.Generic.IEnumerable<NextTask<int>>)null));
+        ExpectNull("WhenAll(null enumerable)", () => NextTask.WhenAll((System.Collections.Generic.IEnumerable<NextTask>)null));
+        ExpectNull("WhenAny<T>(null array)", () => NextTask.WhenAny<int>(null));
+        ExpectNull("WhenAny(null array)", () => NextTask.WhenAny((NextTask[])null));
+        ExpectNull("WhenAny<T>(null enumerable)", () => NextTask.WhenAny<int>((System.Collections.Generic.IEnumerable<NextTask<int>>)null));
+        ExpectNull("WhenAny(null enumerable)", () => NextTask.WhenAny((System.Collections.Generic.IEnumerable<NextTask>)null));
+
+        return failures;
+    }
+
     static int RunCombinerSemantics()
     {
         // 56. WhenAll over an array: values land in the caller's array, in index order.

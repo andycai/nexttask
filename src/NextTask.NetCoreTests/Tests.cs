@@ -610,10 +610,13 @@ static partial class Tests
         RunRaceRegressions();
         RunUnityAwaiterSemantics();
         RunCombinerSemantics();
+        RunCombinerArgumentChecks();
         RunLifecycleRegressions();
         RunPlayerLoopOwnership();
         RunLoopContracts();
         RunLoserDiagnostics();
+        RunUnobservedHandlerFaults();
+        RunPooledDelegateOwnership();
         RunThreading();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");

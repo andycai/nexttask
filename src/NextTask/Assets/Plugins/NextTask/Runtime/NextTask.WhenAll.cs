@@ -12,12 +12,14 @@ namespace Next.Tasks
 
         public static NextTask<T[]> WhenAll<T>(params NextTask<T>[] tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks.Length == 0) return NextTask.FromResult(Array.Empty<T>());
             return WhenAllArrayPromise<T>.Create(tasks, out _);
         }
 
         public static NextTask<T[]> WhenAll<T>(IEnumerable<NextTask<T>> tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks is NextTask<T>[] array) return WhenAll(array);
             var materialized = Materialize(tasks);
             if (materialized.Length == 0) return NextTask.FromResult(Array.Empty<T>());
@@ -26,12 +28,14 @@ namespace Next.Tasks
 
         public static NextTask WhenAll(params NextTask[] tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks.Length == 0) return CompletedTask;
             return WhenAllArrayPromise.Create(tasks, out _);
         }
 
         public static NextTask WhenAll(IEnumerable<NextTask> tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks is NextTask[] array) return WhenAll(array);
             return WhenAllArrayPromise.Create(Materialize(tasks), out _);
         }
@@ -56,22 +60,31 @@ namespace Next.Tasks
         #region WhenAny
 
         /// <summary>Return value is winArgumentIndex.</summary>
-        public static NextTask<int> WhenAny(params NextTask[] tasks) => WhenAnyArrayPromise.Create(tasks, out _);
+        public static NextTask<int> WhenAny(params NextTask[] tasks)
+        {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
+            return WhenAnyArrayPromise.Create(tasks, out _);
+        }
 
         /// <summary>Return value is winArgumentIndex.</summary>
         public static NextTask<int> WhenAny(IEnumerable<NextTask> tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks is NextTask[] array) return WhenAny(array);
             return WhenAnyArrayPromise.Create(Materialize(tasks), out _);
         }
 
         /// <summary>Return value is (winArgumentIndex, result).</summary>
         public static NextTask<(int winArgumentIndex, T result)> WhenAny<T>(params NextTask<T>[] tasks)
-            => WhenAnyArrayPromise<T>.Create(tasks, out _);
+        {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
+            return WhenAnyArrayPromise<T>.Create(tasks, out _);
+        }
 
         /// <summary>Return value is (winArgumentIndex, result).</summary>
         public static NextTask<(int winArgumentIndex, T result)> WhenAny<T>(IEnumerable<NextTask<T>> tasks)
         {
+            if (tasks == null) throw new ArgumentNullException(nameof(tasks));
             if (tasks is NextTask<T>[] array) return WhenAny(array);
             return WhenAnyArrayPromise<T>.Create(Materialize(tasks), out _);
         }

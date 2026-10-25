@@ -11,6 +11,7 @@ namespace Next.Tasks.Editor
     public class TaskTrackerWindow : EditorWindow
     {
         bool enableAutoReload;
+        bool previousTracking;
         double lastReloadTime;
 
         [MenuItem("Window/NextTask/Task Tracker")]
@@ -21,14 +22,16 @@ namespace Next.Tasks.Editor
 
         // Tracking is opt-in (see TaskTracker.Enabled): collecting costs an Entry + WeakReference per
         // task, so it is only paid while somebody is actually looking. The window turns it on for as
-        // long as it is open.
+        // long as it is open — and puts back whatever it found when it closes, so closing the window
+        // never silently turns off tracking a project had enabled itself.
         void OnEnable()
         {
             enableAutoReload = EditorPrefs.GetBool("NextTaskTrackerWindow_EnableAutoReload", true);
+            previousTracking = TaskTracker.Enabled;
             TaskTracker.Enabled = true;
         }
 
-        void OnDisable() => TaskTracker.Enabled = false;
+        void OnDisable() => TaskTracker.Enabled = previousTracking;
 
         void Update()
         {

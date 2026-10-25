@@ -228,9 +228,28 @@ namespace Next.Tasks
             Volatile.Write(ref drainScheduled, 0);
             while (pendingUnobserved.TryDequeue(out var ex))
             {
-                Publish(ex);
+                // A handler that throws must not strand the rest of the queue: the next publish would
+                // have to wait for an unrelated failure to re-arm the drain, and a repository of
+                // pending exceptions is exactly the state this queue exists to avoid.
+                try
+                {
+                    Publish(ex);
+                }
+                catch (Exception handlerFailure)
+                {
+                    Interlocked.Increment(ref unobservedHandlerFailures);
+                    try { UnityEngine.Debug.LogException(handlerFailure); } catch { }
+                }
             }
         }
+
+        static long unobservedHandlerFailures;
+
+        /// <summary>
+        /// Handlers that threw while an exception was being published. They are counted rather than
+        /// rethrown: the handler is user code, and one broken subscriber must not silence the others.
+        /// </summary>
+        public static long UnobservedHandlerFailureCount => Interlocked.Read(ref unobservedHandlerFailures);
 
         /// <summary>Test-only entry point for the publish queue (the host suite is a separate assembly).</summary>
         internal static void PublishUnobservedForTest(Exception ex) => PublishUnobservedTaskException(ex);
@@ -241,13 +260,27 @@ namespace Next.Tasks
         static void Publish(Exception ex)
         {
             var handler = UnobservedTaskException;
-            if (handler != null)
-            {
-                handler.Invoke(ex);
-            }
-            else
+            if (handler == null)
             {
                 UnityEngine.Debug.LogException(ex);
+                return;
+            }
+
+            // Invoke the invocation list one subscriber at a time. A multicast `Invoke` stops at the
+            // first handler that throws, so one broken subscriber would silence every subscriber after
+            // it in the same list — and the queue drain would then keep failing on the same handler.
+            var invocationList = handler.GetInvocationList();
+            for (var i = 0; i < invocationList.Length; i++)
+            {
+                try
+                {
+                    ((Action<Exception>)invocationList[i]).Invoke(ex);
+                }
+                catch (Exception handlerFailure)
+                {
+                    Interlocked.Increment(ref unobservedHandlerFailures);
+                    try { UnityEngine.Debug.LogException(handlerFailure); } catch { }
+                }
             }
         }
     }
