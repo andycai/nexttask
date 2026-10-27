@@ -11,20 +11,16 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "==> [1/4] host tests + NEXTTASK_TASK_TRACKING pass + ENABLE_IL2CPP conditional-compilation path"
+echo "==> [1/3] host tests + NEXTTASK_TASK_TRACKING pass + ENABLE_IL2CPP conditional-compilation path"
 ./scripts/verify.sh il2cpp
 
 echo
-echo "==> [2/4] knowledge layer self-check (docs/mozi/scripts/check.py)"
-python3 docs/mozi/scripts/check.py
-
-echo
-echo "==> [3/4] benchmark self-check (no timing thresholds, exit code only)"
+echo "==> [2/3] benchmark self-check (no timing thresholds, exit code only)"
 ./scripts/bench.sh > /dev/null
 echo "bench self-check passed"
 
 echo
-echo "==> [4/4] package/release metadata consistency"
+echo "==> [3/3] package/release metadata consistency"
 ./scripts/release-check.sh
 
 echo

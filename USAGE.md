@@ -1428,7 +1428,6 @@ public static class NextTaskDiagnostics
 ./scripts/verify.sh il2cpp     # 追加 ENABLE_IL2CPP 条件编译分支
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
-python3 docs/mozi/scripts/check.py
 ```
 
 平台验证矩阵见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)；从 UniTask 迁移的差异见 [`docs/MIGRATION.md`](docs/MIGRATION.md)；发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。

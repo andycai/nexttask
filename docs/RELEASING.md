@@ -24,7 +24,7 @@
 #    才允许停在 "## Unreleased"（表示还在攒下一个版本）
 ./scripts/release-check.sh
 
-# 4. 全量验证（宿主 + IL2CPP 条件编译 + 知识层 + 基准自检 + 发布自检）
+# 4. 全量验证（宿主 + IL2CPP 条件编译 + 基准自检 + 发布自检）
 ./scripts/ci.sh
 
 # 5. Unity 侧验证（需编辑器与 license，CI 跑不了）
