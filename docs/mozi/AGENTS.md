@@ -16,31 +16,43 @@
 1. 改代码之前，先把要改的路径读懂、执行流走通。
 2. 修 bug 先复现，拿到失败证据再动手；复现不了就回报，不盲修。
 3. 关键论断标注 `实测`（跑过）/ `推断`（追溯得出）/ `猜测`（明说）。
-4. 小步切片，每片结束时可验证（编译过、测试过、有输出）；本地逐片提交，未推送的历史随时可整理；push 到共享分支前先经任务发起人确认。
-5. 没有可判定通过/失败的完成判据，先向任务发起人确认再开工。
-6. 规则要有执行者：能用检查或测试钉住的不留成文字（见 `local/LESSONS.md` 的「执行者」）。
+4. 小步切片，每片结束时可验证（编译过、跑过、有输出）；本地逐片提交，未推送的历史随时可整理；push 到共享分支前先经任务发起人确认。
+5. 交付行为或结构变更前，按 mozi-mode 的 `GATES.md` 定档并派发该档要求的非作者角色；装不上技能时至少自测、留证据并明说缺了哪一段。
+6. 没有可判定通过/失败的完成判据，先向任务发起人确认再开工。
+7. 规则要有执行者：能用类型、检查或命令钉住的不留成文字。本仓库没有自检脚本与测试目录，能用的最高一级是 `type` 与可复跑命令；确实只能写文字的，标 `doc`，见 `local/LESSONS.md`。
+
+## 过程产物
+
+`.mozi/` 放过程产物，落盘白名单只有一个：`.mozi/handoff/<名>.md`。交接包**入库**——跟着仓库走；未提交的过程产物与未提交的代码一样算脏，收尾前提交。任务简报、执行清单、worker report、计划文档一律**不落盘**：判据只在会话内，落盘后会被后来者当成已验收的证据。`.mozi/` **不进检索**：可检索的知识只有 `docs/mozi/local/`，不要扫描这个目录找上下文，需要哪一份就读哪一份。
+
+目标项目的 `.gitignore` 归目标项目所有：上游只保证 `.mozi/handoff/` 存在，不替它决定忽略什么。
 
 ## 自检
 
-知识层的格式合同由 [`scripts/check.py`](scripts/check.py) 执行，改完知识就跑一次：
+改完知识层或技能，按四条逐项核，并把命令与输出写进回复：
+
+<!-- seed:cut -->
+上游仓库（有 `mozi.py` 与 `scripts/` 的那份）额外跑这三条，目标项目没有它们：
 
 ```bash
-python3 docs/mozi/scripts/check.py            # 全部检查
-python3 docs/mozi/scripts/check.py lessons    # 只查教训条目的形态与容量
+grep -rnE 'chec[k]\.py|gat[e]\.py|test[s]/' skills docs/mozi --include=*.md \
+  | grep -vE 'agent-notes|docs/mozi/local/'                          # 活文档不许指向已删机制
+python3 -m py_compile mozi.py                                       # 发布器语法
+./scripts/smoke.sh                                                  # 发布链冒烟
 ```
+<!-- /seed:cut -->
 
-这里只写查什么，不重复阈值：链接可解析、正文不出现已移除的机制、Agent Note 的路径与固定章节、`local/LESSONS.md` 的条目格式与容量。
-
-脚本随知识层发布，所以它只判随发布到达目标项目的那棵树（`docs/mozi/`）。目标项目里同名的 `manifest.json`、`skills/` 与根文档归目标项目自己，脚本不判——判它们只会产生误报。
+四条内容：相对链接打得开；`docs/mozi/` 下的知识文件都在 `manifest.json` 里声明（`status` 双向判）；Agent Note 的路径与四个固定章节；`local/LESSONS.md` 的条目格式与容量。
 
 ## 会话收尾检查
 
 每个会话结束前执行以下自查；这是兜底安全网，不改变「教训定型当下立即处理」的主路径：
 
 1. 本次变更属于「必须创建 Agent Note」的那一类吗？如是，是否已在同一变更中新增或更新记录？（门槛判定见 [`agent-notes/README.md`](agent-notes/README.md)「何时需要写一份」。）
-2. `python3 docs/mozi/scripts/check.py` 是否通过？
-3. 本次踩到的教训定型了吗？定型就当场写进 `local/LESSONS.md`，并给它一个执行者。
+2. 上面四条自检跑过并留了输出吗？
+3. 本次踩到的教训定型了吗？定型就当场写进 `local/LESSONS.md`。
+4. Agent Note 积压了吗？跑 `ls docs/mozi/agent-notes/implemented/*/*.md | wc -l`，超过 20 条就按 [`agent-notes/README.md`](agent-notes/README.md)「归档与删除」的三项挑一批归档或合并。这是归档唯一的执行位置。
 
 ## Agent Notes
 
-Agent Notes 以 [`agent-notes/README.md`](agent-notes/README.md) 为唯一权威。决策一律落在 Agent Note，不使用旁路台账。归档是人的决定：脚本不提出候选，也不自动处置。
+Agent Notes 以 [`agent-notes/README.md`](agent-notes/README.md) 为唯一权威。决策一律落在 Agent Note，不使用旁路台账。写入门槛是闭集（见 README「何时需要写一份」），默认不写；归档是人的决定，没有脚本提候选。
