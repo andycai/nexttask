@@ -31,17 +31,6 @@
 
 改完知识层或技能，按四条逐项核，并把命令与输出写进回复：
 
-<!-- seed:cut -->
-上游仓库（有 `mozi.py` 与 `scripts/` 的那份）额外跑这三条，目标项目没有它们：
-
-```bash
-grep -rnE 'chec[k]\.py|gat[e]\.py|test[s]/' skills docs/mozi --include=*.md \
-  | grep -vE 'agent-notes|docs/mozi/local/'                          # 活文档不许指向已删机制
-python3 -m py_compile mozi.py                                       # 发布器语法
-./scripts/smoke.sh                                                  # 发布链冒烟
-```
-<!-- /seed:cut -->
-
 四条内容：相对链接打得开；`docs/mozi/` 下的知识文件都在 `manifest.json` 里声明（`status` 双向判）；Agent Note 的路径与四个固定章节；`local/LESSONS.md` 的条目格式与容量。
 
 ## 会话收尾检查
