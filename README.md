@@ -2,8 +2,6 @@
 
 参考 [UniTask](https://github.com/Cysharp/UniTask) 的自研最小可行零分配 async/await 库（两周 spike 范围）。命名空间 `Next.Tasks`，类型名统一 `NextTask*`。目录结构对齐 UniTask 源码：`src/NextTask/Assets/Plugins/NextTask/`（UPM 本地包，`package.json` 在插件目录内）。
 
-完整使用指南（全接口 + 完整示例）见 [`docs/USAGE.md`](docs/USAGE.md)。
-
 ## 范围（做什么）
 
 | 模块 | 文件 | 说明 |
@@ -75,7 +73,7 @@ Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Prese
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
 
-任一断言失败，进程以非零退出。完整用法见 [`docs/USAGE.md`](docs/USAGE.md)，平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
 CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh`），因此本地通过即是 CI 层面的证据，而不是两句互不相关的话。Unity 侧（`./scripts/unity-tests.sh`）需要带 license 的编辑器，不在 CI 里，也不假装在。
 

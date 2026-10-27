@@ -59,8 +59,7 @@ Status: implemented
   `Pending`。库不做自动自愈（见否决项），这个窗口是显式契约的一部分，必须在文档里写明。
 - 无法注入的自定义 loop（缺标准 header）只能被识别、不能被修复；此时库保留“任务会挂起”的既有现实，
   但不再把它伪装成已修复，也不再半初始化。
-- 三个新成员都是主线程 API（读写 `PlayerLoop.GetCurrentPlayerLoop`/`SetPlayerLoop`），已在 XML 注释与
-  `docs/USAGE.md` 写明。
+- 三个新成员都是主线程 API（读写 `PlayerLoop.GetCurrentPlayerLoop`/`SetPlayerLoop`），已在 XML 注释写明。
 - `IsInstalled` 每次读一次 loop 快照（自建扫描不分配，`GetCurrentPlayerLoop` 自身的分配随 Unity 版本而异），
   不要每帧调用。
 - 执行者分两层：`src/NextTask.NetCoreTests/Tests.PlayerLoop.cs`（共享进程：失联任务确实 Pending、

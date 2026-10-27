@@ -35,7 +35,7 @@ Status: implemented
   `Next.Tasks.Tests` / `Next.Tasks.Tests.Editor`；EditMode 与 PlayMode 全绿，装配名不变。
 - C-2：运行时代码中不存在 `static bool poolRegistered` 或“先查后设”的注册写法，每个注册点都以
   `Interlocked.CompareExchange` 的返回值决定是否登记；宿主测试全绿。
-- C-3：`docs/USAGE.md` 的 API 索引列出 `SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`；
+- C-3：API 索引列出 `SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`；
   README 的 PlayMode 计数与实际运行一致；旧 note 的 600 帧预算已标注取代；`check.py` 通过。
 - C-4：行为等价：默认 / tracker / `ENABLE_IL2CPP` 三趟宿主测试的 PASS+SKIP 计数与 base（`7fad3ca`）
   逐项相同且 0 失败，两个独立探针、bench 分配预算与 `release-check.sh` 的结果不变；条数随测试增删

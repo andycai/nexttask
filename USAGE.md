@@ -1431,7 +1431,7 @@ public static class NextTaskDiagnostics
 python3 docs/mozi/scripts/check.py
 ```
 
-平台验证矩阵见 [`COMPATIBILITY.md`](COMPATIBILITY.md)；从 UniTask 迁移的差异见 [`MIGRATION.md`](MIGRATION.md)；发版流程见 [`RELEASING.md`](RELEASING.md)。
+平台验证矩阵见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)；从 UniTask 迁移的差异见 [`docs/MIGRATION.md`](docs/MIGRATION.md)；发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。
 
 当公共 API 变化时，请同步更新本文件的「公共 API 索引」与对应章节；示例应保持可编译，至少覆盖 `Samples~/BasicUsage` 之外的主要路径。
 

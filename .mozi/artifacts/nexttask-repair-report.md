@@ -68,7 +68,7 @@
 - `CompilerServices/AsyncNextTaskMethodBuilder.cs`、`TaskTracker.cs`、Editor Tracker 窗口。
 - `src/NextTask.NetCoreTests/` 宿主测试、stub、基准和测试脚本。
 - Unity EditMode/PlayMode 测试入口及相关测试。
-- `README.md`、`docs/USAGE.md`、`docs/COMPATIBILITY.md`、`docs/MIGRATION.md`、`docs/RELEASING.md`。
+- `README.md`、`docs/COMPATIBILITY.md`、`docs/MIGRATION.md`、`docs/RELEASING.md`。
 - CI、发布检查、包元数据和既有 `.mozi/artifacts/` 方案文档。
 
 未覆盖为实机证据：Android/iOS IL2CPP ARM64、HybridCLR 热更运行、真实渲染后截屏时序、移动系统后台恢复。
@@ -189,7 +189,7 @@
 - `Runtime/NextTask.Combine.Array.cs:209-232`。
 - `Runtime/NextTask.Combine.Array.cs:254-279`。
 - `Runtime/NextTask.Combine.cs:97-115`：已完成 child 的同步订阅路径。
-- `docs/USAGE.md:534-536`：当前文档对固定元数失败后的不保证消费有说明，但数组路径文档承诺更强的接管/清理语义。
+- `Runtime/NextTask.Combine.cs` 与数组路径的文档：固定元数路径不保证消费，数组路径却承诺更强的接管/清理语义。
 
 #### 修复方案
 

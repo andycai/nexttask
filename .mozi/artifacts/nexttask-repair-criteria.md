@@ -14,7 +14,7 @@
 - C-6：R-11：外部 `SetPlayerLoop` 后创建的任务确实永久 `Pending`；`IsInstalled` 报告 false；`EnsureInstalled()` 返回 true 并修复；重装前已排队的工作在重装后完成；健康 loop 上 `EnsureInstalled()` 返回 false 且不改动；只缺一个 runner 的部分替换也能被识别并修复。
 - C-9：失败的修复不留半初始化：缺全部 header、只缺第二个 header、`SetPlayerLoop` 被引擎拒绝三种形态下，`Initialize`/`EnsureInstalled` 都必须不静默成功，且之后创建任务仍报「未初始化」——由独立进程探针 `-- looprepair` 验证（共享进程里 `runners` 已被填满，看不见这个状态）。
 - C-10：失联期间发布的未观察异常在修复后被补发一次；`OperationCanceledException` 仍按既有规则过滤。
-- C-7：文档与代码行为一致：README / `docs/USAGE.md` / `docs/COMPATIBILITY.md` / `docs/MIGRATION.md` 中关于 `AsyncOperation` yield、败者策略、PlayerLoop 重装、`WaitForEndOfFrame` 近似与移动端后台语义的表述，不超出源码与测试证据。
+- C-7：文档与代码行为一致：README / `docs/COMPATIBILITY.md` / `docs/MIGRATION.md` 中关于 `AsyncOperation` yield、败者策略、PlayerLoop 重装、`WaitForEndOfFrame` 近似与移动端后台语义的表述，不超出源码与测试证据。
 - C-8：真机相关声明保持诚实：IL2CPP / ARM64 / HybridCLR / 移动后台语义仍标为未验证，未因本次修复被升级为「已支持」。
 
 ## 记录

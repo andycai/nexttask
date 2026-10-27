@@ -171,8 +171,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 败者（结算后仍在运行的子任务）被消费时，其结果默认丢弃（`LoserFaultPolicy.Ignore`，历史行为，零成本）；
 `Count` / `Publish` 可把故障变成计数或 `UnobservedTaskException`，取消只计数、永不发布。`Ignore` 不计数、
-不入队、不分配，但相对未做诊断的版本，每次败者消费多一次 `GetStatus`（`ConsumeQuietly` 先判定状态再消费）。见
-`docs/USAGE.md` 的组合器章节与宿主 `Tests.Diagnostics.cs`。
+不入队、不分配，但相对未做诊断的版本，每次败者消费多一次 `GetStatus`（`ConsumeQuietly` 先判定状态再消费）。回归断言在宿主 `Tests.Diagnostics.cs`。
 
 `实测` 的回归在 `src/NextTask.NetCoreTests/Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 租约与回收、2/3 元 `WhenAll` 跨租户、故障后 drain、`WhenAny` 回调内重入、协程异常重入、`Dispose` 抛错仍取消。跑 `./scripts/verify.sh il2cpp` 复验。
 

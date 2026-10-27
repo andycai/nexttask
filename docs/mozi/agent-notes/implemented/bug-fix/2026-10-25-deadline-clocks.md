@@ -48,7 +48,7 @@ NextTask 的时间等待有两条实现：`await IEnumerator` 的 `WaitForSecond
 ## 后果
 
 - `Delay` / `Timeout` 的默认时钟语义变了：`Timeout` 在 `timeScale = 0` 时现在会超时（这是修复，
-  也是破坏性变更，已写进 `CHANGELOG.md` 与 `docs/USAGE.md`）。
+  也是破坏性变更，已写进 `CHANGELOG.md`）。
 - 每个 `DelayPromise` 从 `float`×2 变成 `double`×1 + `DelayType`；每个 `RacePromise` 同理。
   分配不变（仍 `0 B/op`，`scripts/bench.sh` 自检未变）。
 - 精度只受所选时钟自身限制：host 时钟 `double`，不会再有一帧 `float` 累加的舍入漂移。
