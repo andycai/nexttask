@@ -377,15 +377,35 @@ namespace Next.Tasks
         /// </summary>
         public NextTask WithCancellation(CancellationToken cancellationToken,
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => WithCancellationCore(cancellationToken, timing);
+
+        /// <summary>
+        /// Alias of <see cref="WithCancellation(CancellationToken, PlayerLoopTiming)"/>. The name exists
+        /// because a codebase migrating from UniTask spells it this way, and a rename per call site is a
+        /// mechanical risk with no semantic payoff.
+        /// </summary>
+        public NextTask AttachExternalCancellation(CancellationToken cancellationToken,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => WithCancellationCore(cancellationToken, timing);
+
+        NextTask WithCancellationCore(CancellationToken cancellationToken, PlayerLoopTiming timing)
         {
             if (source == null) return this; // already completed
 
-            // No synchronous short-circuit for an already-canceled token: the rest of the library
-            // (Delay, WaitUntil, DelayFrame) reports Pending and cancels on the next tick, and the
-            // race path below still delivers an already-finished source's result instead of
-            // discarding it. Going through Create also guarantees the source is abandoned rather
-            // than dropped — a hand-written fast path leaked it.
-
+            // No synchronous short-circuit for an already-canceled token, and no "not cancelable"
+            // short-circuit either. Both were tried and removed, for reasons the suite pins down:
+            //
+            //   * a canceled token must not discard a source that already has a deliverable result
+            //     (result-first ordering; Tests.Cancellation.cs "a finished source beats a pre-canceled token");
+            //   * the wrapper is what registers the take-over of an abandoned source, so dropping it
+            //     leaks the pooled instance until GC (test 41);
+            //   * each race consumes its source, so two wrappers over one task is a misuse that has to
+            //     fault rather than alias (test 43). Returning `this` for a non-cancelable token made
+            //     exactly that mistake — both wrappers became the same task and both succeeded.
+            //
+            // The cost of going through Create is one rented promise and one player-loop tick per
+            // cancellation wrap. That is a recorded finding, not something to fix by re-introducing a
+            // fast path that the tests deliberately forbid.
             var promise = RacePromise<CancellationPromise, AsyncUnit>.Create(
                 source, token, cancellationToken, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask(promise, newToken);
@@ -440,11 +460,19 @@ namespace Next.Tasks
         /// </summary>
         public NextTask<T> WithCancellation(CancellationToken cancellationToken,
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => WithCancellationCore(cancellationToken, timing);
+
+        /// <summary>Alias of <see cref="WithCancellation(CancellationToken, PlayerLoopTiming)"/>.</summary>
+        public NextTask<T> AttachExternalCancellation(CancellationToken cancellationToken,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => WithCancellationCore(cancellationToken, timing);
+
+        NextTask<T> WithCancellationCore(CancellationToken cancellationToken, PlayerLoopTiming timing)
         {
             if (source == null) return this; // already completed
 
-            // See the non-generic overload: no synchronous short-circuit, one ordering rule.
-
+            // Same terms as the non-generic overload: no short-circuit, one ordering rule. See the
+            // comment there for the three tests that forbid the fast path.
             var promise = RacePromise<CancellationPromise<T>, T>.Create(
                 source, token, cancellationToken, -1f, DelayType.Realtime, timing, out var newToken);
             return new NextTask<T>(promise, newToken);
