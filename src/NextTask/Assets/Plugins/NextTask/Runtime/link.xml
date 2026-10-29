@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AOT / managed-code-stripping protection for NextTask.
+
+  Two places in this library reach code the linker cannot see:
+
+  1. Pooled promises are created with `new TSelf()` under `where TSelf : new()`
+     (NextTaskSource.cs, NextTask.Combine.Array.cs). Without an explicit
+     instantiation the linker is free to drop the parameterless constructor of
+     every concrete promise type.
+
+  2. UnityAwaiters reads `WaitForSeconds.m_Seconds` through reflection so a
+     coroutine yielding a WaitForSeconds waits the real duration instead of one
+     frame. A stripped field turns that into a NotSupportedException at runtime
+     (the code throws deliberately rather than guessing a frame), which is at
+     least loud — but it is still a broken build.
+
+  link.xml is the only mechanism that survives both IL2CPP and HybridCLR here:
+  [Preserve] would have to be repeated on every generated promise type, and the
+  reflection target is an engine field this assembly does not own.
+-->
+<linker>
+  <!-- Reflection target: the engine-owned wait instruction. -->
+  <assembly fullname="UnityEngine.CoreModule">
+    <type fullname="UnityEngine.WaitForSeconds" preserve="all" />
+  </assembly>
+
+  <!-- Every pooled promise is constructed generically; keep the constructors. -->
+  <assembly fullname="NextTask.Runtime" preserve="all" />
+</linker>

@@ -97,7 +97,7 @@ public sealed class HelloNextTask : MonoBehaviour
 
 ### 2.1 主线程与 PlayerLoop
 
-NextTask 不创建线程，也不提供 `ConfigureAwait`、`SwitchToThreadPool` 或 `Task.Run` 等价物。库自身的等待/延时续体都由注入的 `PlayerLoopSystem` 在主线程泵出。
+NextTask 不创建自己的线程，也不提供 `ConfigureAwait`（没有可切换的 SynchronizationContext）。库自身的等待/延时续体都由注入的 `PlayerLoopSystem` 在主线程泵出；需要离开主线程时用手写的 hop：`SwitchToThreadPool()` 把后续搬到线程池，`RunOnThreadPool(Action/Func)` 把一段工作交给池，`SwitchToMainThread()` 回到 player loop。详见[线程模型](#25-线程与线程池)。
 
 库注入 4 个时机：
 
