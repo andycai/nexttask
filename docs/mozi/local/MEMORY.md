@@ -15,9 +15,11 @@
 > 你自己的条目写在下面。
 - **Unity 编辑器路径：** `/Applications/Unity/Unity.app/Contents/MacOS/Unity`（2022.3.60f1，Hub 手工记录的位置；`/Applications/Unity.app` 不存在）。`scripts/unity-tests.sh` 的默认值即此路径。
 - **宿主测试工程：** `src/NextTask.NetCoreTests`（Unity 源码 + `Stubs.cs` 一起编译）；它不定义 `UNITY_EDITOR`，所以 `[Conditional("UNITY_EDITOR")]` 的 `TaskTracker` 调用在该工程里被编译期删除。
-- **pi-lens 的 C# 扫描器对“本次会话新增的跨文件符号”会持续报 CS0103/CS0117：** 新建 `DelayType`、新增
-  `PlayerLoopHelper.LoopItemFailureCount` 这类符号后，`lens_diagnostics` 会反复报“不存在”，即使
-  `dotnet build` 干净通过、`./scripts/authority.sh` 三趟 `ALL TESTS PASSED`、对应测试已实际执行（能跑 =
-  能编译）。判定信号：报错行号可能超出文件真实行数，或指向的新增行在同一文件里、而缺失的符号定义在**另一个**
-  文件。 -> 以 `./scripts/authority.sh` 为准，在回复里写明冲突并附三条证据（干净重建 0 error / authority 全绿 /
-  该路径的测试实际输出），不要反复重新探测、也不要因此改代码。 ｜ 执行者: check
+- **pi-lens 的 C# 扫描器读的是 Unity 生成的 `*.csproj`，不是 glob：** 那批工程文件由 Unity 生成、**用显式
+  文件列表**（`src/NextTask/NextTask.Runtime.csproj` 里逐个 `Compile Include`），并且被 `.gitignore` 忽略。
+  新建的 `.cs` 在 Unity 重新生成工程文件之前**不在任何工程的编译集合里**，于是该文件引用的每个兄弟类型都
+  报 CS0246/CS0103——不是扫描器“看不到”，是它读的工程确实没有这个文件。判定信号：同目录里既有文件引用
+  同一批符号却 clean，只有本会话新建的那个红。 -> 跑一次 Unity（`-batchmode -quit -projectPath
+  src/NextTask`）重新生成 `*.csproj`；`grep -c "<新文件名>" src/NextTask/NextTask.Runtime.csproj` 应为 1。
+  **权威判定仍是 `./scripts/authority.sh` + Unity 编译日志**（`error CS` 计数为 0），不要在报告里把它写成
+  “未修复的 43 个错误”。 ｜ 执行者: check
