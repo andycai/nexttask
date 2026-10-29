@@ -618,6 +618,7 @@ static partial class Tests
         RunUnobservedHandlerFaults();
         RunPooledDelegateOwnership();
         RunThreading();
+        RunCompletionSource();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;
