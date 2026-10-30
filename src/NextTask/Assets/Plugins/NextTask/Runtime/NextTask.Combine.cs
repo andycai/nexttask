@@ -14,7 +14,7 @@ namespace Next.Tasks
         /// carries a stale epoch and must be dropped — after consuming the source, which is still a live
         /// pooled instance that has to go back.
         /// </summary>
-        void OnSourceCompleted(INextTaskSource source, short token, int index, long generation);
+        void OnSourceCompleted(INextTaskSource source, int token, int index, long generation);
 
         /// <summary>Subscribing to a child threw (stale token, already awaited twice).</summary>
         void OnSourceCompletedFailure(Exception exception, long subscribedGeneration);
@@ -39,7 +39,7 @@ namespace Next.Tasks
 
         TPromise parent;
         INextTaskSource source;
-        short token;
+        int token;
         int index;
         long generation;
 
@@ -52,7 +52,7 @@ namespace Next.Tasks
         }
 
         /// <summary>Hand the parent this source's completion, through a pooled node instead of a closure.</summary>
-        public static void Subscribe(TPromise parent, INextTaskSource source, short token, int index, long generation)
+        public static void Subscribe(TPromise parent, INextTaskSource source, int token, int index, long generation)
         {
             EnsurePoolRegistered();
             if (!pool.TryPop(out var node))
@@ -110,7 +110,7 @@ namespace Next.Tasks
         /// An already-finished child is consumed on the fast path, where user continuations may run —
         /// exceptions from those are not a "subscribe failure" and are allowed to propagate.
         /// </summary>
-        public static bool TrySubscribe<TPromise>(TPromise parent, INextTaskSource source, short token,
+        public static bool TrySubscribe<TPromise>(TPromise parent, INextTaskSource source, int token,
             int index, long generation) where TPromise : class, ICombineSink
         {
             NextTaskStatus status;

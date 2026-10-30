@@ -13,11 +13,11 @@ namespace Next.Tasks
     public readonly partial struct NextTask
     {
         readonly INextTaskSource source;
-        readonly short token;
+        readonly int token;
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public NextTask(INextTaskSource source, short token)
+        public NextTask(INextTaskSource source, int token)
         {
             this.source = source;
             this.token = token;
@@ -40,7 +40,7 @@ namespace Next.Tasks
         // AsAsyncUnitNextTask() allocated an AsyncUnitSource per child, which is exactly the cost the
         // pooled combiners exist to avoid.
         internal INextTaskSource SourceOrNull => source;
-        internal short Token => token;
+        internal int Token => token;
 
         // NextTask -> NextTask<AsyncUnit>, zero overhead when pending.
         public NextTask<AsyncUnit> AsAsyncUnitNextTask()
@@ -74,15 +74,15 @@ namespace Next.Tasks
             public ref AsyncUnitSource NextNode => ref nextNode;
 
             INextTaskSource source;
-            short innerToken;
-            short lease;
-            short version; // per instance: a lease only repeats after 65k reuses of THIS instance
+            int innerToken;
+            int lease;
+            int version; // per instance: a lease repeats only after 2^31 reuses of THIS instance
             bool returned;
 
             AsyncUnitSource() { }
 
             /// <summary>0 is never issued, so a released wrapper cannot match any task token.</summary>
-            static short NextLease(AsyncUnitSource wrapper)
+            static int NextLease(AsyncUnitSource wrapper)
             {
                 unchecked
                 {
@@ -92,7 +92,7 @@ namespace Next.Tasks
                 }
             }
 
-            public static AsyncUnitSource Rent(INextTaskSource source, short innerToken)
+            public static AsyncUnitSource Rent(INextTaskSource source, int innerToken)
             {
                 if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
                 {
@@ -109,9 +109,9 @@ namespace Next.Tasks
                 return wrapper;
             }
 
-            public short Lease => lease;
+            public int Lease => lease;
 
-            public AsyncUnit GetResult(short token)
+            public AsyncUnit GetResult(int token)
             {
                 ValidateLease(token);
                 var target = Live();
@@ -145,7 +145,7 @@ namespace Next.Tasks
                 return target;
             }
 
-            void ValidateLease(short token)
+            void ValidateLease(int token)
             {
                 if (lease == 0 || token != lease)
                 {
@@ -166,7 +166,7 @@ namespace Next.Tasks
                 pool.TryPush(this);
             }
 
-            public NextTaskStatus GetStatus(short token)
+            public NextTaskStatus GetStatus(int token)
             {
                 ValidateLease(token);
                 return Live().GetStatus(innerToken);
@@ -174,13 +174,13 @@ namespace Next.Tasks
 
             public NextTaskStatus UnsafeGetStatus() => Live().UnsafeGetStatus();
 
-            public void OnCompleted(Action<object> continuation, object state, short token)
+            public void OnCompleted(Action<object> continuation, object state, int token)
             {
                 ValidateLease(token);
                 Live().OnCompleted(continuation, state, innerToken);
             }
 
-            void INextTaskSource.GetResult(short token) => GetResult(token);
+            void INextTaskSource.GetResult(int token) => GetResult(token);
         }
 
         [DebuggerHidden]
@@ -270,7 +270,7 @@ namespace Next.Tasks
     {
         readonly INextTaskSource<T> source;
         readonly T result;
-        readonly short token;
+        readonly int token;
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -283,7 +283,7 @@ namespace Next.Tasks
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public NextTask(INextTaskSource<T> source, short token)
+        public NextTask(INextTaskSource<T> source, int token)
         {
             this.source = source;
             this.token = token;
@@ -301,7 +301,7 @@ namespace Next.Tasks
         // pooled source that already finished still has to be consumed (GetResult) to go back to the
         // pool. Both cases are handled by asking for the source and checking null first.
         internal INextTaskSource<T> SourceOrNull => source;
-        internal short Token => token;
+        internal int Token => token;
         internal T CompletedResult => result;
 
         [DebuggerHidden]

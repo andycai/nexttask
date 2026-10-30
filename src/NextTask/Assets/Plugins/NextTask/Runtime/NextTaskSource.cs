@@ -33,19 +33,19 @@ namespace Next.Tasks
         public static bool IsFaulted(this NextTaskStatus status) => status == NextTaskStatus.Faulted;
     }
 
-    // IValueTaskSource pattern: source carries a short version token; every await goes
+    // IValueTaskSource pattern: source carries a int version token; every await goes
     // through the token so double-await / stale-await throws instead of reading dirty state.
     public interface INextTaskSource
     {
-        NextTaskStatus GetStatus(short token);
+        NextTaskStatus GetStatus(int token);
         NextTaskStatus UnsafeGetStatus();
-        void OnCompleted(Action<object> continuation, object state, short token);
-        void GetResult(short token);
+        void OnCompleted(Action<object> continuation, object state, int token);
+        void GetResult(int token);
     }
 
     public interface INextTaskSource<out T> : INextTaskSource
     {
-        new T GetResult(short token);
+        new T GetResult(int token);
     }
 
     internal static class AwaiterActions
@@ -302,7 +302,7 @@ namespace Next.Tasks
     {
         TResult result;
         object error; // ExceptionHolder or OperationCanceledException
-        short version;
+        int version;
         bool hasUnhandledError;
         int completedCount; // 0 == not completed
         Action<object> continuation;
@@ -388,7 +388,7 @@ namespace Next.Tasks
             }
         }
 
-        public short Version => version;
+        public int Version => version;
 
         // Completion state that does not require a token: used by callers that decide whether
         // consuming a source is even legal before they touch the pool.
@@ -396,7 +396,7 @@ namespace Next.Tasks
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public NextTaskStatus GetStatus(short token)
+        public NextTaskStatus GetStatus(int token)
         {
             ValidateToken(token);
             return (continuation == null || completedCount == 0) ? NextTaskStatus.Pending
@@ -417,7 +417,7 @@ namespace Next.Tasks
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public TResult GetResult(short token)
+        public TResult GetResult(int token)
         {
             ValidateToken(token);
             if (completedCount == 0)
@@ -442,7 +442,7 @@ namespace Next.Tasks
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void OnCompleted(Action<object> continuation, object state, short token)
+        public void OnCompleted(Action<object> continuation, object state, int token)
         {
             if (continuation == null) throw new ArgumentNullException(nameof(continuation));
             ValidateToken(token);
@@ -469,7 +469,7 @@ namespace Next.Tasks
 
         [DebuggerHidden]
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        void ValidateToken(short token)
+        void ValidateToken(int token)
         {
             if (token != version)
             {
@@ -578,9 +578,9 @@ namespace Next.Tasks
         protected virtual void AfterKeep() { }
 
         /// <summary>Return true to keep the promise out of the pool until its loop entries are gone.</summary>
-        protected virtual bool DeferReturn(short token) => false;
+        protected virtual bool DeferReturn(int token) => false;
 
-        public void GetResult(short token)
+        public void GetResult(int token)
         {
             // A pending source is still owned by its real consumer. Throwing here without entering
             // the return path keeps the promise alive: resetting it would invalidate that token and
@@ -596,7 +596,7 @@ namespace Next.Tasks
             }
         }
 
-        TResult INextTaskSource<TResult>.GetResult(short token)
+        TResult INextTaskSource<TResult>.GetResult(int token)
         {
             ThrowIfNotCompleted(token);
             try
@@ -609,7 +609,7 @@ namespace Next.Tasks
             }
         }
 
-        void ThrowIfNotCompleted(short token)
+        void ThrowIfNotCompleted(int token)
         {
             if (core.GetStatus(token) == NextTaskStatus.Pending)
             {
@@ -617,13 +617,13 @@ namespace Next.Tasks
             }
         }
 
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
 
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
 
-        public void OnCompleted(Action<object> continuation, object state, short token) => core.OnCompleted(continuation, state, token);
+        public void OnCompleted(Action<object> continuation, object state, int token) => core.OnCompleted(continuation, state, token);
 
-        bool TryReturn(short token)
+        bool TryReturn(int token)
         {
             if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
             if (DeferReturn(token)) return false;
@@ -634,7 +634,7 @@ namespace Next.Tasks
         /// Reset and push. Also used by a deferred return once the runner has released the promise; the
         /// pool must never contain an instance that is still registered on a runner.
         /// </summary>
-        protected bool ReturnToPool(short token)
+        protected bool ReturnToPool(int token)
         {
             if (token != core.Version) return false;
             TaskTracker.RemoveTracking(this);
@@ -656,7 +656,7 @@ namespace Next.Tasks
         // to a source it already consumed (an event handler that was never unsubscribed is the common
         // case) would otherwise be able to complete whichever task rents the instance next. Every
         // producer entry point validates the lease, exactly like the consumer side validates its token.
-        short lease;
+        int lease;
 
         // Pooled sources are the fast path for tasks that are created and consumed in the same flow.
         // A source whose producer handle can outlive the task (event handlers, SDK callbacks) must use
@@ -703,7 +703,7 @@ namespace Next.Tasks
         }
 
         [DebuggerHidden]
-        public static INextTaskSource<T> CreateFromCanceled(CancellationToken cancellationToken, out short token)
+        public static INextTaskSource<T> CreateFromCanceled(CancellationToken cancellationToken, out int token)
         {
             var source = Create();
             source.core.TrySetCanceled(cancellationToken);
@@ -721,15 +721,15 @@ namespace Next.Tasks
             lease == core.Version && core.TrySetCanceled(cancellationToken);
 
         /// <summary>Token of the current rental; it stops matching once the task has been consumed.</summary>
-        public short Version => lease;
+        public int Version => lease;
 
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
 
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
 
-        public void OnCompleted(Action<object> continuation, object state, short token) => core.OnCompleted(continuation, state, token);
+        public void OnCompleted(Action<object> continuation, object state, int token) => core.OnCompleted(continuation, state, token);
 
-        public T GetResult(short token)
+        public T GetResult(int token)
         {
             // See LoopPromise.GetResult: never return a source that has not completed yet.
             if (core.GetStatus(token) == NextTaskStatus.Pending)
@@ -746,9 +746,9 @@ namespace Next.Tasks
             }
         }
 
-        void INextTaskSource.GetResult(short token) => GetResult(token);
+        void INextTaskSource.GetResult(int token) => GetResult(token);
 
-        bool TryReturn(short token)
+        bool TryReturn(int token)
         {
             if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
             TaskTracker.RemoveTracking(this);

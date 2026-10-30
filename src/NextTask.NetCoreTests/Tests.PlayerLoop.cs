@@ -363,7 +363,7 @@ static partial class Tests
     {
         public ThrowingPromise() { }
 
-        public static INextTaskSource Create(PlayerLoopTiming timing, out short token)
+        public static INextTaskSource Create(PlayerLoopTiming timing, out int token)
         {
             var result = Rent();
             PlayerLoopHelper.AddAction(timing, result);

@@ -43,14 +43,14 @@ namespace Next.Tasks
         /// <summary>The current status. Readable before, during and after completion, any number of times.</summary>
         public NextTaskStatus Status => inner.Status;
 
-        public NextTaskStatus GetStatus(short token) => inner.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => inner.GetStatus(token);
 
         public NextTaskStatus UnsafeGetStatus() => inner.UnsafeGetStatus();
 
-        public void OnCompleted(Action<object> continuation, object state, short token) =>
+        public void OnCompleted(Action<object> continuation, object state, int token) =>
             inner.OnCompleted(continuation, state, token);
 
-        void INextTaskSource.GetResult(short token) => inner.GetResult(token);
+        void INextTaskSource.GetResult(int token) => inner.GetResult(token);
     }
 
     /// <summary>
@@ -173,11 +173,11 @@ namespace Next.Tasks
             }
         }
 
-        public NextTaskStatus GetStatus(short token) => (NextTaskStatus)Volatile.Read(ref status);
+        public NextTaskStatus GetStatus(int token) => (NextTaskStatus)Volatile.Read(ref status);
 
         public NextTaskStatus UnsafeGetStatus() => (NextTaskStatus)Volatile.Read(ref status);
 
-        public void OnCompleted(Action<object> continuation, object state, short token)
+        public void OnCompleted(Action<object> continuation, object state, int token)
         {
             if (continuation == null) throw new ArgumentNullException(nameof(continuation));
 
@@ -221,14 +221,14 @@ namespace Next.Tasks
             }
         }
 
-        public T GetResult(short token)
+        public T GetResult(int token)
         {
             MarkHandled();
             ThrowIfFailed();
             return result;
         }
 
-        void INextTaskSource.GetResult(short token) => GetResult(token);
+        void INextTaskSource.GetResult(int token) => GetResult(token);
 
         void MarkHandled()
         {

@@ -152,7 +152,7 @@ namespace Next.Tasks
 
         sealed class YieldPromise : LoopPromise<YieldPromise, AsyncUnit>
         {
-            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.cancellationToken = cancellationToken;
@@ -174,7 +174,7 @@ namespace Next.Tasks
         {
             int initialFrame;
 
-            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
@@ -202,7 +202,7 @@ namespace Next.Tasks
             DelayType delayType;
             bool deadlinePending;
 
-            public static INextTaskSource Create(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(TimeSpan delayTimeSpan, DelayType delayType, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.delayType = delayType;
@@ -250,7 +250,7 @@ namespace Next.Tasks
             int delayFrameCount;
             int currentFrameCount;
 
-            public static INextTaskSource Create(int delayFrameCount, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(int delayFrameCount, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.delayFrameCount = delayFrameCount;
@@ -293,7 +293,7 @@ namespace Next.Tasks
         {
             Func<bool> predicate;
 
-            public static INextTaskSource Create(Func<bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(Func<bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.predicate = predicate;
@@ -333,7 +333,7 @@ namespace Next.Tasks
             T state;
             Func<T, bool> predicate;
 
-            public static INextTaskSource Create(T state, Func<T, bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(T state, Func<T, bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.state = state;

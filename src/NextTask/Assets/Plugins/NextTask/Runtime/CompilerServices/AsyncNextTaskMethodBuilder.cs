@@ -101,13 +101,13 @@ namespace Next.Tasks.CompilerServices
 
         // dummy INextTaskSource implementation for TaskTracker.
 
-        NextTaskStatus INextTaskSource.GetStatus(short token) => NextTaskStatus.Pending;
+        NextTaskStatus INextTaskSource.GetStatus(int token) => NextTaskStatus.Pending;
 
         NextTaskStatus INextTaskSource.UnsafeGetStatus() => NextTaskStatus.Pending;
 
-        void INextTaskSource.OnCompleted(Action<object> continuation, object state, short token) { }
+        void INextTaskSource.OnCompleted(Action<object> continuation, object state, int token) { }
 
-        void INextTaskSource.GetResult(short token) { }
+        void INextTaskSource.GetResult(int token) { }
     }
 
     internal sealed class AsyncNextTask<TStateMachine> : IStateMachineRunnerPromise, INextTaskSource, ITaskPoolNode<AsyncNextTask<TStateMachine>>
@@ -140,7 +140,7 @@ namespace Next.Tasks.CompilerServices
 
         // The deferred return carries the version token captured at consumption time, so the token
         // is still validated by Return() when the continuation finally runs on the player loop.
-        short returnToken;
+        int returnToken;
 
         void ReturnDeferred() => Return(returnToken);
 #endif
@@ -161,7 +161,7 @@ namespace Next.Tasks.CompilerServices
         AsyncNextTask<TStateMachine> nextNode;
         public ref AsyncNextTask<TStateMachine> NextNode => ref nextNode;
 
-        void Return(short token)
+        void Return(int token)
         {
             if (token != core.Version) return; // stale token: already returned to pool; never double-push.
             TaskTracker.RemoveTracking(this);
@@ -190,7 +190,7 @@ namespace Next.Tasks.CompilerServices
         public void SetException(Exception exception) => core.TrySetException(exception);
 
         [DebuggerHidden]
-        public void GetResult(short token)
+        public void GetResult(int token)
         {
             // Never release a runner that has not completed: its real consumer still holds this token.
             if (core.GetStatus(token) == NextTaskStatus.Pending)
@@ -214,13 +214,13 @@ namespace Next.Tasks.CompilerServices
         }
 
         [DebuggerHidden]
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
 
         [DebuggerHidden]
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
 
         [DebuggerHidden]
-        public void OnCompleted(Action<object> continuation, object state, short token) => core.OnCompleted(continuation, state, token);
+        public void OnCompleted(Action<object> continuation, object state, int token) => core.OnCompleted(continuation, state, token);
     }
 
     internal sealed class AsyncNextTask<TStateMachine, T> : IStateMachineRunnerPromise<T>, INextTaskSource<T>, ITaskPoolNode<AsyncNextTask<TStateMachine, T>>
@@ -252,7 +252,7 @@ namespace Next.Tasks.CompilerServices
         readonly Action returnDelegate;
 
         // See AsyncNextTask<TStateMachine>: the deferred return keeps and re-validates its token.
-        short returnToken;
+        int returnToken;
 
         void ReturnDeferred() => Return(returnToken);
 #endif
@@ -273,7 +273,7 @@ namespace Next.Tasks.CompilerServices
         AsyncNextTask<TStateMachine, T> nextNode;
         public ref AsyncNextTask<TStateMachine, T> NextNode => ref nextNode;
 
-        void Return(short token)
+        void Return(int token)
         {
             if (token != core.Version) return; // stale token: already returned to pool; never double-push.
             TaskTracker.RemoveTracking(this);
@@ -302,7 +302,7 @@ namespace Next.Tasks.CompilerServices
         public void SetException(Exception exception) => core.TrySetException(exception);
 
         [DebuggerHidden]
-        public T GetResult(short token)
+        public T GetResult(int token)
         {
             // Never release a runner that has not completed: its real consumer still holds this token.
             if (core.GetStatus(token) == NextTaskStatus.Pending)
@@ -325,16 +325,16 @@ namespace Next.Tasks.CompilerServices
         }
 
         [DebuggerHidden]
-        void INextTaskSource.GetResult(short token) => GetResult(token);
+        void INextTaskSource.GetResult(int token) => GetResult(token);
 
         [DebuggerHidden]
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
 
         [DebuggerHidden]
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
 
         [DebuggerHidden]
-        public void OnCompleted(Action<object> continuation, object state, short token) => core.OnCompleted(continuation, state, token);
+        public void OnCompleted(Action<object> continuation, object state, int token) => core.OnCompleted(continuation, state, token);
     }
 
     [StructLayout(LayoutKind.Auto)]

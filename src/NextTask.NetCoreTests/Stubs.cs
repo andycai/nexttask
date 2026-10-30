@@ -99,7 +99,18 @@ namespace UnityEngine
 
     public class Behaviour : Component { }
 
-    public class MonoBehaviour : Behaviour { }
+    public class MonoBehaviour : Behaviour
+    {
+        // Unity 2022.2+ exposes a per-object token that fires when the object is destroyed. The stub
+        // carries it so code that bridges a coroutine to a host's lifetime can be compiled (and its
+        // null/ordering assumptions tested) outside the editor.
+        private readonly System.Threading.CancellationTokenSource destroySource =
+            new System.Threading.CancellationTokenSource();
+
+        public System.Threading.CancellationToken destroyCancellationToken => destroySource.Token;
+
+        public void CancelDestroyToken() => destroySource.Cancel();
+    }
 
     public sealed class DisallowMultipleComponentAttribute : Attribute { }
 

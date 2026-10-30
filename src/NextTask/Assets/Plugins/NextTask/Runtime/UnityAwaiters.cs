@@ -279,9 +279,9 @@ namespace Next.Tasks
             // therefore waits for every Update entry to be consumed.
             int updateEntries;
             bool returnRequested;
-            short pendingReturnToken;
+            int pendingReturnToken;
 
-            public static INextTaskSource Create(IEnumerator enumerator, CancellationToken cancellationToken, out short token)
+            public static INextTaskSource Create(IEnumerator enumerator, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
                 result.stack[0] = enumerator;
@@ -337,7 +337,7 @@ namespace Next.Tasks
 
             protected override void AfterKeep() => updateEntries++;
 
-            protected override bool DeferReturn(short token)
+            protected override bool DeferReturn(int token)
             {
                 if (updateEntries == 0) return false;
                 pendingReturnToken = token;
@@ -678,7 +678,7 @@ namespace Next.Tasks
         CancellationToken raceToken;
 
         protected static TSelf CreateRace(AsyncOperation operation, CancellationToken cancellationToken,
-            PlayerLoopTiming timing, out short token)
+            PlayerLoopTiming timing, out int token)
         {
             var promise = Rent();
             promise.operation = operation;
@@ -752,7 +752,7 @@ namespace Next.Tasks
         : AsyncOperationCancellationPromise<AsyncOperationCancellationPromise, AsyncUnit>
     {
         public static INextTaskSource Create(AsyncOperation operation, CancellationToken cancellationToken,
-            PlayerLoopTiming timing, out short token)
+            PlayerLoopTiming timing, out int token)
             => CreateRace(operation, cancellationToken, timing, out token);
 
         protected override AsyncUnit Extract(AsyncOperation operation) => AsyncUnit.Default;
@@ -762,7 +762,7 @@ namespace Next.Tasks
         : AsyncOperationCancellationPromise<ResourceRequestCancellationPromise, UnityEngine.Object>
     {
         public static INextTaskSource<UnityEngine.Object> Create(ResourceRequest operation,
-            CancellationToken cancellationToken, PlayerLoopTiming timing, out short token)
+            CancellationToken cancellationToken, PlayerLoopTiming timing, out int token)
             => CreateRace(operation, cancellationToken, timing, out token);
 
         protected override UnityEngine.Object Extract(AsyncOperation operation) => ((ResourceRequest)operation).asset;
@@ -773,7 +773,7 @@ namespace Next.Tasks
     {
         public static INextTaskSource<UnityEngine.Networking.UnityWebRequest> Create(
             UnityWebRequestAsyncOperation operation, CancellationToken cancellationToken,
-            PlayerLoopTiming timing, out short token)
+            PlayerLoopTiming timing, out int token)
             => CreateRace(operation, cancellationToken, timing, out token);
 
         protected override UnityEngine.Networking.UnityWebRequest Extract(AsyncOperation operation)

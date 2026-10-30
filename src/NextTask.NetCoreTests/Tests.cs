@@ -620,6 +620,7 @@ static partial class Tests
         RunThreading();
         RunCompletionSource();
         RunCancellationAlias();
+        RunTokenWidth();
 
         Console.WriteLine(failures == 0 ? "\nALL TESTS PASSED" : $"\n{failures} FAILURES");
         return failures;

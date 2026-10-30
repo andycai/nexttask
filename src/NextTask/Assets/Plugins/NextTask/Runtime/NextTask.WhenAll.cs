@@ -150,7 +150,7 @@ namespace Next.Tasks
             }
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             if (index == 0) result1 = ((INextTaskSource<T1>)source).GetResult(token);
             else result2 = ((INextTaskSource<T2>)source).GetResult(token);
@@ -195,7 +195,7 @@ namespace Next.Tasks
             else CombineSubscribe.TrySubscribe(Self, s3, task3.Token, 2, epoch);
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             switch (index)
             {
@@ -252,7 +252,7 @@ namespace Next.Tasks
             else CombineSubscribe.TrySubscribe(Self, s4, task4.Token, 3, epoch);
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             switch (index)
             {

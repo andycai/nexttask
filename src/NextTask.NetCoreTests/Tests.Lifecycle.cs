@@ -52,13 +52,13 @@ static partial class Tests
     sealed class ManualAsyncUnitSource : INextTaskSource
     {
         NextTaskCompletionSourceCore<AsyncUnit> core;
-        public short Version => core.Version;
+        public int Version => core.Version;
         public bool TrySetResult() => core.TrySetResult(AsyncUnit.Default);
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
-        public void OnCompleted(Action<object> continuation, object state, short token) =>
+        public void OnCompleted(Action<object> continuation, object state, int token) =>
             core.OnCompleted(continuation, state, token);
-        public void GetResult(short token) => core.GetResult(token);
+        public void GetResult(int token) => core.GetResult(token);
     }
 
     sealed class ThrowingDisposeEnumerator : IEnumerator, IDisposable

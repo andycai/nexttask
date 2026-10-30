@@ -78,7 +78,7 @@ namespace Next.Tasks
         public NextTask<TResult> Task => new NextTask<TResult>(this, core.Version);
 
         /// <summary>Called once per child, whether it was already finished or completed later.</summary>
-        public void OnSourceCompleted(INextTaskSource source, short token, int index, long subscribedGeneration)
+        public void OnSourceCompleted(INextTaskSource source, int token, int index, long subscribedGeneration)
         {
             if (!EnterCallback())
             {
@@ -108,7 +108,7 @@ namespace Next.Tasks
             }
         }
 
-        void OnSourceCompletedCore(INextTaskSource source, short token, int index, long subscribedGeneration)
+        void OnSourceCompletedCore(INextTaskSource source, int token, int index, long subscribedGeneration)
         {
             // A stale callback belongs to a previous tenant of this pooled instance: consume the child
             // (it still owns a pooled instance) but never touch the new tenant's state.
@@ -197,13 +197,13 @@ namespace Next.Tasks
         }
 
         // Reads one child's result into the promise's own storage. May throw (propagated as a fault).
-        protected abstract void OnOneCompleted(INextTaskSource source, short token, int index);
+        protected abstract void OnOneCompleted(INextTaskSource source, int token, int index);
 
         // Delivers the combined result. Called only by the thread that claimed settlement.
         protected abstract void Deliver();
 
         /// <summary>Consume a child nobody is waiting for any more, so it returns to its pool.</summary>
-        protected static void ConsumeQuietly(INextTaskSource source, short token)
+        protected static void ConsumeQuietly(INextTaskSource source, int token)
         {
             if (source == null) return;
 
@@ -233,7 +233,7 @@ namespace Next.Tasks
             }
         }
 
-        public TResult GetResult(short token)
+        public TResult GetResult(int token)
         {
             if (core.GetStatus(token) == NextTaskStatus.Pending)
             {
@@ -250,16 +250,16 @@ namespace Next.Tasks
             }
         }
 
-        void INextTaskSource.GetResult(short token) => GetResult(token);
+        void INextTaskSource.GetResult(int token) => GetResult(token);
 
-        public NextTaskStatus GetStatus(short token) => core.GetStatus(token);
+        public NextTaskStatus GetStatus(int token) => core.GetStatus(token);
 
         public NextTaskStatus UnsafeGetStatus() => core.UnsafeGetStatus();
 
-        public void OnCompleted(Action<object> continuation, object state, short token) =>
+        public void OnCompleted(Action<object> continuation, object state, int token) =>
             core.OnCompleted(continuation, state, token);
 
-        void Return(short token)
+        void Return(int token)
         {
             if (token != core.Version) return; // stale token: already returned to the pool.
             Volatile.Write(ref returnRequested, 1);
@@ -304,7 +304,7 @@ namespace Next.Tasks
     {
         T[] results;
 
-        public static NextTask<T[]> Create(NextTask<T>[] tasks, out short token)
+        public static NextTask<T[]> Create(NextTask<T>[] tasks, out int token)
         {
             var promise = Rent(tasks.Length);
             // The one allocation the caller genuinely asked for: this array IS its result.
@@ -332,7 +332,7 @@ namespace Next.Tasks
             return promise.Task;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             results[index] = ((INextTaskSource<T>)source).GetResult(token);
         }
@@ -351,7 +351,7 @@ namespace Next.Tasks
     /// <summary>WhenAll over a void array: same engine, no result array at all.</summary>
     internal sealed class WhenAllArrayPromise : CombinePromiseBase<WhenAllArrayPromise, AsyncUnit>
     {
-        public static NextTask Create(NextTask[] tasks, out short token)
+        public static NextTask Create(NextTask[] tasks, out int token)
         {
             if (tasks.Length == 0)
             {
@@ -378,7 +378,7 @@ namespace Next.Tasks
             return promise.Task;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index) => source.GetResult(token);
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index) => source.GetResult(token);
 
         protected override void Deliver() => core.TrySetResult(AsyncUnit.Default);
     }
@@ -387,7 +387,7 @@ namespace Next.Tasks
     internal sealed class WhenAnyArrayPromise<T>
         : CombinePromiseBase<WhenAnyArrayPromise<T>, (int winArgumentIndex, T result)>
     {
-        public static NextTask<(int, T)> Create(NextTask<T>[] tasks, out short token)
+        public static NextTask<(int, T)> Create(NextTask<T>[] tasks, out int token)
         {
             if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
 
@@ -410,7 +410,7 @@ namespace Next.Tasks
             return promise.Task;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             // Always consume: a losing child that finished still owns a pooled instance.
             var value = ((INextTaskSource<T>)source).GetResult(token);
@@ -423,7 +423,7 @@ namespace Next.Tasks
     /// <summary>WhenAny over a void array: reports the winning index.</summary>
     internal sealed class WhenAnyArrayPromise : CombinePromiseBase<WhenAnyArrayPromise, int>
     {
-        public static NextTask<int> Create(NextTask[] tasks, out short token)
+        public static NextTask<int> Create(NextTask[] tasks, out int token)
         {
             if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
 
@@ -446,7 +446,7 @@ namespace Next.Tasks
             return promise.Task;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             source.GetResult(token);
             SettleWith(index);
@@ -480,7 +480,7 @@ namespace Next.Tasks
             return promise;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             if (index == 0) SettleWith((0, ((INextTaskSource<T1>)source).GetResult(token), default));
             else SettleWith((1, default, ((INextTaskSource<T2>)source).GetResult(token)));
@@ -513,7 +513,7 @@ namespace Next.Tasks
             return promise;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             switch (index)
             {
@@ -555,7 +555,7 @@ namespace Next.Tasks
             return promise;
         }
 
-        protected override void OnOneCompleted(INextTaskSource source, short token, int index)
+        protected override void OnOneCompleted(INextTaskSource source, int token, int index)
         {
             switch (index)
             {

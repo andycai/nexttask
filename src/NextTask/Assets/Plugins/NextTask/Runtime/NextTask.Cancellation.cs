@@ -23,7 +23,7 @@ namespace Next.Tasks
         public ref ForgetState NextNode => ref nextNode;
 
         INextTaskSource source;
-        short token;
+        int token;
 
         static readonly Action<object> InvokeContinuation = Continuation;
 
@@ -33,7 +33,7 @@ namespace Next.Tasks
             TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
         }
 
-        public static void Register(INextTaskSource source, short token)
+        public static void Register(INextTaskSource source, int token)
         {
             EnsurePoolRegistered();
             if (!pool.TryPop(out var state))
@@ -72,7 +72,7 @@ namespace Next.Tasks
             Consume(source, token);
         }
 
-        public static void Consume(INextTaskSource source, short token)
+        public static void Consume(INextTaskSource source, int token)
         {
             try
             {
@@ -131,7 +131,7 @@ namespace Next.Tasks
         where TSelf : RacePromise<TSelf, TResult>, new()
     {
         protected INextTaskSource inner;
-        protected short innerToken;
+        protected int innerToken;
         protected CancellationToken abortToken;
         protected float timeoutSeconds = -1f; // < 0 == no deadline
         protected double timeoutDeadline;
@@ -150,9 +150,9 @@ namespace Next.Tasks
         }
 
         // Single entry point so every race flavour schedules and initialises identically.
-        public static TSelf Create(INextTaskSource inner, short innerToken,
+        public static TSelf Create(INextTaskSource inner, int innerToken,
             CancellationToken abortToken, float timeoutSeconds, DelayType timeoutType,
-            PlayerLoopTiming timing, out short token)
+            PlayerLoopTiming timing, out int token)
         {
             // Validate before renting. GetStatus throws "Token version mismatch" for a token whose
             // source has been consumed; doing that after RentRace() leaked the rented promise —
@@ -189,7 +189,7 @@ namespace Next.Tasks
         }
 
         // Consumes the inner source (returning it to its pool) and shapes the result.
-        protected abstract TResult FromInner(INextTaskSource source, short token);
+        protected abstract TResult FromInner(INextTaskSource source, int token);
 
         protected virtual void OnInnerCanceled(OperationCanceledException exception) =>
             core.TrySetCanceled(exception.CancellationToken);
@@ -301,7 +301,7 @@ namespace Next.Tasks
 
     internal sealed class CancellationPromise<T> : RacePromise<CancellationPromise<T>, T>
     {
-        protected override T FromInner(INextTaskSource source, short token)
+        protected override T FromInner(INextTaskSource source, int token)
         {
             if (source is INextTaskSource<T> typed) return typed.GetResult(token);
             source.GetResult(token); // defensive: shape unknown, still consume
@@ -311,7 +311,7 @@ namespace Next.Tasks
 
     internal sealed class CancellationPromise : RacePromise<CancellationPromise, AsyncUnit>
     {
-        protected override AsyncUnit FromInner(INextTaskSource source, short token)
+        protected override AsyncUnit FromInner(INextTaskSource source, int token)
         {
             source.GetResult(token);
             return AsyncUnit.Default;
@@ -320,7 +320,7 @@ namespace Next.Tasks
 
     internal sealed class TimeoutPromise<T> : RacePromise<TimeoutPromise<T>, T>
     {
-        protected override T FromInner(INextTaskSource source, short token)
+        protected override T FromInner(INextTaskSource source, int token)
         {
             if (source is INextTaskSource<T> typed) return typed.GetResult(token);
             source.GetResult(token);
@@ -330,7 +330,7 @@ namespace Next.Tasks
 
     internal sealed class TimeoutPromise : RacePromise<TimeoutPromise, AsyncUnit>
     {
-        protected override AsyncUnit FromInner(INextTaskSource source, short token)
+        protected override AsyncUnit FromInner(INextTaskSource source, int token)
         {
             source.GetResult(token);
             return AsyncUnit.Default;
@@ -340,7 +340,7 @@ namespace Next.Tasks
     internal sealed class SuppressCancellationPromise<T>
         : RacePromise<SuppressCancellationPromise<T>, (bool, T)>
     {
-        protected override (bool, T) FromInner(INextTaskSource source, short token)
+        protected override (bool, T) FromInner(INextTaskSource source, int token)
         {
             var typed = (INextTaskSource<T>)source;
             return (false, typed.GetResult(token));
@@ -355,7 +355,7 @@ namespace Next.Tasks
     internal sealed class SuppressCancellationPromise
         : RacePromise<SuppressCancellationPromise, bool>
     {
-        protected override bool FromInner(INextTaskSource source, short token)
+        protected override bool FromInner(INextTaskSource source, int token)
         {
             source.GetResult(token);
             return false;
