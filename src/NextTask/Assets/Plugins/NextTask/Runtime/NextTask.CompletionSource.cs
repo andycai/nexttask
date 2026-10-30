@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 
@@ -142,16 +141,31 @@ namespace Next.Tasks
 
         void Publish(NextTaskStatus terminal)
         {
+#if NEXTTASK_TESTING
+            // Deterministic seam for the ordering assertion: runs after the payload is written and
+            // before the status is published. A test blocks here and observes that a concurrent reader
+            // still sees Pending -- no thread race, no timing luck. Compiled out of shipping builds.
+            PublishHook?.Invoke();
+#endif
             Volatile.Write(ref status, (int)terminal);
             Flush();
         }
+
+#if NEXTTASK_TESTING
+        /// <summary>Test-only: called between the payload write and the status publish.</summary>
+        internal static Action PublishHook;
+#endif
 
         NextTaskStatus ReadStatus() => (NextTaskStatus)Volatile.Read(ref status);
 
 
         void Flush()
         {
-            var lockGate = gate;
+            // Volatile.Read, not a plain read: `gate` is written by whichever thread registered first, and a
+            // publish on another thread only sees it with acquire semantics. A plain read can observe null
+            // while a registration is in flight, and returning here would then never wake that awaiter —
+            // the continuation would wait for a source that is already terminal. (Review finding F3.)
+            var lockGate = Volatile.Read(ref gate);
             if (lockGate == null)
             {
                 // Nobody ever registered: nothing to invoke.
@@ -213,7 +227,7 @@ namespace Next.Tasks
                 return;
             }
 
-            var lockGate = gate;
+            var lockGate = Volatile.Read(ref gate);
             if (lockGate == null)
             {
                 var created = new object();
@@ -294,21 +308,27 @@ namespace Next.Tasks
         /// The publish only enqueues and schedules a player-loop drain -- no Unity API and no user code
         /// runs on the finalizer thread (see NextTaskScheduler.PublishUnobservedTaskException).
         /// </summary>
+        /// <summary>
+        /// A source that was canceled and never awaited has no caller to hand the cancellation to.
+        ///
+        /// <para><b>Faulted is deliberately not handled here.</b> The <see cref="ExceptionHolder"/> the
+        /// fault is stored in has its own finalizer and reports the same exception, so reporting it from
+        /// both places publishes every abandoned fault twice: the source and the holder become
+        /// unreachable in the same GC, both finalizers are already queued, and the
+        /// <c>GC.SuppressFinalize</c> inside <c>GetException()</c> arrives too late to matter. One owner,
+        /// one report. (Found by review: 200 abandoned faults produced 400 reports, exactly 2 each.)</para>
+        /// </summary>
         ~NextTaskCompletionSource()
         {
             try
             {
                 if (handled) return;
 
-                var current = ReadStatus();
-                if (current == NextTaskStatus.Faulted && error is ExceptionHolder holder)
-                {
-                    NextTaskScheduler.PublishUnobservedTaskException(holder.GetException().SourceException);
-                }
-                else if (current == NextTaskStatus.Canceled && error is OperationCanceledException oce)
+                if (ReadStatus() != NextTaskStatus.Canceled) return;
+                if (error is OperationCanceledException oce)
                 {
                     // Honest about the default: the scheduler drops cancellation reports unless
-                    // PropagateOperationCanceledException is on, so this branch is a no-op by default.
+                    // PropagateOperationCanceledException is on, so this branch is normally a no-op.
                     NextTaskScheduler.PublishUnobservedTaskException(oce);
                 }
             }

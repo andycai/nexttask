@@ -38,6 +38,22 @@ namespace Next.Tasks.Tests
             roundTripDone = true;
         }
 
+        /// <summary>
+        /// Yield until <paramref name="condition"/> holds, bounded by <b>real time</b> rather than a frame
+        /// count. Batch mode runs frames with no vsync, so 300 frames can elapse in a few milliseconds —
+        /// far less time than a thread-pool hop needs. Measured before this helper: the round-trip case
+        /// failed about half the runs (1 of 2, then 1 of 2) under -batchmode -nographics while passing in
+        /// the editor. The bound has to be the thing the wait actually depends on.
+        /// </summary>
+        static IEnumerator YieldUntil(System.Func<bool> condition, float seconds = 15f)
+        {
+            var deadline = Time.realtimeSinceStartup + seconds;
+            while (!condition() && Time.realtimeSinceStartup < deadline)
+            {
+                yield return null;
+            }
+        }
+
         [UnityTest]
         public IEnumerator SwitchToMainThread_FromAWorker_ResumesOnTheMainThread()
         {
@@ -48,7 +64,7 @@ namespace Next.Tasks.Tests
 
             Assert.AreNotEqual(PlayerLoopHelper.MainThreadId, workerThread,
                 "the async method starts on the worker thread");
-            for (var frame = 0; frame < 300 && continuationThread < 0; frame++) yield return null;
+            yield return YieldUntil(() => continuationThread >= 0);
 
             Assert.AreEqual(PlayerLoopHelper.MainThreadId, continuationThread,
                 "SwitchToMainThread resumes on the Unity main thread");
@@ -61,7 +77,7 @@ namespace Next.Tasks.Tests
             roundTripDone = false;
             RoundTripAsync().Forget();
 
-            for (var frame = 0; frame < 300 && !roundTripDone; frame++) yield return null;
+            yield return YieldUntil(() => roundTripDone);
 
             Assert.IsTrue(roundTripDone, "the round trip completed");
             Assert.AreNotEqual(PlayerLoopHelper.MainThreadId, poolThread,

@@ -37,10 +37,15 @@ static partial class Tests
     static void CheckTrackerDrained(string what)
     {
 #if NEXTTASK_TASK_TRACKING
-        var pending = TaskTracker.Snapshot().Count;
+        // A scenario that finishes work on a pool thread removes its tracker entry from that thread, so an
+        // immediate snapshot on the main thread races the removal: measured 3 failures in 10 runs before
+        // this wait existed (and 2 in 10 on the pre-change baseline, i.e. it was never about this slice).
+        //
+        // Waiting does not weaken the assertion: a leaked entry is never removed, so it still fails — it
+        // just fails after the bounded wait instead of at a random moment. The negative-delta rule is
+        // kept for the same reason as before: consuming an earlier scenario's leftover is not a leak.
+        var pending = WaitForTrackerBaseline();
         var leaked = pending - trackerBaseline;
-        // A negative delta means this scenario consumed something an earlier one left behind, which is
-        // fine; only entries this scenario added and failed to remove are a leak.
         Check(leaked <= 0,
             leaked <= 0
                 ? what
@@ -50,6 +55,32 @@ static partial class Tests
         Skip($"{what} — NEXTTASK_TASK_TRACKING not defined: tracker calls are compiled out here");
 #endif
     }
+
+#if NEXTTASK_TASK_TRACKING
+    /// <summary>
+    /// The tracker count once it has stopped dropping, or the last reading if the wait expires. Bounded so
+    /// a genuine leak still reports promptly; <c>HostLoop.Pump</c> so deferred returns (the teardown drain)
+    /// also get their chance to run.
+    /// </summary>
+    static int WaitForTrackerBaseline(int milliseconds = 500)
+    {
+        var deadline = Environment.TickCount + milliseconds;
+        var last = TaskTracker.Snapshot().Count;
+        while (Environment.TickCount < deadline)
+        {
+            HostLoop.Pump(1);
+            var now = TaskTracker.Snapshot().Count;
+            if (now <= trackerBaseline)
+            {
+                return now;
+            }
+            // Still above the baseline: give the producing thread a moment to finish its removal.
+            last = now;
+            Thread.Sleep(1);
+        }
+        return last;
+    }
+#endif
 
 
     static NextTask RunUntilComplete(NextTask task, int maxFrames = 100000)

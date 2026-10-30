@@ -35,6 +35,10 @@ echo
 echo "==> host tests with NEXTTASK_TASK_TRACKING defined (tracker assertions are real here)"
 dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING
 
+echo
+echo "==> host tests with NEXTTASK_TESTING defined (deterministic publish-ordering seam)"
+dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TESTING
+
 if [[ "${1:-}" == "il2cpp" || "${1:-}" == "full" ]]; then
   echo
   echo "==> host tests with ENABLE_IL2CPP defined"

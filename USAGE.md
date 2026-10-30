@@ -841,7 +841,7 @@ onClick -= handler;                     // 必须解绑：实例马上会被下�
 | `TrySetCanceled(CancellationToken cancellationToken = default)` | 同上；消费后不要再调用 |
 | `Version` | 当前版本 token；构造 `NextTask<T>` 时传入 |
 | `GetStatus(int token)` / `UnsafeGetStatus()` | 查询状态；通常不直接调用 |
-| `OnCompleted(Action<object>, object, short)` | 手动注册续体；通常不直接调用 |
+| `OnCompleted(Action<object>, object, int)` | 手动注册续体；通常不直接调用 |
 | `GetResult(int token)` | 消费结果；通常由 `await` 调用 |
 
 规则：
@@ -1404,11 +1404,11 @@ public static class NextTaskDiagnostics
 | `NextTaskStatus` | `Pending`、`Succeeded`、`Faulted`、`Canceled` |
 | `NextTaskStatusExtensions` | `IsCompleted(this NextTaskStatus)`、`IsCompletedSuccessfully(...)`、`IsCanceled(...)`、`IsFaulted(...)` |
 | `AsyncUnit` | `Default` |
-| `INextTaskSource` | `GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, short)`、`GetResult(short)` |
-| `INextTaskSource<T>` | `new T GetResult(short)` |
+| `INextTaskSource` | `GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, int)`、`GetResult(int)` |
+| `INextTaskSource<T>` | `new T GetResult(int)` |
 | `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount`、`LoserFaultPolicy`、`LoserFaultCount`、`LoserCancellationCount`、`LastLoserFaultType`、`ResetLoserCounters()` |
 | `LoserFaultPolicy` | `Ignore`（默认）、`Count`、`Publish` |
-| `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out short)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(short)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(short)`、`NextNode` |
+| `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out int)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(int)`、`NextNode` |
 | `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |
 | `TaskPool<T>` | `Size`、`Clear()`、`TryPop(out T)`、`TryPush(T)`；自行持有可变字段，不要放在 `readonly` 字段里调用 |
 | `ITaskPoolNode<T>` | `ref T NextNode { get; }` |

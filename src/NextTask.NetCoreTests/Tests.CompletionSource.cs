@@ -153,6 +153,14 @@ static partial class Tests
                 HostLoop.Pump(2);
                 var reported = seen.Exists(ex => ex is ApplicationException && ex.Message == "abandoned");
                 Check(reported, "completion source: an abandoned fault is published");
+
+                // Exactly one report per abandoned fault. The ExceptionHolder has its own finalizer;
+                // when this source reported the same exception too, every abandoned fault arrived
+                // twice (200 -> 400 reports). Two finalizers for one object graph, both queued in the
+                // same GC, and the SuppressFinalize inside GetException() runs too late to help.
+                var reports = seen.FindAll(ex => ex is ApplicationException && ex.Message == "abandoned").Count;
+                Check(reports == 1,
+                    $"completion source: an abandoned fault is reported exactly once (got {reports})");
             });
         }
 
@@ -194,55 +202,63 @@ static partial class Tests
             Check(true, "completion source: off-thread completion resumes exactly one continuation");
         }
 
-        // 10b. A polling consumer on another thread must never observe a terminal status before the
-        //      payload it describes. This is the regression guard for the ordering defect the review
-        //      found: publishing the status first let a reader see Succeeded and still read default(T),
-        //      or Faulted and read a null error (a NullReferenceException masking the real cause).
+        // 10b. A reader must never observe a terminal status before the payload it describes. This is
+        //      the regression guard for the ordering defect review found: publishing the status first let
+        //      a reader see Succeeded and still read default(T), or Faulted and read a null error (a
+        //      NullReferenceException masking the real cause).
         //
-        //      The sentinel is chosen so a torn read is visible: the producer writes values that are
-        //      never 0 and never null, so any 0 or null a reader sees came from the gap.
+        //      Deterministic, not a race. A thread race version of this test was written first and then
+        //      measured on the old implementation eight times: the torn-read count swung between 0 and
+        //      3835, and four of the eight runs observed nothing on the fault side. A guard that misses
+        //      the bug 5-10% of the time (more on a single-core CI runner) is not a guard. The publish
+        //      seam below runs between the payload write and the status write, so the window is pinned
+        //      open instead of hoped for.
         {
-            const int Rounds = 20000;
-            var tornValue = 0;
-            var tornException = 0;
-            var completedRounds = 0;
+#if NEXTTASK_TESTING
+            var source = new NextTaskCompletionSource<string>();
+            var inTheWindow = false;
+            var sawPendingInWindow = false;
 
-            for (var round = 1; round <= Rounds; round++)
+            NextTaskCompletionSource<string>.PublishHook = () =>
             {
-                var source = new NextTaskCompletionSource<string>();
-                var faultRound = (round & 1) == 0;
-                var producer = System.Threading.Tasks.Task.Run(() =>
+                inTheWindow = true;
+                // The payload is already written but the status must still read Pending: this is exactly
+                // the observation the old ordering made possible with a stale value.
+                sawPendingInWindow = source.Status == NextTaskStatus.Pending;
+                if (inTheWindow)
                 {
-                    if (faultRound) source.TrySetException(new ApplicationException("boom-" + round));
-                    else source.TrySetResult("value-" + round);
-                });
-
-                // Spin while the producer runs. Every observation of a terminal status must carry its
-                // payload; a Pending / Claimed reading is fine (the producer has not published yet).
-                while (!producer.IsCompleted)
-                {
-                    var status = source.Status;
-                    if (status == NextTaskStatus.Succeeded)
+                    try
                     {
-                        var read = source.GetResult(0);
-                        if (read == null || !read.StartsWith("value-", StringComparison.Ordinal)) tornValue++;
+                        source.GetResult(0);
+                        sawPendingInWindow = false; // a pending GetResult must throw, not return data
                     }
-                    else if (status == NextTaskStatus.Faulted)
+                    catch (InvalidOperationException)
                     {
-                        try { source.GetResult(0); }
-                        catch (NullReferenceException) { tornException++; }
-                        catch (ApplicationException) { /* the real exception: payload was there */ }
+                        // expected: not yet published
                     }
                 }
+            };
 
-                producer.GetAwaiter().GetResult();
-                completedRounds++;
+            try
+            {
+                Check(source.TrySetResult("value"), "completion source: the guarded publish completes");
+            }
+            finally
+            {
+                NextTaskCompletionSource<string>.PublishHook = null;
             }
 
-            Check(tornValue == 0,
-                $"completion source: a published result is never read as default ({tornValue} torn reads in {completedRounds} rounds)");
-            Check(tornException == 0,
-                $"completion source: a published fault always carries its exception ({tornException} null errors in {completedRounds} rounds)");
+            Check(inTheWindow, "completion source: the publish seam ran (fixture)");
+            Check(sawPendingInWindow,
+                "completion source: the status stays Pending until the payload is published");
+            Check(source.Status == NextTaskStatus.Succeeded,
+                "completion source: the status is published after the payload");
+            Check(source.GetResult(0) == "value",
+                "completion source: the payload survives the window intact");
+#else
+            // The seam only exists in the NEXTTASK_TESTING build (scripts/verify.sh runs one pass with it).
+            Skip("completion source: publish ordering — NEXTTASK_TESTING not defined, the seam is compiled out");
+#endif
         }
 
         // 11. The pooled source and this one are not interchangeable, and the difference is asserted so a
