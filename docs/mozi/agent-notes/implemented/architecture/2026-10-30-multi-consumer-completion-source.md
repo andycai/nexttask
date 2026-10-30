@@ -70,5 +70,10 @@ Status: implemented
   取消分支因此默认是空转。这是与池化侧一致的行为，不在这里另立规则。
 - 一个已完成的源可以任意次被读取，因此 `GetResult` 不再有“消费即失效”的语义——它与池化源的调用点
   不能混用同一个心智模型，文档里用一个表并排写出。
-- 回归执行者：`src/NextTask.NetCoreTests/Tests.CompletionSource.cs`（含 20 000 轮生产者/消费者竞态，
-  断言“发布了状态就一定带着它的 payload”；旧顺序下会报约 10 000 次 null）。
+- 回归执行者：`src/NextTask.NetCoreTests/Tests.CompletionSource.cs` 的 `NEXTTASK_TESTING` 发布接口（在 payload
+  写完、status 发布前插入一个钩子；发布构建里整段被编译掉，实测产物中零残留）。断言是确定的：钩子里
+  `Status` 必须是 `Pending`，`GetResult` 必须抛。 `scripts/verify.sh full` 专门跑一趟定义该符号的构建。
+
+  这里曾经先写了一个 20 000 轮双线程竞态版。实测（把它装到旧实现上跑 8 次）在 0–3835 之间摆动，
+  其中 4 次在 fault 道一次也没抓到——概率守卫在这里不算守卫（单核 CI 上可能永远不命中），
+  而且单趟耗时 4–7 秒、全套要跑四趟。换成确定性接口后既 100% 可红、又回到毫秒级。
