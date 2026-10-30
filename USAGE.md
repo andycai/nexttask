@@ -97,7 +97,7 @@ public sealed class HelloNextTask : MonoBehaviour
 
 ### 2.1 主线程与 PlayerLoop
 
-NextTask 不创建自己的线程，也不提供 `ConfigureAwait`（没有可切换的 SynchronizationContext）。库自身的等待/延时续体都由注入的 `PlayerLoopSystem` 在主线程泵出；需要离开主线程时用手写的 hop：`SwitchToThreadPool()` 把后续搬到线程池，`RunOnThreadPool(Action/Func)` 把一段工作交给池，`SwitchToMainThread()` 回到 player loop。详见[线程模型](#25-线程与线程池)。
+NextTask 不创建自己的线程，也不提供 `ConfigureAwait`（没有可切换的 SynchronizationContext）。库自身的等待/延时续体都由注入的 `PlayerLoopSystem` 在主线程泵出；需要离开主线程时用手写的 hop：`SwitchToThreadPool()` 把后续搬到线程池，`RunOnThreadPool(Action/Func)` 把一段工作交给池，`SwitchToMainThread()` 回到 player loop。详见[线程与调度](#16-线程与调度)。
 
 库注入 4 个时机：
 
@@ -164,7 +164,7 @@ if (PlayerLoopHelper.IsMainThread)
 
 ### 3.1 `NextTask` 与 `NextTask<T>`
 
-`NextTask` 是 `readonly struct`，内部只有 `INextTaskSource source` 与 `short token` 两个字段。`NextTask<T>` 额外保存一个结果值，用于 `FromResult` 这类没有 source 的完成任务。
+`NextTask` 是 `readonly struct`，内部只有 `INextTaskSource source` 与 `int token` 两个字段。`NextTask<T>` 额外保存一个结果值，用于 `FromResult` 这类没有 source 的完成任务。
 
 ```csharp
 NextTask fireAndForget = NextTask.CompletedTask;   // default，已完成
@@ -186,9 +186,9 @@ NextTask canceled = NextTask.FromCanceled(cancellationToken);
 | `AsAsyncUnitNextTask()` | 把 `NextTask` 转成 `NextTask<AsyncUnit>`；成功完成时立即消费；Faulted/Canceled 会包一层 `AsyncUnitSource`；未完成时与原任务共享 source |
 | `AsNextTask()` | 把 `NextTask<T>` 转成 `NextTask`；成功完成时立即消费，丢弃结果；Faulted/Canceled 会包一层 source；未完成时与原任务共享 source |
 | `implicit operator NextTask(NextTask<T>)` | 同上，隐式转换 |
-| `NextTask(INextTaskSource source, short token)` | 高级用法：从一个 source 与版本 token 构造 |
+| `NextTask(INextTaskSource source, int token)` | 高级用法：从一个 source 与版本 token 构造 |
 | `NextTask(T result)`（`NextTask<T>`） | 高级用法：包装一个已完成结果 |
-| `NextTask(INextTaskSource<T> source, short token)`（`NextTask<T>`） | 高级用法：从 source 与版本 token 构造 |
+| `NextTask(INextTaskSource<T> source, int token)`（`NextTask<T>`） | 高级用法：从 source 与版本 token 构造 |
 
 `Status` 的四个值：
 
@@ -251,28 +251,59 @@ source.TrySetResult(AsyncUnit.Default);
 
 `AsyncUnit.Default` 是唯一的公开成员。
 
-### 3.4 自定义 `INextTaskSource`
+### 3.4 `NextTaskCompletionSource` / `NextTaskCompletionSource<T>`
+
+生产者持有的完成源：**一个任务可以被等待多次**，完成后 `Status` 仍可读。这是回调式 API 需要的形状
+（提交后把任务交给任意多个关心方）。
+
+```csharp
+readonly NextTaskCompletionSource<Texture2D> load = new NextTaskCompletionSource<Texture2D>();
+
+// 任意多处，各拿独立任务
+await load.Task;
+await load.Task;
+
+// 生产者（只在真正拿到结果时完成；重复完成返回 false）
+load.TrySetResult(texture);
+```
+
+与池化源的取舍是刻意相反的：
+
+| | `NextTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` |
+| --- | --- | --- |
+| 多次 await | 支持 | 不支持（第二次抛异常） |
+| 完成后读 `Status` | 支持 | 不可靠（实例可能已被重租） |
+| 分配 | 每次实例一个（仅当有人 await 时创建 gate） | 池化，热路径零分配 |
+| 陈旧引用风险 | 无（实例归调用方终身所有） | 有：未退订的回调可能完成下一个租客的任务 |
+
+`TrySetException(OperationCanceledException)` 按**取消**结算（保持原异常实例），`TrySetException` 的重复调用
+返回 `false`。一个**从未被 await** 的故障会在终结器里上报到 `NextTaskScheduler.UnobservedTaskException`
+（只入队，真正的派发在 player loop 上，终结器线程不碰 Unity API）。
+
+需要零分配、且能保证任务在同一流程内被消费时，用池化源。
+
+### 3.5 自定义 `INextTaskSource`
 
 `INextTaskSource` 是 IValueTaskSource 风格的接口：
 
 ```csharp
 public interface INextTaskSource
 {
-    NextTaskStatus GetStatus(short token);
+    NextTaskStatus GetStatus(int token);
     NextTaskStatus UnsafeGetStatus();
-    void OnCompleted(Action<object> continuation, object state, short token);
-    void GetResult(short token);
+    void OnCompleted(Action<object> continuation, object state, int token);
+    void GetResult(int token);
 }
 
 public interface INextTaskSource<out T> : INextTaskSource
 {
-    new T GetResult(short token);
+    new T GetResult(int token);
 }
 ```
 
 只有在你需要自己实现池化任务对象时才直接实现它。必须遵守：
 
-- 每次重新租用/重置时递增 `short token`；旧 token 的 `GetResult` / `OnCompleted` 必须抛 `InvalidOperationException`，不能返回脏值。
+- 每次重新租用/重置时递增 `int token`；旧 token 的 `GetResult` / `OnCompleted` 必须抛 `InvalidOperationException`，不能返回脏值。
 - 一个 source 只允许一个消费者；`OnCompleted` 第二次注册应抛异常。
 - `GetResult` 在未完成时抛异常，且不能重置/归还对象。
 - 完成后的 `OnCompleted` 要立即调用 continuation；池化对象不能在未完成时归还。
@@ -804,14 +835,14 @@ onClick -= handler;                     // 必须解绑：实例马上会被下�
 | --- | --- |
 | `Create()` | 从池中租用一个 source；返回具体类型。消费后回池，实例会被下一个 `Create()` 复用 |
 | `CreateUnpooled()` | 每次新建、从不回池；给“回调可能活过任务”的桥接用，代价是一次分配 |
-| `CreateFromCanceled(CancellationToken ct, out short token)` | 创建已经取消的 source；返回 `INextTaskSource<T>` |
+| `CreateFromCanceled(CancellationToken ct, out int token)` | 创建已经取消的 source；返回 `INextTaskSource<T>` |
 | `TrySetResult(T result)` | 同一个租约内第一次完成返回 `true`，之后返回 `false`；消费后不要再调用 |
 | `TrySetException(Exception exception)` | 同上；`OperationCanceledException` 会表现为 `Canceled` |
 | `TrySetCanceled(CancellationToken cancellationToken = default)` | 同上；消费后不要再调用 |
 | `Version` | 当前版本 token；构造 `NextTask<T>` 时传入 |
-| `GetStatus(short token)` / `UnsafeGetStatus()` | 查询状态；通常不直接调用 |
+| `GetStatus(int token)` / `UnsafeGetStatus()` | 查询状态；通常不直接调用 |
 | `OnCompleted(Action<object>, object, short)` | 手动注册续体；通常不直接调用 |
-| `GetResult(short token)` | 消费结果；通常由 `await` 调用 |
+| `GetResult(int token)` | 消费结果；通常由 `await` 调用 |
 
 规则：
 
@@ -1321,7 +1352,7 @@ public static class NextTaskDiagnostics
 
 ### 13.1 `NextTask`
 
-构造与状态：`NextTask(INextTaskSource source, short token)`、`Status`、`CompletedTask`。
+构造与状态：`NextTask(INextTaskSource source, int token)`、`Status`、`CompletedTask`。
 
 转换：`AsAsyncUnitNextTask()`、`GetAwaiter()`。
 
@@ -1357,7 +1388,7 @@ public static class NextTaskDiagnostics
 
 ### 13.2 `NextTask<T>`
 
-构造：`NextTask(T result)`、`NextTask(INextTaskSource<T> source, short token)`。
+构造：`NextTask(T result)`、`NextTask(INextTaskSource<T> source, int token)`。
 
 成员：`Status`、`GetAwaiter()`、`AsNextTask()`、`implicit operator NextTask(NextTask<T>)`。
 

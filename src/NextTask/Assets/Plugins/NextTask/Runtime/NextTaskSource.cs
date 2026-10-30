@@ -33,7 +33,7 @@ namespace Next.Tasks
         public static bool IsFaulted(this NextTaskStatus status) => status == NextTaskStatus.Faulted;
     }
 
-    // IValueTaskSource pattern: source carries a int version token; every await goes
+    // IValueTaskSource pattern: source carries an int version token; every await goes
     // through the token so double-await / stale-await throws instead of reading dirty state.
     public interface INextTaskSource
     {

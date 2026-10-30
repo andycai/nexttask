@@ -61,7 +61,8 @@ namespace Next.Tasks
     /// </summary>
     public sealed class NextTaskCompletionSource<T> : INextTaskSource<T>
     {
-        int status; // (int)NextTaskStatus; 0 == Pending
+        int status; // NextTaskStatus; stays Pending until the payload is published
+        int claimed; // 0 / 1: exactly one producer owns the payload writes
         object error; // OperationCanceledException or ExceptionHolder
         CancellationToken cancellationToken;
         T result;
@@ -80,14 +81,13 @@ namespace Next.Tasks
 
         public NextTask<T> Task => new NextTask<T>(this, 0);
 
-        public NextTaskStatus Status => (NextTaskStatus)Volatile.Read(ref status);
+        public NextTaskStatus Status => ReadStatus();
 
         public bool TrySetResult(T result)
         {
-            var completed = TryClaim(NextTaskStatus.Succeeded);
-            if (!completed) return false;
+            if (!TryClaim()) return false;
             this.result = result;
-            Flush();
+            Publish(NextTaskStatus.Succeeded);
             return true;
         }
 
@@ -95,35 +95,59 @@ namespace Next.Tasks
         {
             if (exception == null) throw new ArgumentNullException(nameof(exception));
 
-            // Same rule as NextTask.FromException and the reference implementation: a cancellation that
-            // arrives as an exception is a cancellation, not a fault. Two shapes of "canceled" would
-            // otherwise reach the caller depending on how the producer phrased it.
-            if (exception is OperationCanceledException oce) return TrySetCanceled(oce.CancellationToken);
+            // A cancellation that arrives as an exception is a cancellation, not a fault — and the
+            // instance is kept, not replaced with a fresh one: an awaiter that catches
+            // TaskCanceledException, or reads the stack trace to find who canceled, must still see
+            // what the producer actually threw.
+            if (exception is OperationCanceledException oce)
+            {
+                if (!TryClaim()) return false;
+                cancellationToken = oce.CancellationToken;
+                error = oce;
+                Publish(NextTaskStatus.Canceled);
+                return true;
+            }
 
-            var holder = new ExceptionHolder(ExceptionDispatchInfo.Capture(exception));
-            if (!TryClaim(NextTaskStatus.Faulted)) return false;
-            error = holder;
-            Flush();
+            if (!TryClaim()) return false;
+            // Created only on the winning path: a losing caller's holder would never be consumed, and
+            // its finalizer would publish a phantom unobserved exception for a completion that never
+            // happened. (Found in review; the pooled core already created it inside the winner.)
+            error = new ExceptionHolder(ExceptionDispatchInfo.Capture(exception));
+            Publish(NextTaskStatus.Faulted);
             return true;
         }
 
         public bool TrySetCanceled(CancellationToken cancellationToken = default)
         {
-            if (!TryClaim(NextTaskStatus.Canceled)) return false;
+            if (!TryClaim()) return false;
             this.cancellationToken = cancellationToken;
             error = new OperationCanceledException(cancellationToken);
-            Flush();
+            Publish(NextTaskStatus.Canceled);
             return true;
         }
 
-        // The claim has to be published before the payload for a polling consumer to be safe, but the
-        // payload must be visible to a continuation that is flushed after it. Order: publish status,
-        // write payload, then flush. A consumer reaching GetStatus concurrently may see Canceled before
-        // the token field is written; it then blocks on the gate in GetResult, which is what Flush
-        // releases. (Reported by the threading review as the visible-write concern.)
-        bool TryClaim(NextTaskStatus target) =>
-            Interlocked.CompareExchange(ref status, (int)target, (int)NextTaskStatus.Pending) ==
-            (int)NextTaskStatus.Pending;
+        // The claim and the publication are two different things, so they are two fields. Publishing
+        // the terminal status *before* the payload gives no visibility guarantee: on a weakly ordered
+        // CPU (ARM64 — every Unity mobile target and Apple Silicon) a reader can observe Succeeded and
+        // still read default(T), or observe Faulted and read a null error. That is a silent wrong value
+        // in the first case and a NullReferenceException masking the real cause in the second.
+        //
+        // `claimed` is a separate flag rather than a state in `status` because the obvious encoding
+        // (status = Claimed) collides with NextTaskStatus.Succeeded == 1, which made a completed source
+        // report Pending. It is a distinct int so the enum's values stay the enum's values.
+        //
+        // Order: claim -> write payload -> Volatile.Write(status) -> flush continuations. A reader that
+        // polls only sees a terminal status once the payload is safely readable.
+        bool TryClaim() => Interlocked.CompareExchange(ref claimed, 1, 0) == 0;
+
+        void Publish(NextTaskStatus terminal)
+        {
+            Volatile.Write(ref status, (int)terminal);
+            Flush();
+        }
+
+        NextTaskStatus ReadStatus() => (NextTaskStatus)Volatile.Read(ref status);
+
 
         void Flush()
         {
@@ -173,9 +197,9 @@ namespace Next.Tasks
             }
         }
 
-        public NextTaskStatus GetStatus(int token) => (NextTaskStatus)Volatile.Read(ref status);
+        public NextTaskStatus GetStatus(int token) => ReadStatus();
 
-        public NextTaskStatus UnsafeGetStatus() => (NextTaskStatus)Volatile.Read(ref status);
+        public NextTaskStatus UnsafeGetStatus() => ReadStatus();
 
         public void OnCompleted(Action<object> continuation, object state, int token)
         {
@@ -183,7 +207,7 @@ namespace Next.Tasks
 
             // A continuation registered after completion runs immediately, which is the same contract the
             // pooled core implements: whoever loses the registration race is invoked by the winner.
-            if (Volatile.Read(ref status) != (int)NextTaskStatus.Pending)
+            if (ReadStatus() != NextTaskStatus.Pending)
             {
                 continuation(state);
                 return;
@@ -198,7 +222,7 @@ namespace Next.Tasks
 
             lock (lockGate)
             {
-                if (status != (int)NextTaskStatus.Pending)
+                if (ReadStatus() != NextTaskStatus.Pending)
                 {
                     // Completed while we were acquiring the lock (or before the first status read).
                     continuation(state);
@@ -223,8 +247,18 @@ namespace Next.Tasks
 
         public T GetResult(int token)
         {
+            var current = ReadStatus();
+            if (current == NextTaskStatus.Pending)
+            {
+                // A misuse, not an observation: the source may still fail later, and that failure must
+                // still be reported. Marking handled here used to silence it permanently.
+                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
+            }
+
+            // From here on the consumer has received the outcome — value or exception — so the fault is
+            // observed and the finalizer must not report it a second time.
             MarkHandled();
-            ThrowIfFailed();
+            ThrowIfFailed(current);
             return result;
         }
 
@@ -234,19 +268,17 @@ namespace Next.Tasks
         {
             if (handled) return;
             handled = true;
-            // A fault that somebody consumed is not unobserved.
             GC.SuppressFinalize(this);
         }
 
-        void ThrowIfFailed()
+        void ThrowIfFailed(NextTaskStatus current)
         {
-            var current = (NextTaskStatus)Volatile.Read(ref status);
-            if (current == NextTaskStatus.Pending)
-            {
-                throw new InvalidOperationException("Not yet completed, NextTask only allows await.");
-            }
             if (current == NextTaskStatus.Canceled)
             {
+                // Throw the producer's own instance when there is one: the same ordering as the pooled
+                // core (one exception instance per source, not one per awaiter), so a catch clause and
+                // the recorded stack trace keep working.
+                if (error is OperationCanceledException original) throw original;
                 throw new OperationCanceledException(cancellationToken);
             }
             if (current == NextTaskStatus.Faulted)
@@ -259,19 +291,30 @@ namespace Next.Tasks
         /// A source that faulted or was canceled and was never awaited has no caller to hand the failure
         /// to. Publishing it is the difference between "a load silently never finished" and a log line;
         /// the pooled sources get the same treatment through their own pool-return path.
+        /// The publish only enqueues and schedules a player-loop drain -- no Unity API and no user code
+        /// runs on the finalizer thread (see NextTaskScheduler.PublishUnobservedTaskException).
         /// </summary>
         ~NextTaskCompletionSource()
         {
-            if (handled) return;
+            try
+            {
+                if (handled) return;
 
-            var current = (NextTaskStatus)Volatile.Read(ref status);
-            if (current == NextTaskStatus.Faulted && error is ExceptionHolder holder)
-            {
-                NextTaskScheduler.PublishUnobservedTaskException(holder.GetException().SourceException);
+                var current = ReadStatus();
+                if (current == NextTaskStatus.Faulted && error is ExceptionHolder holder)
+                {
+                    NextTaskScheduler.PublishUnobservedTaskException(holder.GetException().SourceException);
+                }
+                else if (current == NextTaskStatus.Canceled && error is OperationCanceledException oce)
+                {
+                    // Honest about the default: the scheduler drops cancellation reports unless
+                    // PropagateOperationCanceledException is on, so this branch is a no-op by default.
+                    NextTaskScheduler.PublishUnobservedTaskException(oce);
+                }
             }
-            else if (current == NextTaskStatus.Canceled && error is OperationCanceledException oce)
+            catch
             {
-                NextTaskScheduler.PublishUnobservedTaskException(oce);
+                // A finalizer must never throw (it would terminate the process).
             }
         }
     }

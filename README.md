@@ -6,7 +6,8 @@
 
 | 模块 | 文件 | 说明 |
 | --- | --- | --- |
-| 核心类型 | `Runtime/NextTaskSource.cs` | `INextTaskSource`（IValueTaskSource 模式 + version token）、`NextTaskCompletionSourceCore<T>`、`NextTaskScheduler`（未观察异常兜底）、`AsyncUnit`、`TaskPool`、`LoopPromise` 池化基类、`AutoResetNextTaskCompletionSource<T>` |
+| 核心类型 | `Runtime/NextTaskSource.cs` | `INextTaskSource`（IValueTaskSource 模式 + int version token）、`NextTaskCompletionSourceCore<T>`、`NextTaskScheduler`（未观察异常兜底）、`AsyncUnit`、`TaskPool`、`LoopPromise` 池化基类、`AutoResetNextTaskCompletionSource<T>` |
+| 完成源 | `Runtime/NextTask.CompletionSource.cs` | `NextTaskCompletionSource` / `<T>`：生产者持有、可多次 await、完成后 `Status` 仍可读（与池化源的取舍相反） |
 | 任务类型 | `Runtime/NextTask.cs`、`NextTaskVoid.cs` | `NextTask` / `NextTask<T>` / `NextTaskVoid`（fire-and-forget，异常进 UnobservedTaskException） |
 | 编译器集成 | `Runtime/CompilerServices/AsyncNextTaskMethodBuilder.cs` | Method builder + 池化状态机 runner；含 IL2CPP struct-method bug 的 LastPostLateUpdate return 缓解 |
 | PlayerLoop | `Runtime/PlayerLoopHelper.cs` | 只注入 4 个时机：`Update` / `FixedUpdate`（末尾，等价 WaitForFixedUpdate）/ `PostLateUpdate` / `LastPostLateUpdate`；`WaitForEndOfFrame` = LastPostLateUpdate |

@@ -2,12 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- `NextTaskCompletionSource` / `NextTaskCompletionSource<T>`: a completion source the producer holds,
+  whose task may be awaited more than once. This is the trade the pooled
+  `AutoResetNextTaskCompletionSource<T>` deliberately does not make (single-consume, and a stale
+  reference can complete the next tenant), and it is what a callback-based API needs.
+- `AttachExternalCancellation(ct)` on `NextTask` / `NextTask<T>`: an alias of `WithCancellation`, both
+  forwarding to one implementation, so a codebase that spells it the other way does not have to rename
+  call sites.
+- `Runtime/link.xml`: protects the two things the linker cannot see — the generic `new TSelf()` used by
+  pooled promises, and `WaitForSeconds.m_Seconds`, read through reflection. Note the scope: it
+  preserves this assembly wholesale, which is coarser than necessary but keeps the promise types from
+  rotting one by one as they are added.
+
 ### Changed
 
+- **Token and lease handles widened from `short` to `int`** (`INextTaskSource`'s token parameter is part
+  of the public surface, so this is a signature change). A pooled instance is handed to the next tenant,
+  so a handle that outlives its task must be rejected; with 16 bits that window was 65 536 reuses of one
+  instance, with 32 bits it is 2^31. The combiners already carried a `long` generation counter for the
+  same reason; the per-source version and the `AsyncUnitSource` lease now match them.
 - **`Timeout` now measures its budget on the realtime clock by default** (`DelayType.Realtime`), not on
   game time. A budget that stops counting while `Time.timeScale == 0` or while the editor is paused is
   not a guard: `Timeout(50ms)` on a paused game used to stay `Pending` forever. Pass
-  `Timeout(timeout, DelayType.DeltaTime)` to keep the old game-time behaviour.
+  `Timeout(timeout, DelayType.DeltaTime)` to keep the old game-time behaviour. Note this is the one
+  default where this library and UniTask disagree: UniTask defaults to `DeltaTime`.
 - `Delay` and `Timeout` accept a `DelayType` (`DeltaTime` / `UnscaledDeltaTime` / `Realtime`) instead of
   the `ignoreTimeScale` bool alone; the bool overloads are kept and map onto it.
 - Documentation: `WaitForEndOfFrame` is no longer described as equivalent to Unity's native yield anywhere
@@ -86,7 +106,9 @@
   throws, cancellation remains the terminal state, and the cleanup error goes to
   `NextTaskScheduler.UnobservedTaskException`.
 - `AsyncUnitSource` lease was a process-wide counter (it could repeat after 65k wrapper rentals); it is now
-  per instance, so a repeat needs 65k reuses of the same wrapper. A released wrapper also rejects token 0.
+  per instance, so a repeat needs 2^31 reuses of the same wrapper. A released wrapper also rejects token 0.
+  (`NextTaskCompletionSourceCore.version` still starts at 0, so a core's first rental does carry token 0;
+  tokens are only compared within one source, so the two conventions coexist.)
 - `CombineSubscribe`'s fast path no longer swallows exceptions thrown by user continuations while an
   already-finished child is consumed; only the subscription itself is treated as a subscribe failure.
 - A losing `WhenAny` branch (or a sibling of a settled `WhenAll`) that faulted had its exception

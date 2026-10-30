@@ -194,6 +194,57 @@ static partial class Tests
             Check(true, "completion source: off-thread completion resumes exactly one continuation");
         }
 
+        // 10b. A polling consumer on another thread must never observe a terminal status before the
+        //      payload it describes. This is the regression guard for the ordering defect the review
+        //      found: publishing the status first let a reader see Succeeded and still read default(T),
+        //      or Faulted and read a null error (a NullReferenceException masking the real cause).
+        //
+        //      The sentinel is chosen so a torn read is visible: the producer writes values that are
+        //      never 0 and never null, so any 0 or null a reader sees came from the gap.
+        {
+            const int Rounds = 20000;
+            var tornValue = 0;
+            var tornException = 0;
+            var completedRounds = 0;
+
+            for (var round = 1; round <= Rounds; round++)
+            {
+                var source = new NextTaskCompletionSource<string>();
+                var faultRound = (round & 1) == 0;
+                var producer = System.Threading.Tasks.Task.Run(() =>
+                {
+                    if (faultRound) source.TrySetException(new ApplicationException("boom-" + round));
+                    else source.TrySetResult("value-" + round);
+                });
+
+                // Spin while the producer runs. Every observation of a terminal status must carry its
+                // payload; a Pending / Claimed reading is fine (the producer has not published yet).
+                while (!producer.IsCompleted)
+                {
+                    var status = source.Status;
+                    if (status == NextTaskStatus.Succeeded)
+                    {
+                        var read = source.GetResult(0);
+                        if (read == null || !read.StartsWith("value-", StringComparison.Ordinal)) tornValue++;
+                    }
+                    else if (status == NextTaskStatus.Faulted)
+                    {
+                        try { source.GetResult(0); }
+                        catch (NullReferenceException) { tornException++; }
+                        catch (ApplicationException) { /* the real exception: payload was there */ }
+                    }
+                }
+
+                producer.GetAwaiter().GetResult();
+                completedRounds++;
+            }
+
+            Check(tornValue == 0,
+                $"completion source: a published result is never read as default ({tornValue} torn reads in {completedRounds} rounds)");
+            Check(tornException == 0,
+                $"completion source: a published fault always carries its exception ({tornException} null errors in {completedRounds} rounds)");
+        }
+
         // 11. The pooled source and this one are not interchangeable, and the difference is asserted so a
         //     future "unify them" refactor has to break a test on purpose.
         {

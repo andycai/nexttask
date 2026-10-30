@@ -76,7 +76,7 @@ namespace Next.Tasks
             INextTaskSource source;
             int innerToken;
             int lease;
-            int version; // per instance: a lease repeats only after 2^31 reuses of THIS instance
+            int version; // per instance: a lease repeats only after 2^31-1 reuses of THIS instance
             bool returned;
 
             AsyncUnitSource() { }

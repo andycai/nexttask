@@ -24,7 +24,7 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.RunOnThreadPool` | `RunOnThreadPool(Action/Func, ct)` | 续体在池线程；回到 Unity 前要 `SwitchToMainThread` |
 | `UniTask.Run` | **不存在** | 带捕获上下文的 Run 不在范围内 |
 | `Task.AsUniTask` | `Task.AsNextTask(continueOnMainThread = true)` | 默认回主线程；`false` 留在完成线程 |
-| `UniTaskCompletionSource` | `AutoResetNextTaskCompletionSource<T>` | 只有 auto-reset 版；池化 `Create()` + 非池化 `CreateUnpooled()`（回调可能活过任务时用后者） |
+| `UniTaskCompletionSource` | `NextTaskCompletionSource` / `<T>`（多个等待方、可重复等待） | 语义对齐；另有池化 `AutoResetNextTaskCompletionSource<T>` 作单次消费的快速路径（`Create()` / 回调可能活过任务时用 `CreateUnpooled()`） |
 | `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
 | `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
 | `.AttachExternalCancellation(ct)` | `.AttachExternalCancellation(ct)`，或同名语义的 `WithCancellation(ct)` | 两个名字转发到同一实现，不可区分 |
@@ -44,19 +44,16 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 接受 token 的源（`Delay`、`WaitUntil` 等）会因 token 自己取消，而不接受 token 的源（如第三方回调式 API）
 会继续跑到完成。NextTask 额外保证被放弃的源**不被泄漏**——它被确定性地消费掉。
 
-**2. 非泛型 `SuppressCancellationThrow` 返回 `bool`**（UniTask 2.5.11 同样返回 `UniTask<bool>`，这一条不是差异，只是记录）。
-`AsyncUnit` 对调用方没有信息量，多一层解构只是噪音。
-
-**3. `Timeout` 默认按墙钟**（`DelayType.Realtime`），而 **UniTask 的默认是游戏时间**（`DelayType.DeltaTime`）：
+**2. `Timeout` 默认按墙钟**（`DelayType.Realtime`），而 **UniTask 的默认是游戏时间**（`DelayType.DeltaTime`）：
 编辑器暂停或 `Time.timeScale = 0` 时，本项目**仍然**会超时，UniTask 不会。这是本项目唯一一处
 与参照实现默认值相反的地方，迁移时要么显式传 `DelayType.DeltaTime`，要么确认墙钟正是想要的语义。
 `Delay` 的默认仍是游戏时间。
 
-**4. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAll`/`WhenAny`
+**3. `WhenAll/WhenAny` 的变长重载走数组路径**，会分配。2/3/4 元强类型重载是零分配（`WhenAll`/`WhenAny`
 的 2–4 元实测 0 B/op，`WhenAll<T>` 数组只剩结果数组本身）。UniTask 靠代码生成把 2–15 元都做成零分配，
 本项目只在 2–4 元做了这件事——**5 元以上预期分配**。
 
-**5. 没有 `ConfigureAwait`。** 所有续体都在主线程 player loop 上执行，没有可切换的上下文。
+**4. 没有 `ConfigureAwait`。** 所有续体都在主线程 player loop 上执行，没有可切换的上下文。
 `await task.ConfigureAwait(false)` 在这里没有意义，也不提供。
 
 ## 不存在的功能
