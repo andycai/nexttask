@@ -145,7 +145,17 @@ namespace Next.Tasks
             // Deterministic seam for the ordering assertion: runs after the payload is written and
             // before the status is published. A test blocks here and observes that a concurrent reader
             // still sees Pending -- no thread race, no timing luck. Compiled out of shipping builds.
-            PublishHook?.Invoke();
+            //
+            // Wrapped because a throwing hook would strand the source in Pending forever: the claim is
+            // already taken, so no producer can ever complete it and no awaiter is ever woken. A test
+            // seam must not be able to corrupt the state it is observing.
+            try
+            {
+                PublishHook?.Invoke();
+            }
+            catch (Exception)
+            {
+            }
 #endif
             Volatile.Write(ref status, (int)terminal);
             Flush();
@@ -234,16 +244,19 @@ namespace Next.Tasks
                 lockGate = Interlocked.CompareExchange(ref gate, created, null) ?? created;
             }
 
+            var completedWhileLocking = false;
             lock (lockGate)
             {
                 if (ReadStatus() != NextTaskStatus.Pending)
                 {
                     // Completed while we were acquiring the lock (or before the first status read).
-                    continuation(state);
-                    return;
+                    // Leave the lock before running user code: a continuation that synchronously waits
+                    // for another thread which needs this same gate would deadlock, and Monitor being
+                    // reentrant only saves the single-threaded case. Flush() already invokes outside the
+                    // lock; this branch was the one place that did not.
+                    completedWhileLocking = true;
                 }
-
-                if (singleContinuation == null)
+                else if (singleContinuation == null)
                 {
                     singleContinuation = continuation;
                     singleState = state;
@@ -257,6 +270,8 @@ namespace Next.Tasks
                     extraContinuations.Add(new KeyValuePair<Action<object>, object>(continuation, state));
                 }
             }
+
+            if (completedWhileLocking) continuation(state);
         }
 
         public T GetResult(int token)
