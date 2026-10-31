@@ -127,7 +127,7 @@ namespace Next.Tasks
 
         public void AddAction(IPlayerLoopItem item)
         {
-            if (PlayerLoopHelper.TrackStatistics) TotalAdded++;
+            if (PlayerLoopHelper.TrackStatistics) Interlocked.Increment(ref TotalAdded);
             lock (runningAndQueueLock)
             {
                 if (running)
@@ -455,11 +455,12 @@ namespace Next.Tasks
                 return;
             }
 
-            if (runners != null)
+            var snapshot = Volatile.Read(ref runners);
+            if (snapshot != null)
             {
-                for (int i = 0; i < runners.Length; i++)
+                for (int i = 0; i < snapshot.Length; i++)
                 {
-                    runners[i]?.Run();
+                    snapshot[i]?.Run();
                 }
             }
         }

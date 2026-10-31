@@ -182,8 +182,11 @@ namespace Next.Tasks
 
         // Unobserved exceptions surface from the finalizer thread, where neither Unity API nor user
         // handlers are safe to run. The publish is therefore queued and drained on the player loop.
+        const int MaxPendingUnobserved = 1024;
         static readonly System.Collections.Concurrent.ConcurrentQueue<Exception> pendingUnobserved =
             new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        static int pendingUnobservedCount;
+        static long droppedUnobserved;
         static int drainScheduled;
 
         internal static void PublishUnobservedTaskException(Exception ex)
@@ -191,6 +194,14 @@ namespace Next.Tasks
             if (ex == null) return;
             if (!PropagateOperationCanceledException && ex is OperationCanceledException) return;
 
+            // Keep the oldest failures when the player loop is unavailable. Dropping newest entries
+            // preserves the first causal error and is observable through the overflow counter.
+            if (Interlocked.Increment(ref pendingUnobservedCount) > MaxPendingUnobserved)
+            {
+                Interlocked.Decrement(ref pendingUnobservedCount);
+                Interlocked.Increment(ref droppedUnobserved);
+                return;
+            }
             pendingUnobserved.Enqueue(ex);
             ScheduleDrain();
         }
@@ -228,6 +239,7 @@ namespace Next.Tasks
             Volatile.Write(ref drainScheduled, 0);
             while (pendingUnobserved.TryDequeue(out var ex))
             {
+                Interlocked.Decrement(ref pendingUnobservedCount);
                 // A handler that throws must not strand the rest of the queue: the next publish would
                 // have to wait for an unrelated failure to re-arm the drain, and a repository of
                 // pending exceptions is exactly the state this queue exists to avoid.
@@ -256,6 +268,9 @@ namespace Next.Tasks
 
         /// <summary>Number of unobserved exceptions waiting for the player loop to publish them.</summary>
         public static int PendingUnobservedCount => pendingUnobserved.Count;
+
+        /// <summary>Exceptions discarded after the pending queue reached its safety cap.</summary>
+        public static long DroppedUnobservedCount => Interlocked.Read(ref droppedUnobserved);
 
         static void Publish(Exception ex)
         {

@@ -167,9 +167,9 @@ namespace Next.Tasks
             promise.abortToken = abortToken;
             promise.timeoutSeconds = timeoutSeconds;
             promise.timeoutType = timeoutType;
-            // The deadline is fixed at creation on the chosen clock. Summing Time.deltaTime instead
-            // would under-count a hitch (Unity clamps deltaTime to maximumDeltaTime) and would never
-            // spend the budget at all while the game is paused.
+            // On the main thread the deadline is fixed at creation. A worker-created race initializes
+            // it on the first PlayerLoop tick, because Unity clocks are main-thread APIs. Summing
+            // Time.deltaTime would under-count a hitch and would never spend the budget while paused.
             if (timeoutSeconds >= 0f && PlayerLoopHelper.IsMainThread)
             {
                 promise.timeoutDeadline = NextTaskClock.Now(timeoutType) + timeoutSeconds;

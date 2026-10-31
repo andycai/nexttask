@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Generic;
 
 namespace UnityEngine
 {
@@ -220,11 +221,17 @@ namespace UnityEngine
 
 namespace UnityEngine.Networking
 {
+    public sealed class DownloadHandler { public string text; }
+
     public class UnityWebRequest : Object
     {
         public string error;
+        public long responseCode;
+        public string url;
+        public DownloadHandler downloadHandler;
         public bool isError => !string.IsNullOrEmpty(error);
         public bool aborted;
+        public Dictionary<string, string> GetResponseHeaders() => null;
         public void Abort()
         {
             aborted = true;

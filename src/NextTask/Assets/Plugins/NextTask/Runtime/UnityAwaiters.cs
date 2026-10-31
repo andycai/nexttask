@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -15,12 +16,20 @@ namespace Next.Tasks
     {
         public UnityWebRequest UnityWebRequest { get; }
         public string Error { get; }
+        public long ResponseCode { get; }
+        public string Url { get; }
+        public Dictionary<string, string> ResponseHeaders { get; }
+        public string Text { get; }
 
         public UnityWebRequestException(UnityWebRequest unityWebRequest)
             : base(unityWebRequest?.error ?? "UnityWebRequest failed")
         {
             UnityWebRequest = unityWebRequest;
             Error = unityWebRequest?.error;
+            ResponseCode = unityWebRequest?.responseCode ?? 0;
+            Url = unityWebRequest?.url;
+            ResponseHeaders = unityWebRequest?.GetResponseHeaders();
+            Text = unityWebRequest?.downloadHandler?.text;
         }
     }
 

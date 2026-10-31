@@ -385,6 +385,16 @@ static partial class Tests
             HostLoop.Pump(2);
         }
 
+        // 31e. Creating a timeout on a worker must not read Unity clocks on that worker.
+        {
+            var task = System.Threading.Tasks.Task.Run(() =>
+                NextTask.DelayFrame(3).Timeout(TimeSpan.FromSeconds(1))).GetAwaiter().GetResult();
+            HostLoop.Pump(4);
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"a worker-created Timeout initializes on the player loop (got {task.Status})");
+            task.GetAwaiter().GetResult();
+        }
+
         return failures;
     }
 
