@@ -417,7 +417,17 @@ static partial class Tests
             var after = TaskTracker.Count;
             var pooled = TaskPool.PooledCount;
             var ok = after == baseline && pooled > beforePool;
-            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  raceuninit: tracker={after} baseline={baseline} pooled={pooled} before={beforePool}");
+
+            var loop = UnityEngine.LowLevel.PlayerLoop.GetCurrentPlayerLoop();
+            PlayerLoopHelper.Initialize(ref loop);
+            var recovered = AutoResetNextTaskCompletionSource<int>.Create();
+            var recoveredTask = new NextTask<int>(recovered, recovered.Version)
+                .Timeout(TimeSpan.FromSeconds(1));
+            recovered.TrySetResult(7);
+            HostLoop.Pump(2);
+            var value = recoveredTask.GetAwaiter().GetResult();
+            ok &= value == 7 && TaskTracker.Count == baseline;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  raceuninit: tracker={after} baseline={baseline} pooled={pooled} before={beforePool} recovered={value}");
             return ok ? 0 : 1;
         }
         finally
