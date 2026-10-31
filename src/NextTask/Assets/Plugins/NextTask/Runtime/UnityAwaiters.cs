@@ -10,6 +10,20 @@ using UnityEngine.Networking;
 
 namespace Next.Tasks
 {
+    /// <summary>Raised when a UnityWebRequest completes with an error.</summary>
+    public sealed class UnityWebRequestException : Exception
+    {
+        public UnityWebRequest UnityWebRequest { get; }
+        public string Error { get; }
+
+        public UnityWebRequestException(UnityWebRequest unityWebRequest)
+            : base(unityWebRequest?.error ?? "UnityWebRequest failed")
+        {
+            UnityWebRequest = unityWebRequest;
+            Error = unityWebRequest?.error;
+        }
+    }
+
     // Zero-allocation reusable continuation bridge for .completed style event subscription.
     internal sealed class PooledDelegate<T> : ITaskPoolNode<PooledDelegate<T>>
     {
@@ -222,6 +236,10 @@ namespace Next.Tasks
                 }
                 var webRequest = asyncOperation.webRequest;
                 asyncOperation = null;
+                if (webRequest != null && webRequest.isError)
+                {
+                    throw new UnityWebRequestException(webRequest);
+                }
                 return webRequest;
             }
 
@@ -777,7 +795,14 @@ namespace Next.Tasks
             => CreateRace(operation, cancellationToken, timing, out token);
 
         protected override UnityEngine.Networking.UnityWebRequest Extract(AsyncOperation operation)
-            => ((UnityWebRequestAsyncOperation)operation).webRequest;
+        {
+            var request = ((UnityWebRequestAsyncOperation)operation).webRequest;
+            if (request != null && request.isError)
+            {
+                throw new UnityWebRequestException(request);
+            }
+            return request;
+        }
 
         // A canceled request would otherwise keep transferring with nobody holding it: abort stops
         // the network work instead of just detaching from it.

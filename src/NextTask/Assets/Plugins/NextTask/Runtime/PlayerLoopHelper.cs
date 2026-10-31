@@ -275,9 +275,9 @@ namespace Next.Tasks
 
     public static class PlayerLoopHelper
     {
-        public static int MainThreadId => mainThreadId;
+        public static int MainThreadId => Volatile.Read(ref mainThreadId);
 
-        public static bool IsMainThread => Thread.CurrentThread.ManagedThreadId == mainThreadId;
+        public static bool IsMainThread => Thread.CurrentThread.ManagedThreadId == Volatile.Read(ref mainThreadId);
 
         /// <summary>
         /// Collect per-timing run counters. Off by default: when disabled the hot path pays only a
@@ -310,7 +310,7 @@ namespace Next.Tasks
         /// <summary>Snapshot of the statistics for every injected timing.</summary>
         public static TimingStatistics[] GetStatistics()
         {
-            var snapshot = runners;
+            var snapshot = Volatile.Read(ref runners);
             if (snapshot == null) return Array.Empty<TimingStatistics>();
 
             var result = new TimingStatistics[snapshot.Length];
@@ -428,15 +428,16 @@ namespace Next.Tasks
         static void OnPlayModeStateChanged(PlayModeStateChange state)
         {
             if (state != PlayModeStateChange.EnteredEditMode && state != PlayModeStateChange.ExitingEditMode) return;
-            if (runners == null) return;
+            var snapshot = Volatile.Read(ref runners);
+            if (snapshot == null) return;
 
             // Run what is still queued, then drop the rest: these tasks belong to the editor session
             // that is ending and must not leak into the next one.
-            for (int i = 0; i < runners.Length; i++)
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                if (runners[i] == null) continue;
-                runners[i].Run();
-                runners[i].Clear();
+                if (snapshot[i] == null) continue;
+                snapshot[i].Run();
+                snapshot[i].Clear();
             }
         }
 
@@ -537,9 +538,9 @@ namespace Next.Tasks
         {
             // Initialize is public API (and the only entry point when the runtime callback never
             // fires, e.g. host tests), so the main thread must be recorded here too.
-            if (mainThreadId == 0)
+            if (Volatile.Read(ref mainThreadId) == 0)
             {
-                mainThreadId = Thread.CurrentThread.ManagedThreadId;
+                Interlocked.CompareExchange(ref mainThreadId, Thread.CurrentThread.ManagedThreadId, 0);
             }
 
             // Resolve every header BEFORE touching `runners`. Inserting used to create a runner per
@@ -562,7 +563,7 @@ namespace Next.Tasks
             // non-null while no loop pumps them: AddAction would then accept work into a detached queue
             // and the task would hang with no error — the failure this whole area exists to prevent.
             // Seeding from the current array keeps every queued item in its runner across re-injection.
-            var target = runners ?? new PlayerLoopRunner[4];
+            var target = Volatile.Read(ref runners) ?? new PlayerLoopRunner[4];
 
             // Update (runner first: runs before user Update scripts)
             InsertLoop(copyList, updateIndex, true,
@@ -585,7 +586,7 @@ namespace Next.Tasks
 
             // Only now is the library's state allowed to claim it owns a loop. `target` is either the
             // same array (normal re-injection) or a fresh one that became visible at this instant.
-            runners = target;
+            Volatile.Write(ref runners, target);
         }
 
         static readonly Type[] RunnerTypes =
@@ -607,7 +608,7 @@ namespace Next.Tasks
         {
             get
             {
-                if (runners == null) return false;
+                if (Volatile.Read(ref runners) == null) return false;
                 var loop = PlayerLoop.GetCurrentPlayerLoop();
                 for (int i = 0; i < RunnerTypes.Length; i++)
                 {
@@ -689,7 +690,7 @@ namespace Next.Tasks
 
         public static void AddAction(PlayerLoopTiming timing, IPlayerLoopItem action)
         {
-            var snapshot = runners;
+            var snapshot = Volatile.Read(ref runners);
             if (snapshot == null)
             {
                 ThrowNotInitialized();
@@ -705,7 +706,7 @@ namespace Next.Tasks
         /// <summary>Test hook: model a runner teardown (play-mode exit) without touching the engine loop.</summary>
         internal static int ClearTiming(PlayerLoopTiming timing)
         {
-            var snapshot = runners;
+            var snapshot = Volatile.Read(ref runners);
             if (snapshot == null) return 0;
             var runner = snapshot[(int)timing];
             return runner == null ? 0 : runner.Clear();

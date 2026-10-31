@@ -491,6 +491,19 @@ static partial class Tests
             Check(task.GetAwaiter().GetResult() == request, "the web request awaiter returns the request");
         }
 
+        // A completed request with an error must fault instead of masquerading as success.
+        {
+            var request = new UnityEngine.Networking.UnityWebRequest { error = "HTTP 500" };
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var task = op.WithCancellation(CancellationToken.None);
+            op.Complete();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Faulted, "an errored web request faults the cancellation bridge");
+            Exception caught = null;
+            try { task.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is UnityWebRequestException, "an errored web request exposes UnityWebRequestException");
+        }
+
         // 38. ResourceRequest passes the loaded asset through.
         {
             var asset = new UnityEngine.Object();

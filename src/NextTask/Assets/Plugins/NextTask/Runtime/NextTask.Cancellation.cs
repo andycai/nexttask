@@ -136,6 +136,7 @@ namespace Next.Tasks
         protected float timeoutSeconds = -1f; // < 0 == no deadline
         protected double timeoutDeadline;
         protected DelayType timeoutType;
+        bool timeoutDeadlineInitialized;
 
         protected static TSelf RentRace()
         {
@@ -146,6 +147,7 @@ namespace Next.Tasks
             result.timeoutSeconds = -1f;
             result.timeoutDeadline = 0d;
             result.timeoutType = DelayType.Realtime;
+            result.timeoutDeadlineInitialized = false;
             return result;
         }
 
@@ -168,9 +170,10 @@ namespace Next.Tasks
             // The deadline is fixed at creation on the chosen clock. Summing Time.deltaTime instead
             // would under-count a hitch (Unity clamps deltaTime to maximumDeltaTime) and would never
             // spend the budget at all while the game is paused.
-            if (timeoutSeconds >= 0f)
+            if (timeoutSeconds >= 0f && PlayerLoopHelper.IsMainThread)
             {
                 promise.timeoutDeadline = NextTaskClock.Now(timeoutType) + timeoutSeconds;
+                promise.timeoutDeadlineInitialized = true;
             }
 
             // An inner that is already finished completes the race right here. Scheduling it for the
@@ -229,6 +232,15 @@ namespace Next.Tasks
                     FinishFromInner();
                     return false;
                 }
+            }
+
+            // Unity clocks may only be read on the main thread. A race created from a worker starts
+            // its timeout budget on the first PlayerLoop tick instead. This stays after the result
+            // check so a completed inner can still win without touching Unity from a worker.
+            if (timeoutSeconds >= 0f && !timeoutDeadlineInitialized)
+            {
+                timeoutDeadline = NextTaskClock.Now(timeoutType) + timeoutSeconds;
+                timeoutDeadlineInitialized = true;
             }
 
             // 2. deadline on the configured clock (Realtime by default: a guard that stops ticking
@@ -293,6 +305,7 @@ namespace Next.Tasks
             timeoutSeconds = -1f;
             timeoutDeadline = 0d;
             timeoutType = DelayType.Realtime;
+            timeoutDeadlineInitialized = false;
             // Cleared for the same reason RaceToken is on the Unity promises: a rented instance must
             // never inherit the previous tenant's token.
             cancellationToken = default;
