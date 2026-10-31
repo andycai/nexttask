@@ -506,7 +506,7 @@ await FadeOutAsync();
 await new WaitUntil(() => Input.anyKeyDown);
 ```
 
-注意：`await UnityWebRequest` 不会自动把 HTTP 错误抛成异常。它只等待操作完成；请检查 `result.result`、`result.error` 或 `responseCode`。
+`await UnityWebRequest` 在请求完成且 `isError` 为真时抛出 `UnityWebRequestException`。异常保留原始请求、错误文本、响应码、URL、响应头和下载文本；成功请求仍返回原始 `UnityWebRequest`。
 
 ### 6.2 协程 `yield` 的语义
 

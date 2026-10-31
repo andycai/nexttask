@@ -212,6 +212,23 @@ static partial class Tests
         return failures;
     }
 
+    static int RunUnobservedQueueBound()
+    {
+        var before = NextTaskScheduler.DroppedUnobservedCount;
+        for (var i = 0; i < 1100; i++)
+        {
+            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("queue bound"));
+        }
+        Check(NextTaskScheduler.PendingUnobservedCount == 1024,
+            $"unobserved queue keeps a bounded oldest prefix (got {NextTaskScheduler.PendingUnobservedCount})");
+        Check(NextTaskScheduler.DroppedUnobservedCount - before == 76,
+            $"unobserved queue reports overflow (got {NextTaskScheduler.DroppedUnobservedCount - before})");
+        HostLoop.Pump(4);
+        Check(NextTaskScheduler.PendingUnobservedCount == 0,
+            $"unobserved queue drains after the loop returns (got {NextTaskScheduler.PendingUnobservedCount})");
+        return failures;
+    }
+
     // 92. PooledDelegate retains one delegate per subscription; the retention has to be visible to
     //     TaskPool.PooledCount and reachable by ClearAll, like every other pooled node.
     static int RunPooledDelegateOwnership()

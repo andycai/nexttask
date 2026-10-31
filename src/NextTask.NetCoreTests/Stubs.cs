@@ -221,7 +221,8 @@ namespace UnityEngine
 
 namespace UnityEngine.Networking
 {
-    public sealed class DownloadHandler { public string text; }
+    public class DownloadHandler { public string text; }
+    public sealed class DownloadHandlerBuffer : DownloadHandler { }
 
     public class UnityWebRequest : Object
     {

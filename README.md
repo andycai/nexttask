@@ -154,7 +154,7 @@ await op;
 var asset = await Resources.LoadAsync("Cube");   // ResourceRequest，GetResult 返回 asset
 var cube = Instantiate(asset);
 
-var web = await UnityWebRequest.Get(url).SendWebRequest(); // 返回 webRequest，检查 result/isError
+var web = await UnityWebRequest.Get(url).SendWebRequest(); // 成功返回 webRequest，错误抛 UnityWebRequestException
 
 await transform.MoveCoroutine();                 // IEnumerator / CustomYieldInstruction
 ```

@@ -37,6 +37,10 @@
 
 ### Fixed
 
+- `UnityWebRequest` awaiters now fault with `UnityWebRequestException` when a request completes with
+  `isError`, matching UniTask's awaiter behavior. The exception retains the request and basic response
+  diagnostics; successful requests keep returning the original request.
+
 - Time-based waits compared nothing: they summed `Time.deltaTime` per tick. Unity clamps that delta to
   `Time.maximumDeltaTime` (0.333s), so a 5s stall advanced a 2s `Timeout` by 0.333s and the wait finished
   late by however long the stall lasted — and a paused game never spent the budget at all. `Delay` and

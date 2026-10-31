@@ -29,7 +29,14 @@ namespace Next.Tasks
             ResponseCode = unityWebRequest?.responseCode ?? 0;
             Url = unityWebRequest?.url;
             ResponseHeaders = unityWebRequest?.GetResponseHeaders();
-            Text = unityWebRequest?.downloadHandler?.text;
+            try
+            {
+                Text = unityWebRequest?.downloadHandler is DownloadHandlerBuffer buffer ? buffer.text : null;
+            }
+            catch
+            {
+                Text = null;
+            }
         }
     }
 

@@ -647,6 +647,7 @@ static partial class Tests
         RunLoopContracts();
         RunLoserDiagnostics();
         RunUnobservedHandlerFaults();
+        RunUnobservedQueueBound();
         RunPooledDelegateOwnership();
         RunThreading();
         RunCompletionSource();
