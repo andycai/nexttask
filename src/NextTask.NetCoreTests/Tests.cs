@@ -559,6 +559,14 @@ static partial class Tests
             TaskPool.SetMaxPoolSize(defaultMax);
         }
 
+        // Public handle and timing inputs fail explicitly instead of surfacing null/index errors later.
+        {
+            try { _ = new NextTask(null, 0); Check(false, "null task source is rejected"); }
+            catch (ArgumentNullException) { Check(true, "null task source is rejected"); }
+            try { _ = new NextTask<int>(null, 0); Check(false, "null typed task source is rejected"); }
+            catch (ArgumentNullException) { Check(true, "null typed task source is rejected"); }
+        }
+
         // 19. Manual source completed from another thread: no corruption of a later rent.
         {
             MarkTrackerBaseline();
