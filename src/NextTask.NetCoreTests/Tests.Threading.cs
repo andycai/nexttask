@@ -207,12 +207,18 @@ static partial class Tests
             Check(fault is ApplicationException && fault.Message == "task boom",
                 $"threading: the Task exception propagates unchanged (got {fault?.GetType().Name})");
 
+            using var cancellation = new CancellationTokenSource();
             var tcs = new TaskCompletionSource<int>();
-            tcs.SetCanceled();
+            tcs.TrySetCanceled(cancellation.Token);
             var canceled = tcs.Task.AsNextTask();
             Check(PumpUntil(() => canceled.Status != NextTaskStatus.Pending), "threading: the cancelled bridge completes");
             Check(canceled.Status == NextTaskStatus.Canceled, $"threading: a cancelled Task bridges as Canceled (got {canceled.Status})");
-            try { canceled.GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+            try { canceled.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException ex)
+            {
+                Check(ex.CancellationToken == cancellation.Token,
+                    "threading: cancelled Task preserves its cancellation token");
+            }
             CheckTrackerDrained("threading: faulted/cancelled bridges drain");
         }
 

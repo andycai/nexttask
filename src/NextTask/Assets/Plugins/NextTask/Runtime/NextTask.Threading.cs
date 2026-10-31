@@ -270,7 +270,13 @@ namespace Next.Tasks
             source = null;
             pool.TryPush(this);
 
-            if (t.IsCanceled) s.TrySetCanceled();
+            if (t.IsCanceled)
+            {
+                var cancellationToken = default(CancellationToken);
+                try { t.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException ex) { cancellationToken = ex.CancellationToken; }
+                s.TrySetCanceled(cancellationToken);
+            }
             else if (t.IsFaulted) s.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("Task faulted."));
             else s.TrySetResult(AsyncUnit.Default);
         }
@@ -342,7 +348,13 @@ namespace Next.Tasks
             source = null;
             pool.TryPush(this);
 
-            if (t.IsCanceled) s.TrySetCanceled();
+            if (t.IsCanceled)
+            {
+                var cancellationToken = default(CancellationToken);
+                try { t.GetAwaiter().GetResult(); }
+                catch (OperationCanceledException ex) { cancellationToken = ex.CancellationToken; }
+                s.TrySetCanceled(cancellationToken);
+            }
             else if (t.IsFaulted) s.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("Task faulted."));
             else s.TrySetResult(t.Result);
         }
