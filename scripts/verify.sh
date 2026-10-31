@@ -32,6 +32,10 @@ echo "==> loop-repair probe (separate process: no runner state may survive a rej
 dotnet run -c Release --project "$HOST_PROJECT" -- looprepair
 
 echo
+echo "==> race-uninitialized probe (separate process: failed Timeout returns its rented promise)"
+dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING -- raceuninit
+
+echo
 echo "==> host tests with NEXTTASK_TASK_TRACKING defined (tracker assertions are real here)"
 dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING
 

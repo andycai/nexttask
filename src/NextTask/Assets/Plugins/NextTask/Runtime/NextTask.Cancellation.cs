@@ -180,7 +180,19 @@ namespace Next.Tasks
             // next tick would hand the caller a Pending wrapper for a result it can already have.
             if (innerStatus == NextTaskStatus.Pending)
             {
-                PlayerLoopHelper.AddAction(timing, promise);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, promise);
+                }
+                catch
+                {
+                    // AddAction validates loop ownership after the promise is rented and tracked.
+                    // Return the untouched pending promise before surfacing the initialization error;
+                    // otherwise a failed Timeout/WithCancellation leaks one tracker entry and one
+                    // pooled object on every call made before PlayerLoopHelper.Initialize.
+                    promise.ReturnToPool(promise.core.Version);
+                    throw;
+                }
             }
             else
             {

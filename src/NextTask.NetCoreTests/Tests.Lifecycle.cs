@@ -395,4 +395,35 @@ static partial class Tests
             return 1;
         }
     }
+
+    /// <summary>Ensures a race promise rented before loop validation is returned on AddAction failure.</summary>
+    internal static int RunRaceUninitializedProbe()
+    {
+#if NEXTTASK_TASK_TRACKING
+        TaskTracker.Enabled = true;
+        TaskTracker.Clear();
+#endif
+        var inner = AutoResetNextTaskCompletionSource<int>.Create();
+        var baseline = TaskTracker.Count;
+        var beforePool = TaskPool.PooledCount;
+        try
+        {
+            new NextTask<int>(inner, inner.Version).Timeout(TimeSpan.FromSeconds(1));
+            Console.WriteLine("FAIL  raceuninit: Timeout returned before Initialize");
+            return 1;
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("not initialized"))
+        {
+            var after = TaskTracker.Count;
+            var pooled = TaskPool.PooledCount;
+            var ok = after == baseline && pooled > beforePool;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  raceuninit: tracker={after} baseline={baseline} pooled={pooled} before={beforePool}");
+            return ok ? 0 : 1;
+        }
+        finally
+        {
+            inner.TrySetResult(1);
+            new NextTask<int>(inner, inner.Version).GetAwaiter().GetResult();
+        }
+    }
 }
