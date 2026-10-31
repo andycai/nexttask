@@ -508,6 +508,9 @@ await new WaitUntil(() => Input.anyKeyDown);
 
 `await UnityWebRequest` 在请求完成且 `isError` 为真时抛出 `UnityWebRequestException`。异常保留原始请求、错误文本、响应码、URL、响应头；只有 `DownloadHandlerBuffer` 会提供 `Text`。成功请求仍返回原始 `UnityWebRequest`。
 
+未观察异常在 PlayerLoop 尚不可用时最多保留最早 1024 条；新异常会被丢弃并累计到
+`NextTaskScheduler.DroppedUnobservedCount`，PlayerLoop 恢复后再按顺序发布。
+
 ### 6.2 协程 `yield` 的语义
 
 `await IEnumerator` 不是“每帧调用一次 `MoveNext` 并忽略 `Current`”。桥接按 Unity 的协程语义驱动：
@@ -1407,6 +1410,7 @@ public static class NextTaskDiagnostics
 | `INextTaskSource` | `GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, int)`、`GetResult(int)` |
 | `INextTaskSource<T>` | `new T GetResult(int)` |
 | `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount`、`DroppedUnobservedCount`、`LoserFaultPolicy`、`LoserFaultCount`、`LoserCancellationCount`、`LastLoserFaultType`、`ResetLoserCounters()` |
+| `UnityWebRequestException` | `UnityWebRequest`、`Error`、`ResponseCode`、`Url`、`ResponseHeaders`、`Text`（仅 `DownloadHandlerBuffer`） |
 | `LoserFaultPolicy` | `Ignore`（默认）、`Count`、`Publish` |
 | `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out int)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(int)`、`NextNode` |
 | `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |

@@ -35,6 +35,10 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 
 ## 语义差异
 
+`UnityWebRequest` awaiter 在 `isError` 为真时抛出 `UnityWebRequestException`。与 UniTask 的诊断字段相比，
+NextTask 提供请求、错误、响应码、URL、响应头以及（仅 `DownloadHandlerBuffer`）的 `Text`；不提供
+`Result`、`IsNetworkError` 或 `IsHttpError` 属性，迁移代码如需这些分类应继续读取原始请求。
+
 **0. `IEnumerator.WithCancellation(ct)` 会接管枚举器。** 取消时它调用 `Dispose()`（等价于 Unity 的
 `StopCoroutine` 习惯），因此不要把这个枚举器同时交给别处驱动，也不要在取消后再自己 `MoveNext`。
 `finally` 保证只对**编译器生成**的状态机成立——手写 `IEnumerator` 实现 `IDisposable` 与否不由你控制，
