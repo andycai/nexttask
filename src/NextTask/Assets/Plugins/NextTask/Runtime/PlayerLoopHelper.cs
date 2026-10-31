@@ -695,6 +695,7 @@ namespace Next.Tasks
 
         public static void AddAction(PlayerLoopTiming timing, IPlayerLoopItem action)
         {
+            if ((int)timing < 0 || (int)timing >= 4) throw new ArgumentOutOfRangeException(nameof(timing));
             var snapshot = Volatile.Read(ref runners);
             if (snapshot == null)
             {

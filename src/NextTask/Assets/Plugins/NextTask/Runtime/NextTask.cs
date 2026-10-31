@@ -19,6 +19,7 @@ namespace Next.Tasks
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public NextTask(INextTaskSource source, int token)
         {
+            if (source == null) throw new ArgumentNullException(nameof(source));
             this.source = source;
             this.token = token;
         }
@@ -285,6 +286,7 @@ namespace Next.Tasks
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public NextTask(INextTaskSource<T> source, int token)
         {
+            if (source == null) throw new ArgumentNullException(nameof(source));
             this.source = source;
             this.token = token;
             this.result = default;
