@@ -784,7 +784,10 @@ namespace Next.Tasks
         public static void SetMaxPoolSize(int maxPoolSize)
         {
             if (maxPoolSize < 0) throw new ArgumentOutOfRangeException(nameof(maxPoolSize));
+            var previous = MaxPoolSize;
             MaxPoolSize = maxPoolSize;
+            // Lowering the cap must take effect for objects already retained, not only future returns.
+            if (maxPoolSize < previous) ClearAll();
         }
 
         public static int GetMaxPoolSize() => MaxPoolSize;

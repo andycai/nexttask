@@ -551,6 +551,9 @@ static partial class Tests
             Check(grown <= 2, $"pool retention respects the cap (grew {grown})");
             Check(TaskPool.PoolTypeCount > 0, "pool types register themselves for clearing");
 
+            TaskPool.SetMaxPoolSize(0);
+            Check(TaskPool.PooledCount == 0, "lowering pool cap drops already retained instances");
+
             TaskPool.ClearAll();
             Check(TaskPool.PooledCount == 0, "ClearAll drops retained instances");
             TaskPool.SetMaxPoolSize(defaultMax);
