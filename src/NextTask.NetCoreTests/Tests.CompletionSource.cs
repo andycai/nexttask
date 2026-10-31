@@ -128,6 +128,28 @@ static partial class Tests
                 "completion source: a rejected TrySetException leaves the source pending");
         }
 
+        // 6a. The pooled core must validate null before claiming completion. Otherwise the thrown
+        // ArgumentNullException leaves the rental permanently Pending and it cannot be returned.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var thrown = false;
+            try
+            {
+                source.TrySetException(null);
+            }
+            catch (ArgumentNullException)
+            {
+                thrown = true;
+            }
+            Check(thrown, "pooled source: TrySetException(null) throws");
+            Check(source.UnsafeGetStatus() == NextTaskStatus.Pending,
+                "pooled source: rejected TrySetException leaves source pending");
+            Check(source.TrySetResult(42),
+                "pooled source: rejected TrySetException does not claim completion");
+            Check(source.GetResult(source.Version) == 42,
+                "pooled source: result remains consumable after rejected exception");
+        }
+
         // 7. Cancellation with a token.
         {
             var source = new NextTaskCompletionSource<int>();

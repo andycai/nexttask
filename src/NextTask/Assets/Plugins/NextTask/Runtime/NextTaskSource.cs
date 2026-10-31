@@ -371,6 +371,7 @@ namespace Next.Tasks
         [DebuggerHidden]
         public bool TrySetException(Exception error)
         {
+            if (error == null) throw new ArgumentNullException(nameof(error));
             if (Interlocked.Increment(ref completedCount) == 1)
             {
                 hasUnhandledError = true;
