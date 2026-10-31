@@ -49,7 +49,7 @@ namespace Next.Tasks
     }
 
     // Pooled wrapper letting plain continuations ride the same runner as promises.
-    internal sealed class ContinuationAction : IPlayerLoopItem, ITaskPoolNode<ContinuationAction>
+    internal sealed class ContinuationAction : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<ContinuationAction>
     {
         static TaskPool<ContinuationAction> pool;
 
@@ -88,6 +88,10 @@ namespace Next.Tasks
             }
             return false;
         }
+
+        // Teardown must not strand a continuation-backed task in Pending. Execute the callback once
+        // on the teardown thread; MoveNext clears and returns this pooled wrapper before invoking it.
+        public void OnLoopDropped() => MoveNext();
     }
 
     // Main-thread work queue for a single PlayerLoopTiming. User code (MoveNext) never executes
