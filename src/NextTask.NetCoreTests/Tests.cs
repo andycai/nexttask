@@ -554,6 +554,25 @@ static partial class Tests
             TaskPool.SetMaxPoolSize(0);
             Check(TaskPool.PooledCount == 0, "lowering pool cap drops already retained instances");
 
+            // Concurrent returns must obey a zero cap as well; this is the memory-ceiling contract,
+            // not merely a single-threaded policy check.
+            var workers = new Thread[4];
+            for (var workerIndex = 0; workerIndex < workers.Length; workerIndex++)
+            {
+                workers[workerIndex] = new Thread(() =>
+                {
+                    for (var i = 0; i < 64; i++)
+                    {
+                        var source = AutoResetNextTaskCompletionSource<int>.Create();
+                        source.TrySetResult(i);
+                        new NextTask<int>(source, source.Version).GetAwaiter().GetResult();
+                    }
+                });
+                workers[workerIndex].Start();
+            }
+            foreach (var worker in workers) worker.Join();
+            Check(TaskPool.PooledCount == 0, "concurrent returns obey a zero pool cap");
+
             TaskPool.ClearAll();
             Check(TaskPool.PooledCount == 0, "ClearAll drops retained instances");
             TaskPool.SetMaxPoolSize(defaultMax);
