@@ -10,12 +10,17 @@
 | Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 25 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
+| WebGL IL2CPP | ⬜ | ⬜ | `./scripts/unity-build.sh WebGL`（Managed Stripping High） | **构建门已接入**；本机缺 WebGL 模块，未跑通 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
 | HybridCLR 热更 | ⬜ | ⬜ | 需热更工程 | 待验证 |
 
 「仅条件编译」的含义：`ENABLE_IL2CPP` 宏开启时，`AsyncNextTaskMethodBuilder` 的延迟归还路径
 能编译，并且在宿主运行时的行为与默认分支一致。这**不能**证明 IL2CPP 后端下同样成立——
 IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
+
+WebGL「构建门已接入」的含义：`unity-build.sh` 会切到 WebGL、使用 IL2CPP 与 Managed Stripping High
+打包一个包含 runtime 组件的最小场景，能抓编译、裁剪与链接失败。该命令成功前，上表编译/运行都保持未验证；即使成功，
+它也不启动浏览器 Player，因此运行时行为仍列为未验证。
 
 ## 已知语义边界
 
@@ -210,4 +215,5 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 ./scripts/verify.sh il2cpp     # 追加 ENABLE_IL2CPP 条件编译分支
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
+UNITY=/path/to/Unity ./scripts/unity-build.sh WebGL # WebGL IL2CPP + High stripping 打包门
 ```
