@@ -506,7 +506,7 @@ await FadeOutAsync();
 await new WaitUntil(() => Input.anyKeyDown);
 ```
 
-`await UnityWebRequest` 在请求完成且 `isError` 为真时抛出 `UnityWebRequestException`。异常保留原始请求、错误文本、响应码、URL、响应头和下载文本；成功请求仍返回原始 `UnityWebRequest`。
+`await UnityWebRequest` 在请求完成且 `isError` 为真时抛出 `UnityWebRequestException`。异常保留原始请求、错误文本、响应码、URL、响应头；只有 `DownloadHandlerBuffer` 会提供 `Text`。成功请求仍返回原始 `UnityWebRequest`。
 
 ### 6.2 协程 `yield` 的语义
 
@@ -1406,7 +1406,7 @@ public static class NextTaskDiagnostics
 | `AsyncUnit` | `Default` |
 | `INextTaskSource` | `GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(Action<object>, object, int)`、`GetResult(int)` |
 | `INextTaskSource<T>` | `new T GetResult(int)` |
-| `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount`、`LoserFaultPolicy`、`LoserFaultCount`、`LoserCancellationCount`、`LastLoserFaultType`、`ResetLoserCounters()` |
+| `NextTaskScheduler` | `UnobservedTaskException` 事件、`PropagateOperationCanceledException` 字段、`PendingUnobservedCount`、`DroppedUnobservedCount`、`LoserFaultPolicy`、`LoserFaultCount`、`LoserCancellationCount`、`LastLoserFaultType`、`ResetLoserCounters()` |
 | `LoserFaultPolicy` | `Ignore`（默认）、`Count`、`Publish` |
 | `AutoResetNextTaskCompletionSource<T>` | `Create()`、`CreateUnpooled()`、`CreateFromCanceled(CancellationToken, out int)`、`TrySetResult(T)`、`TrySetException(Exception)`、`TrySetCanceled(CancellationToken = default)`、`Version`、`GetStatus(int)`、`UnsafeGetStatus()`、`OnCompleted(...)`、`GetResult(int)`、`NextNode` |
 | `TaskPool` | `SetMaxPoolSize(int)`、`GetMaxPoolSize()`、`PooledCount`、`PoolTypeCount`、`ClearAll()` |

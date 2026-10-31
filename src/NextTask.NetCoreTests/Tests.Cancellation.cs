@@ -514,6 +514,16 @@ static partial class Tests
             Check(caught is UnityWebRequestException, "an errored web request exposes UnityWebRequestException");
         }
 
+        {
+            var request = new UnityEngine.Networking.UnityWebRequest { error = "HTTP 500" };
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var awaiter = op.GetAwaiter();
+            op.Complete();
+            Exception caught = null;
+            try { awaiter.GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is UnityWebRequestException, "the ordinary web request awaiter faults on isError");
+        }
+
         // 38. ResourceRequest passes the loaded asset through.
         {
             var asset = new UnityEngine.Object();

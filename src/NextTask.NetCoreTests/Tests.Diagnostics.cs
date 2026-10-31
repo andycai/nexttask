@@ -215,9 +215,14 @@ static partial class Tests
     static int RunUnobservedQueueBound()
     {
         var before = NextTaskScheduler.DroppedUnobservedCount;
+        var observed = new System.Collections.Generic.List<Exception>();
+        Action<Exception> record = ex => observed.Add(ex);
+        NextTaskScheduler.UnobservedTaskException += record;
+        try
+        {
         for (var i = 0; i < 1100; i++)
         {
-            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("queue bound"));
+            NextTaskScheduler.PublishUnobservedForTest(new ApplicationException("queue-" + i));
         }
         Check(NextTaskScheduler.PendingUnobservedCount == 1024,
             $"unobserved queue keeps a bounded oldest prefix (got {NextTaskScheduler.PendingUnobservedCount})");
@@ -226,6 +231,13 @@ static partial class Tests
         HostLoop.Pump(4);
         Check(NextTaskScheduler.PendingUnobservedCount == 0,
             $"unobserved queue drains after the loop returns (got {NextTaskScheduler.PendingUnobservedCount})");
+        Check(observed.Count == 1024 && observed[0].Message == "queue-0" && observed[1023].Message == "queue-1023",
+            $"unobserved queue retains the oldest entries (got {observed.Count})");
+        }
+        finally
+        {
+            NextTaskScheduler.UnobservedTaskException -= record;
+        }
         return failures;
     }
 
