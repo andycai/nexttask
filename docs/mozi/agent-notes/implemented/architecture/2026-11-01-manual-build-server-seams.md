@@ -64,6 +64,12 @@ Status: implemented
   钉住语义；`scripts/ci.sh` 每趟跑 `full`，因此"手动构建能编译且行为正确"不再是口头声明。
   代价表（`dotnet run --project src/NextTask.ServerTests -- bench`）另有一条硬预算：100k `await Yield()` 必须 0 B，
   超了进程非零退出。
+- 试用（`src/NextTask.ServerSample`）反过来改了 API 一处：`NextTaskLog` 的写入口从 internal 变 public
+  （`NextTaskLog.Error(Exception)`）。理由与 `Sink` 对称——既然允许替换接收方，就必须允许调用方把**自己**捕获的
+  异常送进同一条通道；否则服务端只能自己 `Console.Error.WriteLine`，两条日志路径。同类修正不需要新决策，
+  因此写进本条而不是新开一条。
+- 试用暴露的不是缺陷，而是必须写进文档的用法约束：`await Delay(period)` 当周期会累积漂移（200 ms 周期实测
+  14 次后迟 113~118 ms），按 deadline 排才稳定（迟 1~9 ms）。已写入 `docs/COMPATIBILITY.md`。
 - 与 [PlayerLoop 安装状态是租约，不是一次性初始化](2026-10-25-player-loop-ownership.md) 的关系：那条讲
   "外部把 loop 换掉后不能假装还在工作"，只在 Unity 构建成立；手动构建没有外部树，`IsInstalled` 退化成
   "数组已发布"。两者共用 `Initialize`/`EnsureInstalled` 的入口形状，但失效模式不同，不合并。

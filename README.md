@@ -76,13 +76,15 @@ Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Prese
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
-手动构建（无 UnityEngine，显式 `Pump()`）的行为测试与代价表：`src/NextTask.ServerTests`。
+手动构建（无 UnityEngine，显式 `Pump()`）的行为测试与代价表：`src/NextTask.ServerTests`；
+按真实服务端形状写的试用样板（会话、跨线程 I/O、超时、断线取消、周期任务）：`src/NextTask.ServerSample`。
 
 ```bash
 ./scripts/verify.sh            # 宿主测试
 ./scripts/verify.sh il2cpp     # 宿主测试（含 tracker 真断言一趟）+ ENABLE_IL2CPP 条件编译分支
 ./scripts/server-tests.sh      # 手动构建（服务端）：无 UnityEngine、确定性时钟、分配预算
-./scripts/server-tests.sh full # 追加 tracker 真断言一趟
+./scripts/server-tests.sh full # 追加 tracker 真断言一趟 + 试用样板（会话/超时/取消/周期任务）
+dotnet run -c Release --project src/NextTask.ServerSample -- 3 200   # 只跑试用样板
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```

@@ -28,6 +28,11 @@
 - [2026-10-25｜缺陷] **阶段标记要对相位，取消不能依赖它：** `WaitForFixedUpdate` 在 Update 轮询按帧率跑、丢步；直接迁到 Fixed runner 又让取消依赖物理步 -> 池化固定步节点驱动、promise 留 Update 看门狗 ｜ 执行者: test
 
 - [2026-10-30｜缺陷] **被既有测试否决的快路径不要凭「这次不一样」重加：** 给 `WithCancellation` 加「token 不可取消 / 源已完成就返回 this」的短路，3 个既有用例立刻变红——它们记录的正是这三种短路为什么被移除（结果优先、放弃由 wrapper 承担、每次 race 独占消费；返回 `this` 让两个 wrapper 变成同一个任务，双双成功） -> 动一个已有语义点之前先跑它现有的用例并读用例注释，红了的断言优先于我的推理 ｜ 执行者: test
+- [2026-11-01｜缺陷] **`await Delay(period)` 当周期会累积漂移：** 样板里 200 ms 周期在 16 ms tick 上跑 14 次后
+  迟了 113~118 ms（每次 resume 都可能晚半帧，误差累加）；换成 `WaitUntil(() => clock >= next)` 按绝对 deadline
+  排，同一轮只迟 1~9 ms -> 周期任务一律按 deadline 排，`Delay` 只用于一次性等待 ｜ 执行者: test
+- [2026-11-01｜更优做法] **别把「桥接 BCL」的分配算到库头上：** 实测 await+resume 是 `NextTask.Yield` 0 B、
+  `NextTask.Delay` 0 B、`Task.Delay().AsNextTask()` 168 B/op -> 评估分配时先分清是库的机制还是被 bridge 的 Task ｜ 执行者: doc
 - [2026-11-01｜更优做法] **服务端/无引擎构建用一个编译期符号开接缝，不 fork 源码：** 三处 Unity 依赖
   （注入驱动、时钟、日志）若各抽一层接口，会在 Unity 热路径上加间接层；用 `NEXTTASK_NETCORE` +
   `NextTaskClock.Provider` 一个 `Func` 接缝，Unity 侧热路径一行不变，服务端侧拿到可替换时钟 ->

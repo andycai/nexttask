@@ -34,6 +34,7 @@ ExposedObj/
 !src/NextTask.NetCoreTests/*.csproj
 !src/NextTask.NetCore/*.csproj
 !src/NextTask.ServerTests/*.csproj
+!src/NextTask.ServerSample/*.csproj
 
 # Unity-generated meta sidecars for files that are themselves ignored
 *.pidb.meta

@@ -234,6 +234,18 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
   `CancellationTokenExtensions.GetCancellationTokenOnDestroy` 在手动构建里被排除——没有引擎对象可等。
   需要它们就说明你在 Unity 里，应该用默认构建。
 
+#### 试用样板实测（`src/NextTask.ServerSample`，200 会话 / 3 s / 16 ms tick）
+
+样板走的是真实形状：跨线程 I/O 完成、`Timeout`、断线取消、`WhenAll` 扇出、广播、周期任务、处理器抛异常。
+四条结论都是这一轮跑出来的，`./scripts/server-tests.sh sample` 可复跑：
+
+| 观察 | 数字 | 含义 |
+| --- | --- | --- |
+| 一次 off-thread 完成的代价 | hop p50 13~19 ms（一 tick = 16 ms） | 每次「后端完成 → 世界线程继续」最少花一帧；这是世界线程模型的固有成本，不是库的开销 |
+| 周期任务用 `await Delay(period)` | 200 ms 周期跑 14 次后迟 113~118 ms（约半 tick/周期，累积） | **不要用 resume 时间当周期**；按绝对 deadline 排（`WaitUntil(() => clock >= next)`），同一轮只迟 1~9 ms |
+| 分配来自哪里 | `NextTask.Yield` / `NextTask.Delay` 的 await+resume：**0 B/op**；`Task.Delay().AsNextTask()`：**168 B/op** | 桥接 BCL 才是每请求分配的来源（Task + 定时器）。库自己的机制不分配 |
+| 吞吐上限 | 200/600/2000 会话 → 774/2326/7800 req/s；2000 会话时 pump p99 22.8 ms > 16 ms tick，开始 gen0 | 世界线程饱和点由你的处理器工作量决定；pump p99 超过 tick 就是该分片或降频的信号 |
+
 ## 如何复跑全部验证
 
 ```bash

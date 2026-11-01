@@ -28,7 +28,8 @@ namespace Next.Tasks
             set => System.Threading.Volatile.Write(ref sink, value);
         }
 
-        internal static void Exception(Exception exception)
+        /// <summary>Report a failure through the configured sink (or the platform default).</summary>
+        public static void Error(Exception exception)
         {
             if (exception == null) return;
 

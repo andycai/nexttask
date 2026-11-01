@@ -25,6 +25,12 @@ echo "==> manual build: benchmark self-check (zero-allocation budget, exit code 
 dotnet run -c Release --project "$PROJECT" -- bench > /dev/null
 echo "bench self-check passed"
 
+if [[ "${1:-}" == "sample" || "${1:-}" == "full" ]]; then
+  echo
+  echo "==> manual build: trial server (200 sessions, 3 s) - world-thread, hop, ticker, allocation checks"
+  dotnet run -c Release --project src/NextTask.ServerSample -- 3 200
+fi
+
 if [[ "${1:-}" == "full" ]]; then
   echo
   echo "==> manual build: behavior suite with NEXTTASK_TASK_TRACKING (tracker assertions are real here)"

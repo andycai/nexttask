@@ -355,7 +355,7 @@ namespace Next.Tasks
             Volatile.Write(ref lastLoopItemFailureItem, name);
             try
             {
-                NextTaskLog.Exception(
+                NextTaskLog.Error(
                     new InvalidOperationException("NextTask: a loop item threw and was dropped: " + name, exception));
             }
             catch
@@ -415,7 +415,7 @@ namespace Next.Tasks
             }
             catch (Exception ex)
             {
-                NextTaskLog.Exception(ex);
+                NextTaskLog.Error(ex);
             }
         }
 #endif // !NEXTTASK_NETCORE
