@@ -29,8 +29,11 @@ ExposedObj/
 *.opendb
 *.VC.db
 
-# The host test project's csproj is hand-written and must stay version controlled
+# Hand-written project files must stay version controlled: the host test project, the Unity-free
+# library target, and the manual-build (server) test harness.
 !src/NextTask.NetCoreTests/*.csproj
+!src/NextTask.NetCore/*.csproj
+!src/NextTask.ServerTests/*.csproj
 
 # Unity-generated meta sidecars for files that are themselves ignored
 *.pidb.meta

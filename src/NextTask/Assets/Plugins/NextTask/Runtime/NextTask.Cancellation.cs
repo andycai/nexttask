@@ -2,7 +2,9 @@
 
 using System;
 using System.Threading;
+#if !NEXTTASK_NETCORE
 using UnityEngine;
+#endif
 
 namespace Next.Tasks
 {
@@ -170,7 +172,7 @@ namespace Next.Tasks
             // On the main thread the deadline is fixed at creation. A worker-created race initializes
             // it on the first PlayerLoop tick, because Unity clocks are main-thread APIs. Summing
             // Time.deltaTime would under-count a hitch and would never spend the budget while paused.
-            if (timeoutSeconds >= 0f && PlayerLoopHelper.IsMainThread)
+            if (timeoutSeconds >= 0f && NextTaskClock.CanReadNow)
             {
                 promise.timeoutDeadline = NextTaskClock.Now(timeoutType) + timeoutSeconds;
                 promise.timeoutDeadlineInitialized = true;

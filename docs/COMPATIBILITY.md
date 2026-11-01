@@ -6,7 +6,8 @@
 
 | 平台 | 编译 | 运行 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
-| .NET 8（宿主） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine） | **已实测** |
+| .NET 8（宿主，stub UnityEngine） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine，走真注入的 player loop） | **已实测** |
+| .NET 8（手动构建，无 UnityEngine） | ✅ | ✅ | `./scripts/server-tests.sh`（`NEXTTASK_NETCORE` + `InitializeManual()`/`Pump()`） | **已实测**，宿主 .NET 判定 |
 | Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 25 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
@@ -208,11 +209,38 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 `ExceptionHolder` 的 finalizer 在 finalizer 线程上入队，实际的 `UnobservedTaskException`
 发布被延迟到 player loop 上执行——finalizer 线程不应调用 Unity API 或用户处理器。
 
+### 手动构建（服务端形态）
+
+`NEXTTASK_NETCORE` 把三处 Unity 依赖换成可替换的接缝，其余源码完全共享（同一批 `.cs`，
+不是分支）：
+
+| 接缝 | Unity 构建 | 手动构建 |
+| --- | --- | --- |
+| 注入 | `[RuntimeInitializeOnLoadMethod]` + `PlayerLoop.SetPlayerLoop` | `PlayerLoopHelper.InitializeManual()`：自己建四个 runner，不碰任何全局树 |
+| 驱动 | 引擎每帧调用 runner | `PlayerLoopHelper.Pump()` 跑四个 timing 并推进帧号；`Pump(timing)` 只跑一个 timing、不推进帧号 |
+| 时钟 | `Time.timeAsDouble` / `unscaledTimeAsDouble` / `realtimeSinceStartupAsDouble` | 单调 `Stopwatch`，三种 `DelayType` 故意重合；`NextTaskClock.Provider` 可整体替换（回放、定步长仿真） |
+| 日志 | `Debug.LogException` | stderr；`NextTaskLog.Sink` 可替换 |
+
+语义边界，全部有回归用例（`src/NextTask.ServerTests`）：
+
+- **一个进程一个世界线程**：`InitializeManual()` 的首个调用者成为世界线程，`IsMainThread` 只在那里为真。
+  跨线程 hop 与 `Task.AsNextTask()` 仍会回到这条线程（实测）。静态字段是既有限制，多世界需要重写而不是配置。
+- **等待是轮询，不是时间轮**：每个停放中的等待每 `Pump()` 被访问一次。实测约 43 ns/等待/次
+  （1k→200k 停放，1k 与 200k 每纳秒一致），因此 10 万并发等待约占 4 ms/帧。
+- **帧号只在 `Pump()` 前进**：`NextFrame` / `DelayFrame` 与 Unity 一样不创建当帧完成；
+  `Pump(timing)` 不进帧号，用于单独驱动 FixedUpdate。
+- **取消仍然是每 tick 轮询**：没有同步短路，也没有时间轮唤醒。
+- **未覆盖**：`UnityAwaiters`（`AsyncOperation`、`IEnumerator`、`UnityWebRequest`）与
+  `CancellationTokenExtensions.GetCancellationTokenOnDestroy` 在手动构建里被排除——没有引擎对象可等。
+  需要它们就说明你在 Unity 里，应该用默认构建。
+
 ## 如何复跑全部验证
 
 ```bash
 ./scripts/verify.sh            # 宿主行为测试
 ./scripts/verify.sh il2cpp     # 追加 ENABLE_IL2CPP 条件编译分支
+./scripts/server-tests.sh      # 手动构建（服务端）：无 UnityEngine、确定性时钟、分配预算
+./scripts/server-tests.sh full # 追加 NEXTTASK_TASK_TRACKING 一趟（tracker 断言是真的）
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 UNITY=/path/to/Unity ./scripts/unity-build.sh WebGL # WebGL IL2CPP + High stripping 打包门

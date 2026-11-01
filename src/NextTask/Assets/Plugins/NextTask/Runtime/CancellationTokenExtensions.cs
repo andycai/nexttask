@@ -1,5 +1,6 @@
 #pragma warning disable CS1591 // Missing XML comment for publicly visible type or member
 
+#if !NEXTTASK_NETCORE
 using System;
 using System.Threading;
 using UnityEngine;
@@ -84,3 +85,4 @@ namespace Next.Tasks
         }
     }
 }
+#endif

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;netstandard2.1</TargetFrameworks>
+    <AssemblyName>NextTask</AssemblyName>
+    <RootNamespace>Next.Tasks</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);NEXTTASK_NETCORE</DefineConstants>
+    <!-- Second pass used by scripts/server-tests.sh: tracker call sites are [Conditional], so the
+         tracking assertions only exist when this is set. -->
+    <DefineConstants Condition="'$(ServerTracking)' == 'true'">$(DefineConstants);NEXTTASK_TASK_TRACKING</DefineConstants>
+    <NoWarn>CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- Same sources as the Unity package: the split is one compile-time define, not a fork. -->
+  <ItemGroup>
+    <Compile Include="../NextTask/Assets/Plugins/NextTask/Runtime/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NextTask.ServerTests" />
+  </ItemGroup>
+
+</Project>

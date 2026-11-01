@@ -2,6 +2,16 @@
 
 参考 [UniTask](https://github.com/Cysharp/UniTask) 的自研最小可行零分配 async/await 库（两周 spike 范围）。命名空间 `Next.Tasks`，类型名统一 `NextTask*`。目录结构对齐 UniTask 源码：`src/NextTask/Assets/Plugins/NextTask/`（UPM 本地包，`package.json` 在插件目录内）。
 
+两种构建，同一批源码（`NEXTTASK_NETCORE` 只开三个接缝，不 fork）：
+
+| 构建 | 用法 | 依赖 |
+| --- | --- | --- |
+| Unity（默认） | 装 UPM 包，靠 `[RuntimeInitializeOnLoadMethod]` + `PlayerLoop.SetPlayerLoop` 自注入 | UnityEngine |
+| 手动 / 服务端 | `PlayerLoopHelper.InitializeManual()` 一次，之后由世界线程调 `PlayerLoopHelper.Pump()` | 无（`src/NextTask.NetCore`，net8.0 + netstandard2.1） |
+
+手动构建的能力边界写在 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)「手动构建（服务端形态）」：一个进程一个世界线程、等待按 tick 轮询、
+时钟与日志是可替换的接缝、Unity 对象 awaiter 不在其中。
+
 ## 范围（做什么）
 
 | 模块 | 文件 | 说明 |
@@ -66,10 +76,13 @@ Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Prese
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
+手动构建（无 UnityEngine，显式 `Pump()`）的行为测试与代价表：`src/NextTask.ServerTests`。
 
 ```bash
 ./scripts/verify.sh            # 宿主测试
 ./scripts/verify.sh il2cpp     # 宿主测试（含 tracker 真断言一趟）+ ENABLE_IL2CPP 条件编译分支
+./scripts/server-tests.sh      # 手动构建（服务端）：无 UnityEngine、确定性时钟、分配预算
+./scripts/server-tests.sh full # 追加 tracker 真断言一趟
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
@@ -92,6 +105,26 @@ CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh
 样例源码在 `Samples~/BasicUsage/BasicUsageSample.cs`，覆盖 `Delay` / `WhenAll` / `Timeout` /
 `WithCancellation` / `Forget` 五个常用用法。`Samples~` 不被 Unity 导入，所以它由宿主编译——
 样例与 API 脱节会让构建失败，而不是烂在仓库里。
+
+## 服务端（手动构建）快速上手
+
+```csharp
+using System;
+using Next.Tasks;
+
+// 世界线程启动时一次
+PlayerLoopHelper.InitializeManual();
+
+while (running)
+{
+    HandleMessages();        // 你的收包
+    PlayerLoopHelper.Pump(); // 跑一次四个 timing（等价一帧），然后推进帧号
+}
+```
+
+没有 Unity，因此没有 `Time.*` 与引擎对象：`Delay` 走单调 `Stopwatch`（`NextTaskClock.Provider`
+可替换成回放时钟或定步长仿真时钟），`NextTaskLog.Sink` 接收无处可抛的异常。能力边界、代价表与
+“一个进程一个世界线程”这条约束见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)。
 
 ## 快速上手
 

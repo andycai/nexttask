@@ -4,9 +4,11 @@ using System;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+#if !NEXTTASK_NETCORE
 using UnityEngine;
 using UnityEngine.LowLevel;
 using PlayerLoopType = UnityEngine.PlayerLoop;
+#endif
 
 #if UNITY_EDITOR
 using UnityEditor;
@@ -277,7 +279,7 @@ namespace Next.Tasks
         }
     }
 
-    public static class PlayerLoopHelper
+    public static partial class PlayerLoopHelper
     {
         public static int MainThreadId => Volatile.Read(ref mainThreadId);
 
@@ -353,7 +355,7 @@ namespace Next.Tasks
             Volatile.Write(ref lastLoopItemFailureItem, name);
             try
             {
-                UnityEngine.Debug.LogException(
+                NextTaskLog.Exception(
                     new InvalidOperationException("NextTask: a loop item threw and was dropped: " + name, exception));
             }
             catch
@@ -362,6 +364,7 @@ namespace Next.Tasks
             }
         }
 
+#if !NEXTTASK_NETCORE
         static PlayerLoopSystem[] InsertRunner(PlayerLoopSystem loopSystem, bool injectOnFirst,
             Type loopRunnerType, PlayerLoopRunner runner)
         {
@@ -412,9 +415,10 @@ namespace Next.Tasks
             }
             catch (Exception ex)
             {
-                UnityEngine.Debug.LogException(ex);
+                NextTaskLog.Exception(ex);
             }
         }
+#endif // !NEXTTASK_NETCORE
 
 #if UNITY_EDITOR
         static bool editorHooksInstalled;
@@ -470,6 +474,7 @@ namespace Next.Tasks
         }
 #endif
 
+#if !NEXTTASK_NETCORE
         static int FindLoopSystemIndex(PlayerLoopSystem[] playerLoopList, Type systemType)
         {
             for (int i = 0; i < playerLoopList.Length; i++)
@@ -692,6 +697,38 @@ namespace Next.Tasks
             }
             return false;
         }
+#else
+        /// <summary>
+        /// Manual build: installed means <see cref="InitializeManual"/> has published the runners.
+        /// There is no external tree to scan, so "the loop was replaced by someone else" cannot happen.
+        /// </summary>
+        public static bool IsInstalled => Volatile.Read(ref runners) != null;
+
+        /// <summary>Manual build: the timing has a runner, which is true for all four after init.</summary>
+        public static bool IsTimingInstalled(PlayerLoopTiming timing)
+        {
+            var index = (int)timing;
+            if (index < 0 || index >= 4) return false;
+            var snapshot = Volatile.Read(ref runners);
+            return snapshot != null && snapshot[index] != null;
+        }
+
+        /// <summary>
+        /// Manual build: installs the runners if they are missing. Idempotent; returns true when it acted.
+        /// Kept for symmetry with the Unity build so startup code can call one entry point.
+        /// </summary>
+        public static bool EnsureInstalled()
+        {
+            if (Volatile.Read(ref runners) != null) return false;
+            InitializeManual();
+            return true;
+        }
+
+        /// <summary>
+        /// Manual build: nothing is injected, so no header can ever be missing. Always null.
+        /// </summary>
+        public static Type LastUnrepairableHeader => null;
+#endif
 
         public static void AddAction(PlayerLoopTiming timing, IPlayerLoopItem action)
         {
@@ -720,10 +757,17 @@ namespace Next.Tasks
 
         static void ThrowNotInitialized()
         {
+#if NEXTTASK_NETCORE
+            throw new InvalidOperationException(
+                "NextTask is not initialized. A manual build has no player loop to install itself into: " +
+                "call PlayerLoopHelper.InitializeManual() once at startup and PlayerLoopHelper.Pump() " +
+                "from the world thread before creating tasks.");
+#else
             throw new InvalidOperationException(
                 "NextTask player loop is not initialized. Unity initializes it automatically after assemblies " +
                 "load; in a host or a custom player loop call PlayerLoopHelper.Initialize(ref playerLoop) " +
                 "before creating tasks.");
+#endif
         }
 
         public static void AddContinuation(PlayerLoopTiming timing, Action continuation)

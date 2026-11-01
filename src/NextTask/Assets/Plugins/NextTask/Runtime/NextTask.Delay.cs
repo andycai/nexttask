@@ -3,7 +3,13 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
+#if !NEXTTASK_NETCORE
 using UnityEngine;
+#else
+// Only the manual build reads a Stopwatch; keeping the using out of the Unity compile avoids any
+// ambiguity with UnityEngine.Debug for future edits in this file.
+using System.Diagnostics;
+#endif
 
 namespace Next.Tasks
 {
@@ -25,17 +31,85 @@ namespace Next.Tasks
     // per-frame deltas. Summing cannot see a hitch: Unity clamps Time.deltaTime to Time.maximumDeltaTime
     // (0.333s), so 5 seconds of wall clock can advance a delta-time sum by a third of a second — the wait
     // then finishes late by however long the hitch lasted.
-    internal static class NextTaskClock
+    //
+    // The clock is a seam, not a Unity call: a server build (NEXTTASK_NETCORE) has no UnityEngine, so its
+    // default is a monotonic Stopwatch and all three DelayTypes read the same clock. A caller with its own
+    // time source (a fixed-step simulation, a replay clock) can replace it through Provider.
+    public static class NextTaskClock
     {
-        public static double Now(DelayType type)
+        static Func<DelayType, double> provider;
+
+        /// <summary>
+        /// Replaces the platform clock. Receives the <see cref="DelayType"/> and returns the elapsed
+        /// seconds on that clock; Unity reads <c>Time.*</c>, a server build reads a monotonic stopwatch.
+        /// Read from whichever thread completes a wait, so set it once during startup.
+        /// </summary>
+        public static Func<DelayType, double> Provider
         {
+            get => Volatile.Read(ref provider);
+            set => Volatile.Write(ref provider, value);
+        }
+
+        /// <summary>
+        /// True when the clock may be read from the thread that is creating a wait. Unity clocks are
+        /// main-thread APIs; the manual build's clock is a stopwatch and has no such restriction. A wait
+        /// created where this is false starts its deadline on the first pump tick instead.
+        /// </summary>
+        internal static bool CanReadNow
+        {
+            get
+            {
+#if NEXTTASK_NETCORE
+                return true;
+#else
+                return PlayerLoopHelper.IsMainThread;
+#endif
+            }
+        }
+
+        /// <summary>Frame number a "next frame" wait compares against. Advances once per <c>Pump()</c>.</summary>
+        internal static int Frame
+        {
+            get
+            {
+#if NEXTTASK_NETCORE
+                return frameCount;
+#else
+                return Time.frameCount;
+#endif
+            }
+        }
+
+        internal static double Now(DelayType type)
+        {
+            var custom = Volatile.Read(ref provider);
+            if (custom != null) return custom(type);
+            return PlatformNow(type);
+        }
+
+        static double PlatformNow(DelayType type)
+        {
+#if NEXTTASK_NETCORE
+            // No scaled clock exists outside an engine tick, so the three DelayTypes deliberately
+            // coincide: a server wait is measured in wall-clock seconds from the process start.
+            return stopwatch.Elapsed.TotalSeconds;
+#else
             switch (type)
             {
                 case DelayType.UnscaledDeltaTime: return Time.unscaledTimeAsDouble;
                 case DelayType.Realtime: return Time.realtimeSinceStartupAsDouble;
                 default: return Time.timeAsDouble;
             }
+#endif
         }
+
+#if NEXTTASK_NETCORE
+        static readonly Stopwatch stopwatch = Stopwatch.StartNew();
+        static int frameCount;
+
+        /// <summary>One <c>Pump()</c> is one frame; a single-timing pump is not.</summary>
+        internal static void AdvanceFrame() => frameCount++;
+#endif
     }
 
     public readonly partial struct NextTask
@@ -177,7 +251,7 @@ namespace Next.Tasks
             public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
             {
                 var result = Rent();
-                result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
+                result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
@@ -186,7 +260,7 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
-                if (initialFrame == Time.frameCount) return true; // skip in initial frame
+                if (initialFrame == NextTaskClock.Frame) return true; // skip in initial frame
                 core.TrySetResult(AsyncUnit.Default);
                 return false;
             }
@@ -207,14 +281,15 @@ namespace Next.Tasks
                 var result = Rent();
                 result.delayType = delayType;
                 result.duration = delayTimeSpan.TotalSeconds;
-                // A Delay can be created off the main thread (a RunOnThreadPool continuation does exactly
-                // that), and the neighbouring frameCount read is already guarded for that reason. Reading
-                // a Unity clock is not something this library may assume works there, so resolve the
-                // deadline on the first tick instead — the player loop is on the main thread, so that
-                // read is safe. The only cost is that the budget starts at the first tick, under a frame.
-                result.deadlinePending = !PlayerLoopHelper.IsMainThread;
+                // A Delay can be created off the world thread (a RunOnThreadPool continuation does exactly
+                // that), and the neighbouring frame read is guarded for the same reason. Reading a Unity
+                // clock is not something this library may assume works there, so resolve the deadline on
+                // the first tick instead — the runner is on the main thread, so that read is safe. The
+                // only cost is that the budget starts at the first tick, under a frame. The manual build's
+                // clock is a stopwatch and CanReadNow is always true, so it has no such deferred start.
+                result.deadlinePending = !NextTaskClock.CanReadNow;
                 result.deadline = result.deadlinePending ? 0d : NextTaskClock.Now(delayType) + result.duration;
-                result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
+                result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
@@ -228,7 +303,7 @@ namespace Next.Tasks
                     deadline = NextTaskClock.Now(delayType) + duration;
                     deadlinePending = false;
                 }
-                if (initialFrame == Time.frameCount) return true; // never completes in the creating frame
+                if (initialFrame == NextTaskClock.Frame) return true; // never completes in the creating frame
                 if (NextTaskClock.Now(delayType) < deadline) return true;
                 core.TrySetResult(AsyncUnit.Default);
                 return false;
@@ -254,7 +329,7 @@ namespace Next.Tasks
             {
                 var result = Rent();
                 result.delayFrameCount = delayFrameCount;
-                result.initialFrame = PlayerLoopHelper.IsMainThread ? Time.frameCount : -1;
+                result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
@@ -270,7 +345,7 @@ namespace Next.Tasks
                         core.TrySetResult(AsyncUnit.Default);
                         return false;
                     }
-                    if (initialFrame == Time.frameCount) return true; // skip in initial frame
+                    if (initialFrame == NextTaskClock.Frame) return true; // skip in initial frame
                 }
 
                 if (++currentFrameCount >= delayFrameCount)

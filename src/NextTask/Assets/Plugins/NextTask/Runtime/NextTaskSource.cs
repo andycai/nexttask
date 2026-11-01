@@ -250,7 +250,7 @@ namespace Next.Tasks
                 catch (Exception handlerFailure)
                 {
                     Interlocked.Increment(ref unobservedHandlerFailures);
-                    try { UnityEngine.Debug.LogException(handlerFailure); } catch { }
+                    try { NextTaskLog.Exception(handlerFailure); } catch { }
                 }
             }
         }
@@ -277,7 +277,7 @@ namespace Next.Tasks
             var handler = UnobservedTaskException;
             if (handler == null)
             {
-                UnityEngine.Debug.LogException(ex);
+                NextTaskLog.Exception(ex);
                 return;
             }
 
@@ -294,7 +294,7 @@ namespace Next.Tasks
                 catch (Exception handlerFailure)
                 {
                     Interlocked.Increment(ref unobservedHandlerFailures);
-                    try { UnityEngine.Debug.LogException(handlerFailure); } catch { }
+                    try { NextTaskLog.Exception(handlerFailure); } catch { }
                 }
             }
         }
