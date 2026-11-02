@@ -31,7 +31,7 @@
 
 改完知识层或技能，按四条逐项核，并把命令与输出写进回复：
 
-四条内容：相对链接打得开；`docs/mozi/` 下的知识文件都在 `manifest.json` 里声明（`status` 双向判）；Agent Note 的路径与四个固定章节；`local/LESSONS.md` 的条目格式与容量。
+四条内容：相对链接打得开（跨技能 `../<技能>/playbooks/…` 除外——它只在发布后的平铺链接下成立，源树里点不开是设计，由 `status` 的依赖检查判）；`docs/mozi/` 下的知识文件都在 `manifest.json` 里声明（`status` 双向判）；Agent Note 的路径与四个固定章节；`local/LESSONS.md` 的条目格式与容量。
 
 ## 会话收尾检查
 
