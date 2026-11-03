@@ -1,15 +1,12 @@
 {
-    "name": "Next.Task.Tests.Editor",
-    "rootNamespace": "Next.Tasks.Tests.Editor",
+    "name": "NextTask.Tests",
+    "rootNamespace": "Next.Tasks.Tests",
     "references": [
         "NextTask.Runtime",
-        "Next.Task.Tests.Runtime",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],
-    "includePlatforms": [
-        "Editor"
-    ],
+    "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
     "overrideReferences": true,

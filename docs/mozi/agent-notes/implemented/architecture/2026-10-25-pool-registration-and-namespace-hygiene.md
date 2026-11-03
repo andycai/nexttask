@@ -64,3 +64,7 @@ Status: implemented
   清理，不影响租借。
 - **执行者**：CAS 与命名空间由复审与 grep 判据（C-1、C-2）钉住；竞态的“恰好一次”无法用测试确定性
   复现，属 `推断`（`Interlocked` 的语义）而不是 `实测`。
+
+> 后续（2026-11-03）：装配名已按 Unity 官方 Package layout 统一为
+> `NextTask.Editor.Tests` / `NextTask.Tests`（命名空间仍是 `Next.Tasks.Tests`，
+> 上文的命名空间结论不受影响）；本文档的装配名记录属于当时状态。
