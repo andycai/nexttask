@@ -253,7 +253,7 @@ namespace Next.Tasks
                 }
                 var webRequest = asyncOperation.webRequest;
                 asyncOperation = null;
-                if (webRequest != null && webRequest.isError)
+                if (webRequest != null && webRequest.isNetworkError)
                 {
                     throw new UnityWebRequestException(webRequest);
                 }
@@ -814,7 +814,7 @@ namespace Next.Tasks
         protected override UnityEngine.Networking.UnityWebRequest Extract(AsyncOperation operation)
         {
             var request = ((UnityWebRequestAsyncOperation)operation).webRequest;
-            if (request != null && request.isError)
+            if (request != null && request.isNetworkError)
             {
                 throw new UnityWebRequestException(request);
             }
