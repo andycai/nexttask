@@ -221,6 +221,7 @@ namespace Next.Tasks
             }
 
             var survivors = 0;
+            var failedAt = count; // index of the item that aborted the run; count means "none"
             try
             {
                 for (int i = 0; i < count; i++)
@@ -242,6 +243,7 @@ namespace Next.Tasks
 #if NEXTTASK_TASK_TRACKING
                         // Test build: a loop item that throws has stranded its task. Fail the run loudly
                         // instead of leaving a task pending with only a log line.
+                        failedAt = i;
                         throw;
 #endif
                     }
@@ -249,13 +251,47 @@ namespace Next.Tasks
             }
             catch
             {
-                // The tracking build rethrows to fail the test run. `running` must still be released:
-                // leaving it set makes every later AddAction queue into waitQueue behind a pump that
-                // never runs again, turning one loud failure into a silently dead loop. The items after
-                // the throw are dropped (the run is already failing); no survivor is re-queued.
+                // The tracking build rethrows to fail the test run. Everything this run still owned has to
+                // be accounted for first, because a run that simply stops leaves more than the throwing
+                // item behind:
+                //   * `running` must be released, or every later AddAction queues behind a pump that never
+                //     runs again, turning one loud failure into a silently dead loop;
+                //   * the items that already ran and asked for another tick are re-queued like a normal run
+                //     does, so a live task is not dropped by someone else's exception;
+                //   * the items after the throw are dropped through OnLoopDropped — the same path a
+                //     teardown uses — so a pooled promise returns instead of being stranded in runItems;
+                //   * anything enqueued while the run was in flight leaves waitQueue, or it waits for a
+                //     second successful run that may never come.
+                IPlayerLoopItem[] dropped;
                 lock (runningAndQueueLock)
                 {
                     running = false;
+                    lock (arrayLock)
+                    {
+                        for (int s = 0; s < survivors; s++)
+                        {
+                            Append(ref pendingItems, ref pendingCount, runItems[s]);
+                            runItems[s] = null;
+                        }
+                        while (waitQueue.Count != 0)
+                        {
+                            Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
+                        }
+
+                        var droppedCount = count - failedAt - 1;
+                        dropped = droppedCount > 0 ? new IPlayerLoopItem[droppedCount] : Array.Empty<IPlayerLoopItem>();
+                        if (droppedCount > 0)
+                        {
+                            Array.Copy(runItems, failedAt + 1, dropped, 0, droppedCount);
+                            Array.Clear(runItems, failedAt + 1, droppedCount);
+                        }
+                    }
+                }
+
+                // Outside the locks: a dropped item may reset and push itself back to its pool.
+                for (var d = 0; d < dropped.Length; d++)
+                {
+                    (dropped[d] as IPlayerLoopItemDropped)?.OnLoopDropped();
                 }
                 throw;
             }

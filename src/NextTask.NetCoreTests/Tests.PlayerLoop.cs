@@ -487,6 +487,102 @@ static partial class Tests
         public bool MoveNext() => throw new ApplicationException("item boom");
     }
 
+    /// <summary>A loop item that records how it left the runner, and can throw or ask for another tick.</summary>
+    sealed class CountingLoopItem : IPlayerLoopItem, IPlayerLoopItemDropped
+    {
+        public int Moved;
+        public int Dropped;
+        public int KeepFor;
+        public bool Fail;
+        /// <summary>Runs right before the failure, i.e. while the run is still in flight.</summary>
+        public Action BeforeFail;
+
+        public bool MoveNext()
+        {
+            Moved++;
+            if (Fail)
+            {
+                BeforeFail?.Invoke();
+                throw new ApplicationException("item boom");
+            }
+            return Moved <= KeepFor;
+        }
+
+        public void OnLoopDropped() => Dropped++;
+    }
+
+    /// <summary>
+    /// A run that aborts must still account for everything it owned.
+    ///
+    /// The runner only rethrows in the tracking build (that is how a stranded task fails the test run), so
+    /// this scenario lives there. The abort used to release `running` and nothing else: the items after the
+    /// throw stayed in runItems (their pooled wrappers never returned), the items that had asked for another
+    /// tick died with the run, and work enqueued while the run was in flight stayed in waitQueue.
+    /// </summary>
+    static int RunLoopAbortCleanup()
+    {
+#if NEXTTASK_TASK_TRACKING
+        var survivor = new CountingLoopItem { KeepFor = 1 };
+        var unrun = new CountingLoopItem();
+        var thrower = new CountingLoopItem { Fail = true };
+        var ranBehindTheThrow = false;
+
+        PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, survivor);
+        PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, thrower);
+        PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, unrun);
+        // A pooled continuation stands in for "an item that still owns a pooled object": it must come back.
+        PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => ranBehindTheThrow = true);
+        // Queueing rents the continuation's wrapper, so the baseline belongs after the queueing.
+        var pooledBefore = TaskPool.PooledCount;
+
+        var threw = false;
+        try { HostLoop.Pump(1); }
+        catch (Exception ex) { threw = ex is ApplicationException; }
+
+        Check(threw, "loop abort: the tracking build surfaced the throwing item");
+        Check(survivor.Moved == 1 && thrower.Moved == 1,
+            $"loop abort: the items before the throw ran (survivor {survivor.Moved}, thrower {thrower.Moved})");
+        Check(unrun.Moved == 0 && unrun.Dropped == 1,
+            $"loop abort: the item after the throw was dropped through OnLoopDropped (moved {unrun.Moved}, dropped {unrun.Dropped})");
+        Check(ranBehindTheThrow, "loop abort: a dropped continuation still runs instead of being stranded");
+
+        var pooledAfter = TaskPool.PooledCount;
+        Check(pooledAfter == pooledBefore + 1,
+            $"loop abort: the dropped continuation's wrapper returned to its pool (pool {pooledBefore} -> {pooledAfter}, expected +1)");
+
+        // The survivor asked for another tick before the throw; it must come back on the next pump.
+        HostLoop.Pump(1);
+        Check(survivor.Moved == 2,
+            $"loop abort: the survivor was re-queued instead of dying with the run (moved {survivor.Moved})");
+
+        // Work enqueued while the failed run is in flight lands in waitQueue, which only a successful run
+        // drains by itself. It must be visible on the next pump, not two pumps later.
+        var enqueuedDuringTheRun = false;
+        PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, new CountingLoopItem
+        {
+            Fail = true,
+            BeforeFail = () => PlayerLoopHelper.AddContinuation(
+                PlayerLoopTiming.Update, () => enqueuedDuringTheRun = true)
+        });
+        try { HostLoop.Pump(1); } catch (ApplicationException) { }
+        HostLoop.Pump(1);
+
+        Check(enqueuedDuringTheRun, "loop abort: work enqueued during the failed run is not stranded in waitQueue");
+
+        // The loop itself is still usable: the failure did not leave it permanently "running".
+        var after = NextTask.NextFrame();
+        HostLoop.Pump(2);
+        Check(after.Status == NextTaskStatus.Succeeded,
+            $"loop abort: the runner still serves work after the abort (got {after.Status})");
+        RunUntilComplete(after);
+
+        CheckTrackerDrained("loop abort: nothing stayed tracked");
+#else
+        Skip("loop abort: the runner only rethrows in the NEXTTASK_TASK_TRACKING build");
+#endif
+        return failures;
+    }
+
     /// <summary>Creating a task must still fail loudly when the library has no usable loop.</summary>
     static bool ThrowsNotInitialized()
     {
