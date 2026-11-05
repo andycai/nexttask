@@ -19,6 +19,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 HOST_PROJECT=src/NextTask.NetCoreTests
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-verify.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
 
 echo "==> host tests (dotnet run -c Release --project $HOST_PROJECT)"
 dotnet run -c Release --project "$HOST_PROJECT"
@@ -37,7 +39,20 @@ dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK
 
 echo
 echo "==> host tests with NEXTTASK_TASK_TRACKING defined (tracker assertions are real here)"
-dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING
+dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TASK_TRACKING | tee "$WORK/tracking.log"
+
+# The tracking pass is only worth running if the define actually took effect. If it silently did not
+# (a csproj that appends its own DefineConstants, a flag typo, a build cache hit), every tracker
+# assertion is compiled out again and this pass proves nothing while still printing ALL TESTS PASSED.
+# These two lines are printed only in a build where the tracker is compiled in.
+for marker in "PASS  positive control: creating a source registers a tracker entry" \
+              "PASS  positive control: consuming drains its own entry"; do
+  if ! grep -q "^$marker" "$WORK/tracking.log"; then
+    echo "FAIL  the NEXTTASK_TASK_TRACKING pass did not compile the tracker in (missing: $marker)" >&2
+    echo "      every tracker assertion in this pass is vacuous without it." >&2
+    exit 1
+  fi
+done
 
 echo
 echo "==> host tests with NEXTTASK_TESTING defined (deterministic publish-ordering seam)"
