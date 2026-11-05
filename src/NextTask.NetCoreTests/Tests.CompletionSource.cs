@@ -294,6 +294,31 @@ static partial class Tests
                 "completion source: awaiting the pooled source twice throws");
         }
 
+        // 12. The non-generic source is documented as a thin wrapper: two heap objects per instance (the
+        //     wrapper and the inner generic source, which is the one carrying the unobserved-cancellation
+        //     finalizer). Measured here so the documented cost cannot drift from the code unnoticed.
+        {
+            const int count = 1000;
+            var genericSources = new NextTaskCompletionSource<int>[count];
+            var beforeGeneric = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < count; i++) genericSources[i] = new NextTaskCompletionSource<int>();
+            var perGeneric = (GC.GetAllocatedBytesForCurrentThread() - beforeGeneric) / count;
+
+            var plainSources = new NextTaskCompletionSource[count];
+            var beforePlain = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < count; i++) plainSources[i] = new NextTaskCompletionSource();
+            var perPlain = (GC.GetAllocatedBytesForCurrentThread() - beforePlain) / count;
+
+            Console.WriteLine($"       completion source cost: generic={perGeneric} B, non-generic={perPlain} B per instance");
+            Check(genericSources[count - 1] != null && plainSources[count - 1] != null,
+                "completion source cost: the measured instances exist (fixture)");
+            // Both objects, and nothing else: one generic source is not enough, two would be more than
+            // the inner source plus an object header.
+            Check(perPlain > perGeneric && perPlain < perGeneric * 2,
+                "completion source cost: the non-generic source is its own object plus one inner source"
+                + $" (generic {perGeneric} B, non-generic {perPlain} B)");
+        }
+
         CheckTrackerDrained("completion source scenarios drained");
     }
 

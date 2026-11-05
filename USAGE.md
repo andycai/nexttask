@@ -273,7 +273,7 @@ load.TrySetResult(texture);
 | --- | --- | --- |
 | 多次 await | 支持 | 不支持（第二次抛异常） |
 | 完成后读 `Status` | 支持 | 不可靠（实例可能已被重租） |
-| 分配 | 每次实例一个（仅当有人 await 时创建 gate） | 池化，热路径零分配 |
+| 分配 | 两个堆对象（wrapper + 内嵌的 `NextTaskCompletionSource<AsyncUnit>`，后者带未观察取消的终结器；宿主实测 112 B/实例，泛型源 80 B），有人 await 时再加一个 gate | 池化，热路径零分配 |
 | 陈旧引用风险 | 无（实例归调用方终身所有） | 有：未退订的回调可能完成下一个租客的任务 |
 
 `TrySetException(OperationCanceledException)` 按**取消**结算（保持原异常实例），`TrySetException` 的重复调用

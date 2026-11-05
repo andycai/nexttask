@@ -19,9 +19,17 @@ namespace Next.Tasks
     /// unsubscribed, a UI button that fires twice — can complete whichever task rents it next. Here the
     /// instance is owned by the caller for its whole lifetime, so that class of aliasing cannot happen.</para>
     ///
-    /// <para>Cost, stated plainly: registering a continuation allocates one gate object per source (only
-    /// when somebody actually awaits), exactly like the reference behavior. Use the pooled source when a
-    /// task is created and consumed inside the same flow and allocation matters.</para>
+    /// <para>Cost, stated plainly: this type is a thin wrapper over <see cref="NextTaskCompletionSource{T}"/>,
+    /// so every instance is two heap objects — the wrapper and the inner source, which is the one carrying
+    /// the unobserved-cancellation finalizer (measured on the host: 112 B per non-generic instance against
+    /// 80 B for the generic source). Registering a continuation allocates one gate object more, and only
+    /// when somebody actually awaits. Use the pooled source when a task is created and consumed inside the
+    /// same flow and allocation matters.</para>
+    ///
+    /// <para>Why the inner object is not inlined: it is where the claim/publish ordering, the lazy gate and
+    /// the finalizer live. Collapsing it would duplicate that handshake into this type — two copies of the
+    /// subtlest code in the library — to save one 32-byte object on the type that is documented as the
+    /// non-pooled, lower-traffic alternative.</para>
     /// </summary>
     public sealed class NextTaskCompletionSource : INextTaskSource
     {
