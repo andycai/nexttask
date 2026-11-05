@@ -310,9 +310,28 @@ namespace Next.Tasks
     {
         internal static Action<object> BeforeReset;
 
+        /// <summary>Runs in TryCompleteReturn right after the return is announced, before the callback
+        /// count is read. The other half of the handoff is <see cref="BeforeBailExit"/>.</summary>
+        internal static Action<object> AfterReturnClaim;
+
+        /// <summary>Runs in a combining callback that found the return announced, before it leaves.</summary>
+        internal static Action<object> BeforeBailExit;
+
         internal static void Enter(object instance)
         {
             var hook = BeforeReset;
+            if (hook != null) hook(instance);
+        }
+
+        internal static void EnterClaim(object instance)
+        {
+            var hook = AfterReturnClaim;
+            if (hook != null) hook(instance);
+        }
+
+        internal static void EnterBail(object instance)
+        {
+            var hook = BeforeBailExit;
             if (hook != null) hook(instance);
         }
     }

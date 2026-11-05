@@ -46,8 +46,10 @@ namespace Next.Tasks
         // That user code may consume the result and create another combination, which rents the same
         // pooled instance. The callback that delivered the result is still on the stack and must not then
         // write into the new tenant, so the ordinary "return to the pool" is deferred until the last
-        // callback leaves. finalizing is set before the active count is checked, so a callback that starts
-        // in that window bails out and only consumes its child.
+        // callback leaves. finalizing is the announcement (1) and then the claim (2): it is set before the
+        // active count is checked, so a callback that starts in that window bails out and only consumes
+        // its child, and it is never cleared by the announcer — the callback that drains the count back to
+        // zero runs the same TryCompleteReturn, so the last one out is the one that returns the instance.
         int activeCallbacks;
         int returnRequested;
         int finalizing;
@@ -91,7 +93,7 @@ namespace Next.Tasks
             }
             finally
             {
-                ExitCallback();
+                LeaveCallback();
             }
         }
 
@@ -104,7 +106,7 @@ namespace Next.Tasks
             }
             finally
             {
-                ExitCallback();
+                LeaveCallback();
             }
         }
 
@@ -158,13 +160,25 @@ namespace Next.Tasks
             Interlocked.Increment(ref activeCallbacks);
             if (Volatile.Read(ref finalizing) != 0)
             {
-                Interlocked.Decrement(ref activeCallbacks);
+                // The consumer has announced a return: this callback only consumes its child. Leaving is
+                // the same "last one out" path as a normal exit, so the return is still completed if this
+                // is the callback that drained the count.
+#if NEXTTASK_TESTING
+                NextTaskReturnSeam.EnterBail(this);
+#endif
+                LeaveCallback();
                 return false;
             }
             return true;
         }
 
-        void ExitCallback()
+        /// <summary>
+        /// This callback is done with the instance. The one that takes the count to zero runs the return
+        /// check: leaving that to the consumer alone lost the return whenever a callback outlived it (the
+        /// consumer saw a non-zero count and backed off, the callback bailed, and both assumed the other
+        /// would finish).
+        /// </summary>
+        void LeaveCallback()
         {
             if (Interlocked.Decrement(ref activeCallbacks) == 0)
             {
@@ -268,17 +282,25 @@ namespace Next.Tasks
 
         /// <summary>
         /// Reset and pool the instance once nobody is executing a completion callback on it. Safe to call
-        /// from both the consumer's GetResult and the callback exit; exactly one wins.
+        /// from both the consumer's GetResult and every callback exit; exactly one wins the claim.
         /// </summary>
         void TryCompleteReturn()
         {
             if (Volatile.Read(ref returnRequested) == 0) return;
-            if (Interlocked.CompareExchange(ref finalizing, 1, 0) != 0) return;
-            if (Volatile.Read(ref activeCallbacks) != 0)
-            {
-                Volatile.Write(ref finalizing, 0);
-                return;
-            }
+
+            // 0 -> 1 announces the return: from here on EnterCallback bails. A thread that finds it already
+            // announced does NOT stop at the failed exchange; it may be the one that just drained the
+            // count, and stopping there is what left the instance unreturned.
+            Interlocked.CompareExchange(ref finalizing, 1, 0);
+#if NEXTTASK_TESTING
+            NextTaskReturnSeam.EnterClaim(this);
+#endif
+            if (Volatile.Read(ref activeCallbacks) != 0) return;
+
+            // 1 -> 2 claims the reset and the push (CompareExchange returns the value it replaced, so the
+            // claim succeeded when that value was 1), which makes exactly one of the threads that observed
+            // an empty count finalize — the consumer and the last callback can both be there.
+            if (Interlocked.CompareExchange(ref finalizing, 2, 1) != 1) return;
 
             TaskTracker.RemoveTracking(this);
             core.Reset();

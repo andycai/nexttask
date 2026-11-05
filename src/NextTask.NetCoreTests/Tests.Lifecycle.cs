@@ -197,6 +197,107 @@ static partial class Tests
     }
 
     /// <summary>
+    /// The last thread out of a combination returns it.
+    ///
+    /// A consumer that is done with a combination announces the return and then backs off while another
+    /// callback is still on the instance. The old code cleared its announcement on the way out and relied on
+    /// "whoever sees the callback count reach zero first wins"; the callback that drained the count only
+    /// bailed. Both threads then saw the other as the winner: the instance never went back to its pool and
+    /// its tracker entry was never removed.
+    /// </summary>
+    static void RunCombineReturnHandoff()
+    {
+#if NEXTTASK_TESTING
+        var winnerSource = AutoResetNextTaskCompletionSource<int>.Create();
+        var loserSource = AutoResetNextTaskCompletionSource<int>.Create();
+        var winner = new NextTask<int>(winnerSource, winnerSource.Version);
+        var loser = new NextTask<int>(loserSource, loserSource.Version);
+        var combined = NextTask.WhenAny(new[] { winner, loser });
+        winnerSource.TrySetResult(1); // settles the combination; the losing child is still running
+
+        // Isolate the measurement: inside the scenario window nothing else runs, so every instance that
+        // comes back to a pool is one of the two this scenario owns.
+        TaskPool.ClearAll();
+        var pooledBefore = TaskPool.PooledCount;
+        using (var consumerClaimed = new ManualResetEventSlim())
+        using (var releaseConsumer = new ManualResetEventSlim())
+        using (var callbackBailing = new ManualResetEventSlim())
+        using (var releaseCallback = new ManualResetEventSlim())
+        {
+            int consumerParked = 0;
+            int callbackParked = 0;
+            NextTaskReturnSeam.AfterReturnClaim = _ =>
+            {
+                if (Interlocked.Exchange(ref consumerParked, 1) == 0)
+                {
+                    consumerClaimed.Set();
+                    releaseConsumer.Wait(TimeSpan.FromSeconds(5));
+                }
+            };
+            NextTaskReturnSeam.BeforeBailExit = _ =>
+            {
+                if (Interlocked.Exchange(ref callbackParked, 1) == 0)
+                {
+                    callbackBailing.Set();
+                    releaseCallback.Wait(TimeSpan.FromSeconds(5));
+                }
+            };
+
+            Exception consumerFailure = null;
+            Exception callbackFailure = null;
+            var consumer = new Thread(() =>
+            {
+                try { combined.GetAwaiter().GetResult(); } catch (Exception ex) { consumerFailure = ex; }
+            });
+            var callback = new Thread(() =>
+            {
+                try { loserSource.TrySetResult(2); } catch (Exception ex) { callbackFailure = ex; }
+            });
+            try
+            {
+                consumer.Start();
+                Check(consumerClaimed.Wait(TimeSpan.FromSeconds(5)),
+                    "combine return handoff: the consumer announced the return");
+
+                // The losing child finishes now: its callback counts itself in and finds the return
+                // announced, so it is inside the bail window while the consumer is inside its claim.
+                callback.Start();
+                Check(callbackBailing.Wait(TimeSpan.FromSeconds(5)),
+                    "combine return handoff: the loser's callback reached the bail window");
+
+                // The consumer has to give up here: the count is non-zero.
+                releaseConsumer.Set();
+                consumer.Join();
+                releaseCallback.Set();
+                callback.Join();
+            }
+            finally
+            {
+                releaseConsumer.Set();
+                releaseCallback.Set();
+                if (consumer.IsAlive) consumer.Join();
+                if (callback.IsAlive) callback.Join();
+                NextTaskReturnSeam.AfterReturnClaim = null;
+                NextTaskReturnSeam.BeforeBailExit = null;
+            }
+
+            Check(consumerFailure == null, $"combine return handoff: the consumer got its result ({consumerFailure?.GetType().Name ?? "no exception"})");
+            Check(callbackFailure == null, $"combine return handoff: the losing callback consumed its child ({callbackFailure?.GetType().Name ?? "no exception"})");
+
+            // Three instances have to be back: the combination itself, the consumed loser child and the
+            // subscription node that consumed it. A lost handoff leaves the combination out (and its
+            // tracker entry behind) while the other two still return.
+            var pooledAfter = TaskPool.PooledCount;
+            Check(pooledAfter == pooledBefore + 3,
+                "combine return handoff: the last one out returned the combination"
+                + $" (pool {pooledBefore} -> {pooledAfter}, expected +3)");
+        }
+#else
+        Skip("combine return handoff: deterministic interleaving — NEXTTASK_TESTING not defined, the seam is compiled out");
+#endif
+    }
+
+    /// <summary>
     /// `ENABLE_IL2CPP` defers the runner/promise return to LastPostLateUpdate (a workaround for an
     /// IL2CPP codegen bug). That call can throw — the loop may not be initialized, or the timing may
     /// not be injected — and it ran from a `finally`/before the publish, so a successful await could
