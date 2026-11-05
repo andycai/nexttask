@@ -529,17 +529,23 @@ await new WaitUntil(() => Input.anyKeyDown);
   或 `await child`，嵌套协程会被驱动。
 - 其它无法解释的值按 Unity 的警告行为等待一帧。
 
-PlayMode 实测的帧数（Unity 2022.3.60f1，`Time.captureDeltaTime = 1/60`）：
+PlayMode 下**被断言**的只有"相对关系"，不是绝对帧数：测试用 `Time.captureDeltaTime = 1/60` 固定步长，
+断言的是 `NextTask 帧数 == Unity 帧数 + StartOffset`（`StartOffset = 1`），而不是把某个绝对值钉死。
+绝对帧数会随 `captureDeltaTime`、起始帧位置和编辑器状态漂移，写成表格就是在维护一个没有守卫的数字。
 
-| 协程体 | Unity 自身帧数 | NextTask 帧数 |
-| --- | --- | --- |
-| `yield return null` × 3 | 3 | 4 |
-| `null` + 嵌套协程（3×`null`）+ `null` | 5 | 6 |
-| `null` + 两层嵌套（同为 3×`null`）+ `null` | 5 | 6 |
-| `WaitForSeconds(0.1)` | 6 | 7 |
-| `WaitUntil(已经为 true)` | 2 | 2 |
+| 协程体 | 被断言的判据（`EnumeratorSemanticsTests`） |
+| --- | --- |
+| `null` + 嵌套协程（内部 3×`null`）+ `null` | `ours == unity + 1`，且两侧都 > 3 帧（嵌套没有被折叠成一帧） |
+| `WaitForSeconds(0.1)` | `ours == unity + 1`，且 `ours > 2`（真正等到了时长，不是一帧） |
+| `CustomYieldInstruction` | `keepWaiting` 每帧被求值一次，直到它为 false |
+| `yield return new WaitForEndOfFrame()` | 在**同一帧**的末段恢复，与 `await NextTask.WaitForEndOfFrame()` 的恢复点相同 |
+| `yield return new WaitForFixedUpdate()` | 恢复次数与固定步时刻逐个对齐 Unity（误差 < 0.5ms） |
+| `yield return someAsyncOperation`（真实 `Resources.LoadAsync`） | 恰好恢复一次，不在 yield 的帧内完成 |
 
-差 1 帧来自**起始偏移**：Unity 在启动协程的那一帧就调用第一次 `MoveNext`，NextTask 在创建后的下一个 tick 才第一次推进。把同一基线（`3× null`）对齐后，增量一致。已知唯一偏差：子协程在第一步就结束时，Unity 多花 1 帧，NextTask 不留这一帧。
+差 1 帧来自**起始偏移**：Unity 在启动协程的那一帧就调用第一次 `MoveNext`，NextTask 在创建后的下一个 tick 才第一次推进。
+
+**未测**：两层嵌套、子协程在第一步就结束、以及 `WaitUntil(已经为 true)` 的帧数——都没有用例体，
+所以这里不给数字。要写具体帧数，先补一条用例再写。
 
 ### 6.3 协程的取消与所有权
 

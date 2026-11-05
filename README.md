@@ -28,14 +28,31 @@
 | 线程 | `Runtime/NextTask.Threading.cs` | `SwitchToMainThread`（任意线程 → 主线程 player loop）、`SwitchToThreadPool`、`RunOnThreadPool(Action/Func)`、`Task.AsNextTask`（默认回主线程） |
 | 诊断 | `Runtime/Internal/TaskTracker.cs` + `Editor/TaskTrackerWindow.cs` | Editor 窗口：挂起任务数/列表（弱引用，不泄漏），`Window/NextTask/Task Tracker` |
 
-## 不做（明确排除）
+## 不做（唯一权威清单）
 
-async LINQ、Triggers、Channel、AsyncReactiveProperty、uGUI/DOTween/Addressables 集成、`UniTask.Run`（带捕获上下文的
-Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Preserve`、进度回调（IProgress）。
+这里是「明确不做」的唯一一份清单；`docs/MIGRATION.md` 只链接到本节，不另立一份。
+判据：这些能力都要求本库变成一个"上下文引擎"或一套异步数据流框架，而本库的边界是
+"在 player loop 上零分配地 await 完一件事"。列在这里的东西**不是待办**。
+
+| 范围外 | 理由 |
+| --- | --- |
+| async LINQ（`UniTaskAsyncEnumerable` 全家族） | 需要一套异步序列管道，与本库的边界不同 |
+| `Channel` / `ChannelReader` / `ChannelWriter` | 同上：是数据结构与背压，不是 await |
+| Triggers（`GetCancellationTokenOnDestroy` 之外的生命周期触发器） | 与具体 UI/框架耦合，渠道太多 |
+| `AsyncLazy` / `AsyncReactiveProperty` / `Progress`（IProgress） | 各自是一套状态容器 / 回调模型 |
+| `UniTask.Run`（带捕获上下文的 Run）、SynchronizationContext 泵 | 本库只注入 player loop，不做上下文切换 |
+| `ToUniTask`（用 `AsNextTask`）、`Preserve` | 命名与语义按本库统一，不保留别名的第二套 |
+| uGUI / DOTween / Addressables 集成 | 接入方自己写一步，本库不为它们开依赖 |
+| 15 元以上的强类型组合器 | 2/3/4 元 + 数组/params/IEnumerable 已覆盖真实用法 |
+| `UniTask.Create` / `Defer` / `Lazy` / `Void` / `Post` | 工厂家族；本库用方法体直接写 `async NextTask` |
+| `WhenEach`、`WaitWhile` | 缺；本轮不做（`WaitUntil` 家族已有 `WaitUntil`/`WaitUntilValueChanged`） |
+| 全家族的 `cancelImmediately` 参数 | 语义固定为"取消在下一 tick 被观察到"，不给每条等待开开关 |
+| `ContinueWith`（8 个重载） | 用 `try/catch` 或顺序 `await` 表达；重载矩阵与零分配目标冲突 |
+| `AsValueTask`、`AsyncInstantiate`、`AsyncGPUReadback`、`Jobs.ToUniTask` | 各有明确替代（`AsNextTask` / 自己封装一步 / 不在主线程模型内） |
 
 线程派发是显式的：`SwitchToMainThread` / `SwitchToThreadPool` / `RunOnThreadPool` / `Task.AsNextTask`（见下）。
 
-`WithCancellation` / `SuppressCancellationThrow` / `WaitUntil<T>(state, predicate)` 已在阶段 D 实现，不在排除之列。
+`WithCancellation` / `SuppressCancellationThrow` / `WaitUntil<T>(state, predicate)` 已实现，不在排除之列。
 
 ## 关键语义（与 UniTask 对齐）
 
@@ -50,30 +67,33 @@ Run）、SynchronizationContext 泵、`ToUniTask`（用 `AsNextTask`）、`Prese
 
 ## 验收状态
 
-| 验收项 | 状态 |
-| --- | --- |
-| 10 万次 `await NextTask.Yield()` GC Alloc == 0 | ✅ 宿主 .NET 实测 0（`Profiler` 需在 Unity 内复测） |
-| 同一 source 二次 await 抛异常 | ✅ token version 守卫，测试覆盖（pooled + WhenAll） |
-| 对象销毁后取消，Tracker 归 0 | ✅ 测试覆盖（stub GameObject destroy） |
-| pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） |
-| 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 |
-| `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 25/25（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） |
-| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` |
-| 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 |
-| 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） |
-| "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 第三趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） |
-| 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 |
-| 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） |
-| 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 |
-| 组合器败者故障可见性可配置（默认静默，可计数/发布） | ✅ 宿主 `Tests.Diagnostics.cs`：Ignore/Count/Publish 三档、OCE 归取消、败者仍被消费 |
-| PlayerLoop 被外部重设后能识别并重装、重装不丢已排队任务 | ✅ 宿主 `Tests.PlayerLoop.cs` + 独立进程探针 `-- looprepair`：失联即 `Pending`、`IsInstalled` 识别、`EnsureInstalled` 修复且保留旧队列、不可注入的 loop 不抛且不留半初始化 |
-| 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 |
-| 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） |
-| `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op |
-| `WhenAll`/`WhenAny` 组合器自身零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL |
-| IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 |
-| Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` |
+每一项的最后一列是**可复跑的证据命令**。`host` 指 `dotnet run -c Release --project src/NextTask.NetCoreTests`，
+它包含在 `./scripts/verify.sh il2cpp` 里；`unity` 指 `./scripts/unity-tests.sh`（需要带许可证的编辑器）。
+
+| 验收项 | 状态 | 证据 |
+| --- | --- | --- |
+| 10 万次 `await NextTask.Yield()` GC Alloc == 0 | ✅ 宿主 .NET 实测 0（`Profiler` 需在 Unity 内复测） | `./scripts/bench.sh` |
+| 同一 source 二次 await 抛异常 | ✅ token version 守卫，测试覆盖（pooled + WhenAll） | `host` — 二次 await 用例 |
+| 对象销毁后取消，Tracker 归 0 | ✅ 测试覆盖（stub GameObject destroy） | `host` + `./scripts/verify.sh`（tracking 趟） |
+| pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） | `host` — pending `GetResult` 回归 |
+| 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 | `host` — 完成未 await 的 `Status` 用例 |
+| `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） | `./scripts/verify.sh il2cpp`（含 `ENABLE_IL2CPP+NEXTTASK_TASK_TRACKING` 趟、`il2cppdefer` 探针） |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 26/26（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 26/26 |
+| 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` | `unity` — PlayMode 协程逐帧差分 |
+| 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 | `unity` — PlayMode 真实 `Resources.LoadAsync` |
+| 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） | `host` + `unity` 销毁 token 用例 |
+| "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 的第 4、5 趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） | `./scripts/verify.sh`（tracking 趟；破坏 `RemoveTracking` 后 4 条变红） |
+| 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 | `host` — `Tests.Lifecycle.cs` |
+| 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） | `dotnet run … -- uninit` |
+| 重复 `Initialize` 不重复注入、域重载不丢任务、Editor 钩子只装一次 | ✅ EditMode 实测 | `unity` — EditMode 13/13 |
+| 组合器败者故障可见性可配置（默认静默，可计数/发布） | ✅ 宿主 `Tests.Diagnostics.cs`：Ignore/Count/Publish 三档、OCE 归取消、败者仍被消费 | `host` — `Tests.Diagnostics.cs` |
+| PlayerLoop 被外部重设后能识别并重装、重装不丢已排队任务 | ✅ 宿主 `Tests.PlayerLoop.cs` + 独立进程探针 `-- looprepair`：失联即 `Pending`、`IsInstalled` 识别、`EnsureInstalled` 修复且保留旧队列、不可注入的 loop 不抛且不留半初始化 | `host` — `Tests.PlayerLoop.cs` + `-- looprepair` |
+| 未观察异常不在 finalizer 线程调用订阅者 | ✅ 宿主断言：处理器运行在 player-loop 线程 | `host` — finalizer 线程断言 |
+| 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） | `./scripts/bench.sh`（50k 在池内 / 200k 超限） |
+| `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op | `./scripts/bench.sh`（2/3/4 元） |
+| `WhenAll`/`WhenAny` 组合器自身零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL | `./scripts/bench.sh`（组合器分配） |
+| IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 | 未验证 — 需要真机（`⬜` 不是通过） |
+| Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` | 未验证 — 需要真实截屏/时序（`猜测`，不是通过） |
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
 手动构建（无 UnityEngine，显式 `Pump()`）的行为测试与代价表：`src/NextTask.ServerTests`；

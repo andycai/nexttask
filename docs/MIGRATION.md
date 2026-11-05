@@ -62,14 +62,9 @@ NextTask 提供请求、错误、响应码、URL、响应头以及（仅 `Downlo
 
 ## 不存在的功能
 
-明确不做，不要指望后续补上（`README` 的"不做"一节是同一份清单）：
-
-- async LINQ（`UniTaskAsyncEnumerable` 全家族）
-- Channel（`Channel`/`ChannelReader`/`ChannelWriter`）
-- Triggers（`GetCancellationTokenOnDestroy` 之外的生命周期触发器）
-- DOTween、Addressables、uGUI 集成
-- 15 元以上的强类型组合器
-- `AsyncLazy`、`AsyncReactiveProperty`、`Progress`
+清单只有一份，在 [`README`](../README.md#不做唯一权威清单) 的「不做（唯一权威清单）」一节：
+按能力列出范围外的东西、每项的理由，以及哪些是"缺但本轮不做"。这里不复制一份，避免两处漂移
+（此前本节与 README 已经不一致）。
 
 ## 线程模型
 
