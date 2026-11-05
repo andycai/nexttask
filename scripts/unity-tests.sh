@@ -42,13 +42,31 @@ for platform in $PLATFORMS; do
   python3 - "$xml" "$platform" <<'PY' || status=1
 import sys, xml.etree.ElementTree as ET
 xml, platform = sys.argv[1], sys.argv[2]
+
+# A run that executes nothing is green: total=0 passed=0 failed=0 satisfies every other check here.
+# That happens when the test asmdef is not compiled (UNITY_INCLUDE_TESTS undefined) or when a filter
+# matches nothing, and it is how the suite can rot while the script keeps saying PASS. These are
+# minimums, not exact counts: adding cases never trips them, deleting them does.
+MINIMUM_CASES = {'EditMode': 13, 'PlayMode': 25}
+
 try:
     root = ET.parse(xml).getroot()
 except Exception as exc:
     print(f"{platform}: could not read results ({exc})"); sys.exit(1)
 total, passed, failed = root.get('total'), root.get('passed'), root.get('failed')
-print(f"{platform}: total={total} passed={passed} failed={failed}")
+inconclusive = root.get('inconclusive')
+print(f"{platform}: total={total} passed={passed} failed={failed} inconclusive={inconclusive}")
+
 bad = False
+need = MINIMUM_CASES.get(platform)
+if need is not None and int(total or 0) < need:
+    print(f"  only {total} cases ran, expected at least {need}: the asmdef or the filter dropped them")
+    bad = True
+# Assert.Inconclusive is neither skipped nor failed in the XML, so it has to be read on its own.
+if inconclusive not in (None, '0'):
+    print(f"  {inconclusive} inconclusive case(s): an inconclusive test asserts nothing")
+    bad = True
+
 for tc in root.iter('test-case'):
     if tc.get('result') != 'Passed':
         bad = True

@@ -57,6 +57,13 @@ jobs:
       - name: benchmark self-check
         run: ./scripts/bench.sh > /dev/null
 
+      # The manual build (NEXTTASK_NETCORE) targets net8.0 + netstandard2.1 against no UnityEngine
+      # at all. It is the only place that target is compiled and the server suite is the only place
+      # the pump-driven path is exercised, so leaving it out of CI made scripts/ci.sh's "the workflow
+      # calls the same commands" claim false: ci.sh was strictly stronger than CI.
+      - name: manual build (server)
+        run: ./scripts/server-tests.sh full
+
   metadata:
     name: package, release invariants
     runs-on: ubuntu-latest
