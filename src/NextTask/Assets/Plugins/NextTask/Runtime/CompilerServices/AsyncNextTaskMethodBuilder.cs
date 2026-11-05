@@ -8,6 +8,32 @@ using System.Security;
 
 namespace Next.Tasks.CompilerServices
 {
+#if ENABLE_IL2CPP
+    /// <summary>
+    /// The IL2CPP deferral (a workaround for a codegen bug: calling another class's method from a
+    /// struct's method) can throw — `AddAction` rejects a loop that was never initialized and a timing
+    /// that was not injected. Three of the four call sites run inside a `finally` or before the
+    /// unobserved-exception publish, so a throw there replaced a successful await's result and skipped
+    /// the publish; the runner also never went back to its pool. The fallback is what the non-IL2CPP
+    /// build does: return immediately. If the continuation happened to be registered before the throw,
+    /// the scheduled call is rejected by the token check, so the instance still cannot be pooled twice.
+    /// </summary>
+    internal static class DeferredReturn
+    {
+        public static void Schedule(Action returnDelegate)
+        {
+            try
+            {
+                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, returnDelegate);
+            }
+            catch
+            {
+                returnDelegate();
+            }
+        }
+    }
+#endif
+
     internal interface IStateMachineRunner
     {
         Action MoveNext { get; }
@@ -206,7 +232,7 @@ namespace Next.Tasks.CompilerServices
 #if ENABLE_IL2CPP
                 // workaround for IL2CPP bug (calling methods of another class from a struct's method).
                 returnToken = token;
-                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, returnDelegate);
+                DeferredReturn.Schedule(returnDelegate);
 #else
                 Return(token);
 #endif
@@ -317,7 +343,7 @@ namespace Next.Tasks.CompilerServices
             {
 #if ENABLE_IL2CPP
                 returnToken = token;
-                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, returnDelegate);
+                DeferredReturn.Schedule(returnDelegate);
 #else
                 Return(token);
 #endif
@@ -562,7 +588,7 @@ namespace Next.Tasks.CompilerServices
             if (runner != null)
             {
 #if ENABLE_IL2CPP
-                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, runner.ReturnAction);
+                DeferredReturn.Schedule(runner.ReturnAction);
 #else
                 runner.Return();
 #endif
@@ -580,7 +606,7 @@ namespace Next.Tasks.CompilerServices
             if (runner != null)
             {
 #if ENABLE_IL2CPP
-                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.LastPostLateUpdate, runner.ReturnAction);
+                DeferredReturn.Schedule(runner.ReturnAction);
 #else
                 runner.Return();
 #endif

@@ -37,6 +37,14 @@
 
 ### Fixed
 
+- The `ENABLE_IL2CPP` deferred return (a workaround for a codegen bug) could throw from inside a
+  `finally`, or between returning the runner and publishing an unobserved exception. `AddAction`
+  rejects a loop that was never initialized, so a successful await surfaced as
+  `InvalidOperationException`, the failure was dropped, and the runner never went back to its pool.
+  `DeferredReturn.Schedule` falls back to the immediate return. `scripts/verify.sh` also gained an
+  `ENABLE_IL2CPP + NEXTTASK_TASK_TRACKING` pass (a bare `-p:DefineConstants` replaces rather than
+  appends, so the IL2CPP pass was running with every pool/tracker assertion compiled out) and an
+  `il2cppdefer` probe.
 - **Returning a pooled source is now one atomic claim.** The guard was `if (token != core.Version)
   return false;` followed by `Reset()` and the pool push. Two consumers racing on the same completed
   task could both pass that check before either reset, so each one reset and each one pushed: the pool

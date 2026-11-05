@@ -47,4 +47,20 @@ if [[ "${1:-}" == "il2cpp" || "${1:-}" == "full" ]]; then
   echo
   echo "==> host tests with ENABLE_IL2CPP defined"
   dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=ENABLE_IL2CPP
+
+  # ENABLE_IL2CPP and NEXTTASK_TASK_TRACKING in one pass on purpose: DefineConstants replaces rather
+  # than appends, so the plain ENABLE_IL2CPP pass above runs with the tracker compiled out and every
+  # "the instance went back to its pool" assertion in it is vacuous. This is the pass that can see a
+  # leaked runner in the IL2CPP branch.
+  # The semicolon has to be escaped as %3B: MSBuild splits a -p: value on ';' and rejects the second
+  # half as an unknown switch (MSB1006), so a plain quoted "A;B" does not work here.
+  echo
+  echo "==> host tests with ENABLE_IL2CPP + NEXTTASK_TASK_TRACKING (the IL2CPP branch with real assertions)"
+  dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=ENABLE_IL2CPP%3BNEXTTASK_TASK_TRACKING
+
+  # Separate process: the probe drops the timing the IL2CPP deferral targets, which no other test in
+  # the same process may observe.
+  echo
+  echo "==> IL2CPP deferred-return probe (separate process)"
+  dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=ENABLE_IL2CPP -- il2cppdefer
 fi

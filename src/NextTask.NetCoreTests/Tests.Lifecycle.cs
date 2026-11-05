@@ -196,6 +196,92 @@ static partial class Tests
 #endif
     }
 
+    /// <summary>
+    /// `ENABLE_IL2CPP` defers the runner/promise return to LastPostLateUpdate (a workaround for an
+    /// IL2CPP codegen bug). That call can throw — the loop may not be initialized, or the timing may
+    /// not be injected — and it ran from a `finally`/before the publish, so a successful await could
+    /// surface as InvalidOperationException and the unobserved exception was dropped on the floor.
+    /// This probe removes the timing it defers to and then does exactly those two things.
+    /// </summary>
+    internal static int RunIl2CppDeferProbe()
+    {
+#if !ENABLE_IL2CPP
+        Console.WriteLine("SKIP  il2cppdefer: ENABLE_IL2CPP not defined, the deferral path is not compiled in");
+        return 0;
+#else
+        var failures = 0;
+        void Expect(bool condition, string what)
+        {
+            Console.WriteLine($"{(condition ? "PASS" : "FAIL")}  il2cppdefer: {what}");
+            if (!condition) failures++;
+        }
+
+        // Reachable version of the deferral bug: a task whose source is already complete can be awaited
+        // without a player loop at all, and then the only thing the `finally` does is defer the return.
+        // If that throws, an await that had already succeeded surfaces as an exception instead.
+        var completed = new NextTaskCompletionSource<int>();
+        completed.TrySetResult(9);
+        int early = 0;
+        Exception earlyCaught = null;
+        try { early = AwaitCompletedAsync(completed).GetAwaiter().GetResult(); }
+        catch (Exception ex) { earlyCaught = ex; }
+        Expect(earlyCaught == null && early == 9,
+            $"an await of an already-complete source survives an unusable loop (value={early}, caught={earlyCaught?.GetType().Name ?? "none"})");
+
+        var loop = UnityEngine.LowLevel.PlayerLoop.GetCurrentPlayerLoop();
+        PlayerLoopHelper.Initialize(ref loop);
+        // The case the deferral cannot honour: the timing it defers to is not there.
+        PlayerLoopHelper.ClearTiming(PlayerLoopTiming.LastPostLateUpdate);
+
+        long failuresBefore = PlayerLoopHelper.LoopItemFailureCount;
+        var valueTask = ValueAfterYieldAsync();
+        HostLoop.Pump(3);
+        int value = 0;
+        Exception caught = null;
+        try { value = valueTask.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+        Expect(caught == null && value == 7,
+            $"an await that succeeded still delivers its value (value={value}, caught={caught?.GetType().Name ?? "none"})");
+        Expect(PlayerLoopHelper.LoopItemFailureCount == failuresBefore,
+            $"a return that cannot be deferred is not a loop item failure (delta={PlayerLoopHelper.LoopItemFailureCount - failuresBefore})");
+
+        // The void path returns the runner before publishing; a throw in between skipped the publish.
+        int published = 0;
+        Action<Exception> handler = _ => published++;
+        NextTaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            ThrowAfterYield();
+            HostLoop.Pump(3);
+        }
+        finally
+        {
+            NextTaskScheduler.UnobservedTaskException -= handler;
+        }
+
+        Expect(published == 1, $"an unobserved exception still reaches the hub (published={published})");
+        return failures == 0 ? 0 : 1;
+#endif
+    }
+
+#if ENABLE_IL2CPP
+    static async NextTask<int> ValueAfterYieldAsync()
+    {
+        await NextTask.Yield();
+        return 7;
+    }
+
+    static async NextTask<int> AwaitCompletedAsync(NextTaskCompletionSource<int> source)
+    {
+        return await source.Task;
+    }
+
+    static async NextTaskVoid ThrowAfterYield()
+    {
+        await NextTask.Yield();
+        throw new ApplicationException("il2cppdefer boom");
+    }
+#endif
+
     static int RunLifecycleRegressions()
     {
         // L1. A stale producer reference must not pre-complete a source that is sitting in the pool:
