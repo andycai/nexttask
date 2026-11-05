@@ -233,6 +233,47 @@ static partial class Tests
 #endif
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static NextTask CreateTrackedStackTask() => NextTask.DelayFrame(1);
+
+    /// <summary>
+    /// With <see cref="TaskTracker.CaptureStacks"/> on, the recorded stack has to start at the code that
+    /// created the task. It used to start with the capture and the library's own rent frames, so the first
+    /// lines of every diagnostic entry named the tracker instead of the caller.
+    /// </summary>
+    static void RunTrackerStackCapture()
+    {
+#if NEXTTASK_TASK_TRACKING
+        TaskTracker.Enabled = true;
+        TaskTracker.CaptureStacks = true;
+        try
+        {
+            TaskTracker.Clear();
+            var task = CreateTrackedStackTask();
+            var entries = TaskTracker.Snapshot();
+            Check(entries.Count == 1, $"tracker stacks: one entry is recorded (got {entries.Count})");
+
+            var stack = entries.Count == 0 ? string.Empty : entries[0].StackTrace ?? string.Empty;
+            var head = string.Join(" | ", stack.Split('\n'));
+            Check(stack.Contains(nameof(CreateTrackedStackTask)),
+                "tracker stacks: the capture names the code that created the task");
+            Check(!stack.Contains("get_StackTrace") && !stack.Contains("TrackActiveTask"),
+                "tracker stacks: the capture and the tracker's own frames are trimmed");
+            Check(!stack.Contains(".Rent"), "tracker stacks: the rent frame above the caller is trimmed");
+            Console.WriteLine($"       tracker stacks head: {head.Substring(0, Math.Min(300, head.Length))}");
+
+            task.Forget();
+            HostLoop.Pump(3);
+        }
+        finally
+        {
+            TaskTracker.CaptureStacks = false;
+        }
+#else
+        Skip("tracker stacks — build without NEXTTASK_TASK_TRACKING compiles TrackActiveTask out");
+#endif
+    }
+
     internal static int Run()
     {
         // Initialize the real injection path over the stubbed player loop.
@@ -240,6 +281,7 @@ static partial class Tests
         PlayerLoopHelper.Initialize(ref loop);
 
         RunTrackerSelfCheck();
+        RunTrackerStackCapture();
 
         // 1. 100k Yield awaits: zero GC allocation.
         {

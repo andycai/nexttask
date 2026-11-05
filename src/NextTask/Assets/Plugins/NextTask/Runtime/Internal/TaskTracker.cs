@@ -110,7 +110,7 @@ namespace Next.Tasks
         {
             if (!Enabled) return;
 
-            var stack = CaptureStacks ? Environment.StackTrace : null;
+            var stack = CaptureStacks ? CaptureStack(skipFrame) : null;
             var entry = new Entry(
                 new WeakReference(task),
                 task.GetType().Name,
@@ -125,6 +125,32 @@ namespace Next.Tasks
                 entries.Remove(task);
                 entries.Add(task, entry);
             }
+        }
+
+        /// <summary>
+        /// The creation stack without the frames every entry shares. <c>skipFrame</c> counts frames starting
+        /// at this method (the call sites pass the number of library frames between their caller and the
+        /// tracker), and <c>Environment.StackTrace</c> adds one more in front of it: the runtime's own
+        /// <c>System.Environment.get_StackTrace</c> frame. Without the trim, every entry's first lines named
+        /// the tracker instead of the code that created the task — the only thing the capture is for.
+        /// </summary>
+        static string CaptureStack(int skipFrame)
+        {
+            var lines = Environment.StackTrace.Split('\n');
+            var toDrop = skipFrame + 1; // + the runtime's get_StackTrace frame
+            var dropped = 0;
+            var kept = new List<string>(lines.Length);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (dropped < toDrop && line.TrimStart().StartsWith("at ", StringComparison.Ordinal))
+                {
+                    dropped++;
+                    continue;
+                }
+                kept.Add(line);
+            }
+            return string.Join("\n", kept);
         }
 
         [Conditional("UNITY_EDITOR")]

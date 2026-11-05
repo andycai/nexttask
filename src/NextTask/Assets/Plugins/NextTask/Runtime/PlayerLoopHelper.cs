@@ -484,6 +484,13 @@ namespace Next.Tasks
         static void OnPlayModeStateChanged(PlayModeStateChange state)
         {
             if (state != PlayModeStateChange.EnteredEditMode && state != PlayModeStateChange.ExitingEditMode) return;
+
+            // Tracker entries belong to the play session that is ending: a pooled source is reused by the
+            // next session under a new entry, so the old one is never removed and the window would list the
+            // last session's leftovers forever. Cleared before the per-timing drain below so a task that is
+            // dropped there does not remove an entry that is already gone.
+            TaskTracker.Clear();
+
             var snapshot = Volatile.Read(ref runners);
             if (snapshot == null) return;
 
