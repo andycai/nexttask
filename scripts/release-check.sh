@@ -128,10 +128,10 @@ done < <(git ls-files 'src/NextTask/Assets/**/*.cs' 'src/NextTask/Assets/**/*.as
 # compile them either, so nothing in the pipeline would notice them being deleted or silently
 # dropping out of an asmdef. A floor per attribute catches that: adding cases never trips it.
 unity_test_count=$(git grep -h -c -E '[[:space:]]*\[(Test|UnityTest)\]' -- src/NextTask/Assets/Plugins/NextTask/Tests | awk '{sum += $1} END {print sum + 0}')
-if [ "$unity_test_count" -lt 38 ]; then
-  err "only $unity_test_count [Test]/[UnityTest] cases found (expected >= 38: 13 EditMode + 25 PlayMode)"
+if [ "$unity_test_count" -lt 39 ]; then
+  err "only $unity_test_count [Test]/[UnityTest] cases found (expected >= 39: 13 EditMode + 26 PlayMode)"
 else
-  ok "$unity_test_count [Test]/[UnityTest] cases present (13 EditMode + 25 PlayMode)"
+  ok "$unity_test_count [Test]/[UnityTest] cases present (13 EditMode + 26 PlayMode)"
 fi
 
 # 5. CHANGELOG agrees with package.json about "which version is this tree"

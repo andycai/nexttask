@@ -47,7 +47,7 @@ xml, platform = sys.argv[1], sys.argv[2]
 # That happens when the test asmdef is not compiled (UNITY_INCLUDE_TESTS undefined) or when a filter
 # matches nothing, and it is how the suite can rot while the script keeps saying PASS. These are
 # minimums, not exact counts: adding cases never trips them, deleting them does.
-MINIMUM_CASES = {'EditMode': 13, 'PlayMode': 25}
+MINIMUM_CASES = {'EditMode': 13, 'PlayMode': 26}
 
 try:
     root = ET.parse(xml).getroot()

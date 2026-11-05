@@ -101,11 +101,26 @@ static partial class Tests
             Check(pumps != 1, "a custom instruction is never evaluated in the frame it is yielded");
         }
 
-        // 47. WaitForEndOfFrame is still an approximation (no rendering in batchmode), and the fixed
-        //     marker must not complete in the yielding frame either (the exact phase is 47b).
+        // 47. WaitForEndOfFrame is a phase marker too: it resumes at the end of the same frame, exactly
+        //     where `await NextTask.WaitForEndOfFrame()` resumes. Parking one Update tick used to resume the
+        //     coroutine a whole frame later than the await path.
         {
-            var pumps = PumpsUntilCompleted(AwaitEndOfFrame());
-            Check(pumps == 2, $"WaitForEndOfFrame waits at least one frame (got {pumps})");
+            var coroutinePhases = new List<HostLoop.Phase>();
+            var coroutinePumps = PumpsUntilCompleted(EndOfFrameResumptions(coroutinePhases));
+
+            var awaitPhases = new List<HostLoop.Phase>();
+            var awaitTask = AwaitEndOfFrameResumptions(awaitPhases);
+            var awaitPumps = PumpsToSettle(awaitTask);
+            awaitTask.GetAwaiter().GetResult();
+
+            Console.WriteLine($"       end of frame: coroutine pumps={coroutinePumps} phases=[{string.Join(", ", coroutinePhases)}],"
+                + $" await pumps={awaitPumps} phases=[{string.Join(", ", awaitPhases)}]");
+            Check(coroutinePhases.Count == 2 && coroutinePhases.TrueForAll(p => p == HostLoop.Phase.PostLateUpdate),
+                $"end of frame: the coroutine resumes at the end of the frame (got [{string.Join(", ", coroutinePhases)}])");
+            Check(coroutinePumps == awaitPumps && coroutinePhases.Count == awaitPhases.Count
+                  && coroutinePhases.TrueForAll(p => awaitPhases.Contains(p)),
+                $"end of frame: yielding it and awaiting it resume at the same point ({coroutinePumps} vs {awaitPumps} pumps)");
+
             var fixedPumps = PumpsUntilCompleted(AwaitFixedUpdate());
             Check(fixedPumps == 2, $"WaitForFixedUpdate waits at least one fixed tick (got {fixedPumps})");
         }
@@ -524,6 +539,25 @@ static partial class Tests
         for (var i = 0; i < steps; i++)
         {
             yield return new WaitForFixedUpdate();
+            phases.Add(HostLoop.CurrentPhase);
+        }
+    }
+
+    static IEnumerator EndOfFrameResumptions(List<HostLoop.Phase> phases)
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            yield return new WaitForEndOfFrame();
+            phases.Add(HostLoop.CurrentPhase);
+        }
+    }
+
+    /// <summary>The await half of the same instruction, driven from the same point in the frame.</summary>
+    static async NextTask AwaitEndOfFrameResumptions(List<HostLoop.Phase> phases)
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            await NextTask.WaitForEndOfFrame();
             phases.Add(HostLoop.CurrentPhase);
         }
     }

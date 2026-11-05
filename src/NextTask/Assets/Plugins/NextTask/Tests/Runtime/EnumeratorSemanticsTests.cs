@@ -76,6 +76,32 @@ namespace Next.Tasks.Tests
         }
 
         [UnityTest]
+        public IEnumerator WaitForEndOfFrame_ResumesWhereTheAwaitPathResumes()
+        {
+            // Unity's own coroutine never resumes from WaitForEndOfFrame in batchmode (no presentation), so
+            // the reference is the other half of this library: `await NextTask.WaitForEndOfFrame()` is
+            // defined as LastPostLateUpdate, i.e. later in the same frame. The bridge used to park one
+            // Update tick for the same instruction, which resumed the coroutine a whole frame later — a
+            // migrated screenshot coroutine captured a different frame than its await replacement.
+            //
+            // Measured from inside each body, from its own yield/await point: the question is exactly "does
+            // the code after it run in the same frame", so the library's one-frame StartOffset (the
+            // coroutine's first step is a tick later than an await registered inline) must not be counted.
+            var coroutineFrames = -1;
+            yield return MeasureOurFrames(EndOfFrameBodyAt(f => coroutineFrames = f), _ => { });
+
+            var awaitFrames = -1;
+            yield return MeasureAwaitFrames(EndOfFrameAwaitBody, f => awaitFrames = f);
+
+            Debug.Log($"MEASURED end of frame: coroutine resumes after {coroutineFrames} frame(s),"
+                + $" await path after {awaitFrames}");
+            Assert.AreEqual(0, coroutineFrames,
+                "yield return new WaitForEndOfFrame() must resume in the frame that yielded it");
+            Assert.AreEqual(awaitFrames, coroutineFrames,
+                $"the coroutine and the await path must resume at the same point ({coroutineFrames} vs {awaitFrames})");
+        }
+
+        [UnityTest]
         public IEnumerator PhaseMarkers_DoNotHangWithoutRendering()
         {
             // WaitForEndOfFrame never completes inside a batchmode coroutine; the bridge treats the
@@ -273,6 +299,18 @@ namespace Next.Tasks.Tests
             task.GetAwaiter().GetResult();
         }
 
+        /// <summary>
+        /// Same start convention as <see cref="MeasureOurFrames"/>, for a body that is itself an await: the
+        /// body measures its own frame distance, so both paths count from the frame the work was started in.
+        /// </summary>
+        static IEnumerator MeasureAwaitFrames(Func<Action<int>, NextTask> body, Action<int> report)
+        {
+            yield return null;
+            var task = body(report);
+            yield return SettleOrFail(task, "await");
+            task.GetAwaiter().GetResult();
+        }
+
         static IEnumerator MeasureFixedTimes(bool unity, int steps, List<double> times)
         {
             var body = FixedStepBody(steps, times);
@@ -351,6 +389,22 @@ namespace Next.Tasks.Tests
         static IEnumerator EndOfFrameBody()
         {
             yield return new WaitForEndOfFrame();
+        }
+
+        /// <summary>Reports how many frames passed between the yield and the resumption.</summary>
+        static IEnumerator EndOfFrameBodyAt(Action<int> report)
+        {
+            var start = Time.frameCount;
+            yield return new WaitForEndOfFrame();
+            report(Time.frameCount - start);
+        }
+
+        /// <summary>The await half of the same Unity instruction; reports the frame it resumed on.</summary>
+        static async NextTask EndOfFrameAwaitBody(Action<int> report)
+        {
+            var start = Time.frameCount;
+            await NextTask.WaitForEndOfFrame();
+            report(Time.frameCount - start);
         }
 
         static IEnumerator FixedUpdateBody()

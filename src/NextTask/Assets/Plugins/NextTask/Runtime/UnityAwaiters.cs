@@ -307,7 +307,7 @@ namespace Next.Tasks
         // we resume one frame earlier in that degenerate case.
         sealed class EnumeratorPromise : LoopPromise<EnumeratorPromise, AsyncUnit>, IPlayerLoopItemDropped
         {
-            enum WaitKind { None, Frame, Custom, GameTime, FixedStep, AsyncOperation }
+            enum WaitKind { None, Frame, Custom, GameTime, FixedStep, EndOfFrame, AsyncOperation }
 
             // Scratch buffer, reused across rentals. Deep nesting grows it only while it lasts.
             IEnumerator[] stack = new IEnumerator[4];
@@ -401,9 +401,10 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
-                // While a fixed step is pending the promise stays on the Update runner as a cancellation
-                // watchdog: the pooled node (FixedStepNode) does the actual driving in the fixed phase.
-                if (waitKind == WaitKind.FixedStep) return true;
+                // While a phase-marker wait is pending the promise stays on the Update runner as a
+                // cancellation watchdog: the pooled node (SignalNode) drives the resumption in the phase the
+                // yielded instruction names.
+                if (waitKind == WaitKind.FixedStep || waitKind == WaitKind.EndOfFrame) return true;
                 if (depth == 0) return false;
 
                 try
@@ -444,27 +445,20 @@ namespace Next.Tasks
                 }
             }
 
-            /// <summary>
-            /// The fixed step the coroutine waited for has arrived. Runs on the FixedUpdate runner, so user
-            /// code after `yield return new WaitForFixedUpdate()` executes in the fixed phase. A node from
-            /// a canceled or re-rented driver is ignored (epoch), and a canceled token is left to the
-            /// Update watchdog so disposal never waits for physics.
-            /// </summary>
-            /// <summary>
-            /// The fixed node was dropped by a teardown before the step arrived (partial clear). Degrade
-            /// the wait to the Update watchdog so the coroutine resumes instead of hanging on a node that
-            /// no longer exists. The product teardown runs FixedUpdate.Run before its Clear, so this path
-            /// is only reachable through a partial clear.
-            /// </summary>
-            void OnFixedStepDropped(int scheduledEpoch)
-            {
-                if (scheduledEpoch != epoch || waitKind != WaitKind.FixedStep) return;
-                waitKind = WaitKind.None;
-            }
+            static WaitKind KindOf(PlayerLoopTiming timing) =>
+                timing == PlayerLoopTiming.FixedUpdate ? WaitKind.FixedStep : WaitKind.EndOfFrame;
 
-            void OnFixedStep(int scheduledEpoch)
+            /// <summary>
+            /// The phase marker the coroutine waited for has arrived: the fixed step for
+            /// <c>WaitForFixedUpdate</c> (FixedUpdate runner) or the end of the frame for
+            /// <c>WaitForEndOfFrame</c> (LastPostLateUpdate runner). User code after the yield therefore runs
+            /// in that phase, the same place the await path resumes. A node from a canceled or re-rented
+            /// driver is ignored (epoch), and a canceled token is left to the Update watchdog so disposal
+            /// never waits for physics or for a frame that is not being rendered.
+            /// </summary>
+            void OnSignal(int scheduledEpoch, PlayerLoopTiming timing)
             {
-                if (scheduledEpoch != epoch || waitKind != WaitKind.FixedStep) return;
+                if (scheduledEpoch != epoch || waitKind != KindOf(timing)) return;
                 if (cancellationToken.IsCancellationRequested) return;
 
                 waitKind = WaitKind.None;
@@ -477,6 +471,18 @@ namespace Next.Tasks
                     ReleaseStack(dispose: false);
                     core.TrySetException(ex);
                 }
+            }
+
+            /// <summary>
+            /// The signal node was dropped by a teardown before the phase arrived (partial clear). Degrade
+            /// the wait to the Update watchdog so the coroutine resumes instead of hanging on a node that no
+            /// longer exists. The product teardown runs FixedUpdate.Run before its Clear, so this path is
+            /// only reachable through a partial clear.
+            /// </summary>
+            void OnSignalDropped(int scheduledEpoch, PlayerLoopTiming timing)
+            {
+                if (scheduledEpoch != epoch || waitKind != KindOf(timing)) return;
+                waitKind = WaitKind.None;
             }
 
             /// <summary>
@@ -546,14 +552,19 @@ namespace Next.Tasks
                         // Update runner so cancellation is observed every frame; a small pooled node does
                         // the resume on the FixedUpdate runner.
                         waitKind = WaitKind.FixedStep;
-                        FixedStepNode.Schedule(this, epoch);
+                        SignalNode.Schedule(this, epoch, PlayerLoopTiming.FixedUpdate);
                         return true;
                     }
 
                     if (yielded is WaitForEndOfFrame)
                     {
-                        // Approximated by the next Update tick (see docs/COMPATIBILITY.md).
-                        Park(1);
+                        // Same timing as NextTask.WaitForEndOfFrame(): LastPostLateUpdate, i.e. after the
+                        // late phase of THIS frame. Parking one Update tick resumed the coroutine a whole
+                        // frame later than the await path, so a migrated screenshot coroutine captured a
+                        // different frame than its await replacement. Whether that is after presentation is
+                        // still unverified in batchmode (see docs/COMPATIBILITY.md).
+                        waitKind = WaitKind.EndOfFrame;
+                        SignalNode.Schedule(this, epoch, PlayerLoopTiming.LastPostLateUpdate);
                         return true;
                     }
 
@@ -640,24 +651,27 @@ namespace Next.Tasks
             }
 
             /// <summary>
-            /// One-shot item on the FixedUpdate runner. It carries the rental epoch, so a node that fires
-            /// after a cancellation or a re-rent is a no-op instead of driving a new tenant.
+            /// One-shot item on the runner of the phase the coroutine is waiting for (FixedUpdate for
+            /// <c>WaitForFixedUpdate</c>, LastPostLateUpdate for <c>WaitForEndOfFrame</c>). It carries the
+            /// rental epoch, so a node that fires after a cancellation or a re-rent is a no-op instead of
+            /// driving a new tenant.
             /// </summary>
-            sealed class FixedStepNode : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<FixedStepNode>
+            sealed class SignalNode : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<SignalNode>
             {
-                static TaskPool<FixedStepNode> pool;
+                static TaskPool<SignalNode> pool;
                 static int poolRegistered;
 
-                FixedStepNode nextNode;
-                public ref FixedStepNode NextNode => ref nextNode;
+                SignalNode nextNode;
+                public ref SignalNode NextNode => ref nextNode;
 
                 EnumeratorPromise parent;
+                PlayerLoopTiming timing;
                 int epoch;
                 bool live;
 
-                FixedStepNode() { }
+                SignalNode() { }
 
-                public static void Schedule(EnumeratorPromise parent, int epoch)
+                public static void Schedule(EnumeratorPromise parent, int epoch, PlayerLoopTiming timing)
                 {
                     if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
                     {
@@ -665,14 +679,15 @@ namespace Next.Tasks
                     }
                     if (!pool.TryPop(out var node))
                     {
-                        node = new FixedStepNode();
+                        node = new SignalNode();
                     }
                     node.parent = parent;
+                    node.timing = timing;
                     node.epoch = epoch;
                     node.live = true;
                     try
                     {
-                        PlayerLoopHelper.AddAction(PlayerLoopTiming.FixedUpdate, node);
+                        PlayerLoopHelper.AddAction(timing, node);
                     }
                     catch
                     {
@@ -690,10 +705,11 @@ namespace Next.Tasks
                     live = false;
                     var target = parent;
                     var scheduledEpoch = epoch;
+                    var scheduledTiming = timing;
                     parent = null;
                     epoch = 0;
                     pool.TryPush(this);
-                    if (target != null) target.OnFixedStepDropped(scheduledEpoch);
+                    if (target != null) target.OnSignalDropped(scheduledEpoch, scheduledTiming);
                 }
 
                 public bool MoveNext()
@@ -702,10 +718,11 @@ namespace Next.Tasks
                     live = false;
                     var target = parent;
                     var scheduledEpoch = epoch;
+                    var scheduledTiming = timing;
                     parent = null;
                     epoch = 0;
                     pool.TryPush(this);
-                    if (target != null) target.OnFixedStep(scheduledEpoch);
+                    if (target != null) target.OnSignal(scheduledEpoch, scheduledTiming);
                     return false;
                 }
             }
