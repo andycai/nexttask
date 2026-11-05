@@ -586,6 +586,25 @@ static partial class Tests
             catch (ArgumentNullException) { Check(true, "null typed task source is rejected"); }
         }
 
+        // 18b. FromException(null) has to fail before it rents: the pooled source used to be created and
+        //      tracked first, and TrySetException then threw ArgumentNullException, leaking one pool
+        //      instance and one tracker entry per call.
+        {
+            MarkTrackerBaseline();
+            var pooledBefore = TaskPool.PooledCount;
+
+            var rejected = 0;
+            try { NextTask.FromException(null); }
+            catch (ArgumentNullException ex) { if (ex.ParamName == "ex") rejected++; }
+            try { NextTask.FromException<int>(null); }
+            catch (ArgumentNullException ex) { if (ex.ParamName == "ex") rejected++; }
+
+            Check(rejected == 2, $"FromException(null) is rejected with the parameter named (got {rejected}/2)");
+            Check(TaskPool.PooledCount == pooledBefore,
+                $"FromException(null) rents nothing (pool {pooledBefore} -> {TaskPool.PooledCount})");
+            CheckTrackerDrained("FromException(null) leaves no tracker entry");
+        }
+
         // 19. Manual source completed from another thread: no corruption of a later rent.
         {
             MarkTrackerBaseline();

@@ -422,6 +422,10 @@ namespace Next.Tasks
         [DebuggerHidden]
         public static NextTask FromException(Exception ex)
         {
+            // Rejected before the rent: TrySetException(null) throws, so the pooled source it was set on
+            // would never be consumed and never return — one leaked instance plus one tracker entry per call.
+            if (ex == null) throw new ArgumentNullException(nameof(ex));
+
             if (ex is OperationCanceledException oce)
             {
                 return FromCanceled(oce.CancellationToken);
@@ -435,6 +439,8 @@ namespace Next.Tasks
         [DebuggerHidden]
         public static NextTask<T> FromException<T>(Exception ex)
         {
+            if (ex == null) throw new ArgumentNullException(nameof(ex));
+
             var source = AutoResetNextTaskCompletionSource<T>.Create();
             source.TrySetException(ex);
             return new NextTask<T>(source, source.Version);
