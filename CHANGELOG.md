@@ -37,6 +37,16 @@
 
 ### Fixed
 
+- **Returning a pooled source is now one atomic claim.** The guard was `if (token != core.Version)
+  return false;` followed by `Reset()` and the pool push. Two consumers racing on the same completed
+  task could both pass that check before either reset, so each one reset and each one pushed: the pool
+  held the instance twice and its next two `Create()` calls handed one object to two tenants, which then
+  overwrote each other's state. `NextTaskCompletionSourceCore.TryClaimReturn` folds the token check and
+  the ownership claim into one compare-exchange, and `Reset()` hands the claim to the next tenant.
+  A racing second consumer may still observe the value (the contract is single-consumer); it can no
+  longer corrupt the pool. The deterministic two-thread replay lives behind the `NEXTTASK_TESTING`
+  seam, because the window is a few instructions wide and a stress loop only finds it by luck.
+
 - `UnityWebRequest` awaiters fault with `UnityWebRequestException` for every error class, matching
   UniTask's awaiter behavior: `result` is `ConnectionError`, `ProtocolError` or `DataProcessingError`.
   The check used to read `isNetworkError` alone, which covers connection failures only, so an HTTP

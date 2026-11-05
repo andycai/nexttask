@@ -300,6 +300,24 @@ namespace Next.Tasks
         }
     }
 
+#if NEXTTASK_TESTING
+    /// <summary>
+    /// Test-only seam: widens the window between "this consumer owns the return" and the reset/push,
+    /// so the two-thread interleaving that used to double-push a pooled instance can be replayed
+    /// deterministically instead of hoped for in a stress loop. Compiled out of shipping builds.
+    /// </summary>
+    internal static class NextTaskReturnSeam
+    {
+        internal static Action<object> BeforeReset;
+
+        internal static void Enter(object instance)
+        {
+            var hook = BeforeReset;
+            if (hook != null) hook(instance);
+        }
+    }
+#endif
+
     internal static class NextTaskCompletionSourceShared // separated out of generic to avoid duplication
     {
         internal static readonly Action<object> s_sentinel = CompletionSentinel;
@@ -320,6 +338,7 @@ namespace Next.Tasks
         int version;
         bool hasUnhandledError;
         int completedCount; // 0 == not completed
+        int returnClaim;    // 0 == no consumer has taken ownership of the return; 1 == claimed
         Action<object> continuation;
         object continuationState;
 
@@ -334,7 +353,28 @@ namespace Next.Tasks
             hasUnhandledError = false;
             continuation = null;
             continuationState = null;
+            // Handed to the next tenant: the new completion starts unclaimed.
+            Volatile.Write(ref returnClaim, 0);
         }
+
+        /// <summary>
+        /// Claims the exclusive right to reset and pool this completion.
+        ///
+        /// The token check and the claim have to be one atomic step. Checking `token != version` and
+        /// then resetting left a window where two consumers of the same completed promise both passed
+        /// the check before either reset, so each one Reset() and each one pushed the instance: the pool
+        /// then held one object twice and handed it to two tenants, which overwrote each other's state.
+        /// </summary>
+        [DebuggerHidden]
+        public bool TryClaimReturn(int token)
+        {
+            if (token != version) return false;
+            return Interlocked.CompareExchange(ref returnClaim, 1, 0) == 0;
+        }
+
+        /// <summary>Gives the claim back when the return cannot be completed after claiming it.</summary>
+        [DebuggerHidden]
+        public void ReleaseReturnClaim() => Volatile.Write(ref returnClaim, 0);
 
         [DebuggerHidden]
         void ReportUnhandledError()
@@ -641,18 +681,30 @@ namespace Next.Tasks
 
         bool TryReturn(int token)
         {
-            if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
+            // One consumer owns the return, and the ownership is claimed atomically with the token
+            // check (see TryClaimReturn). A racing second consumer gets false instead of resetting and
+            // pushing the same instance a second time.
+            if (!core.TryClaimReturn(token)) return false;
+#if NEXTTASK_TESTING
+            NextTaskReturnSeam.Enter(this);
+#endif
             if (DeferReturn(token)) return false;
             return ReturnToPool(token);
         }
 
         /// <summary>
         /// Reset and push. Also used by a deferred return once the runner has released the promise; the
-        /// pool must never contain an instance that is still registered on a runner.
+        /// pool must never contain an instance that is still registered on a runner. Callers reached
+        /// from <see cref="TryReturn"/> already hold the return claim; the rollback paths that call this
+        /// directly never consumed the promise, so there is no claim to hold.
         /// </summary>
         protected bool ReturnToPool(int token)
         {
-            if (token != core.Version) return false;
+            if (token != core.Version)
+            {
+                core.ReleaseReturnClaim();
+                return false;
+            }
             TaskTracker.RemoveTracking(this);
             core.Reset();
             ResetState();
@@ -679,6 +731,16 @@ namespace Next.Tasks
         // CreateUnpooled: a raw reference to a pooled instance is indistinguishable from the next tenant.
         bool pooled;
 
+#if NEXTTASK_TESTING
+        /// <summary>
+        /// Test-only: a pooled instance must never be pushed twice. The rent-based check in the test
+        /// suite only sees the damage when the pool happens to hand the same object out twice, which
+        /// made a real double push look like a flake; this counts the push itself.
+        /// </summary>
+        internal static int DoublePushCount;
+        bool pushed;
+#endif
+
         AutoResetNextTaskCompletionSource() { }
 
         static int poolRegistered;
@@ -700,6 +762,9 @@ namespace Next.Tasks
             TaskTracker.TrackActiveTask(result, 3);
             result.lease = result.core.Version;
             result.pooled = true;
+#if NEXTTASK_TESTING
+            result.pushed = false;
+#endif
             return result;
         }
 
@@ -766,10 +831,18 @@ namespace Next.Tasks
 
         bool TryReturn(int token)
         {
-            if (token != core.Version) return false; // stale token: already consumed and pooled; never double-push.
+            // Atomic ownership of the return: see NextTaskCompletionSourceCore.TryClaimReturn.
+            if (!core.TryClaimReturn(token)) return false;
+#if NEXTTASK_TESTING
+            NextTaskReturnSeam.Enter(this);
+#endif
             TaskTracker.RemoveTracking(this);
             core.Reset();
             if (!pooled) return false;
+#if NEXTTASK_TESTING
+            if (pushed) Interlocked.Increment(ref DoublePushCount);
+            pushed = true;
+#endif
             return pool.TryPush(this);
         }
     }

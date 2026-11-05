@@ -673,6 +673,7 @@ static partial class Tests
         RunCombinerSemantics();
         RunCombinerArgumentChecks();
         RunLifecycleRegressions();
+        RunPoolReturnRace();
         RunPlayerLoopOwnership();
         RunLoopContracts();
         RunLoserDiagnostics();

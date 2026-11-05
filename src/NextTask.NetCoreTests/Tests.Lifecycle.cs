@@ -70,6 +70,132 @@ static partial class Tests
         public void Dispose() => throw new ApplicationException("dispose boom");
     }
 
+    /// <summary>
+    /// Two consumers racing on one completed task: only one may take ownership of the return.
+    ///
+    /// The guard used to be `if (token != core.Version) return false;` followed by Reset() and the
+    /// pool push. Two threads could both pass that check before either reset, each Reset() and each
+    /// push, so the pool held the same instance twice — and the next two Create() calls handed one
+    /// instance to two tenants, which then overwrote each other's state. The losers' exceptions are
+    /// counted, not ignored: a double delivery is allowed (the second consumer may still observe the
+    /// value), a shared rent is not.
+    /// </summary>
+    static void RunPoolReturnRace()
+    {
+        const int rounds = 600;
+        int doubleDelivered = 0;
+        int sharedRent = 0;
+
+        for (int round = 0; round < rounds; round++)
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            source.TrySetResult(round);
+
+            Exception left = null;
+            Exception right = null;
+            using (var gate = new Barrier(2))
+            {
+                var a = new Thread(() =>
+                {
+                    gate.SignalAndWait();
+                    try { task.GetAwaiter().GetResult(); } catch (Exception ex) { left = ex; }
+                });
+                var b = new Thread(() =>
+                {
+                    gate.SignalAndWait();
+                    try { task.GetAwaiter().GetResult(); } catch (Exception ex) { right = ex; }
+                });
+                a.Start();
+                b.Start();
+                a.Join();
+                b.Join();
+            }
+
+            if (left == null && right == null) doubleDelivered++;
+
+            // If the same instance went into the pool twice, these two rents are the same object.
+            var first = AutoResetNextTaskCompletionSource<int>.Create();
+            var second = AutoResetNextTaskCompletionSource<int>.Create();
+            if (ReferenceEquals(first, second))
+            {
+                sharedRent++;
+                Console.WriteLine($"       duplicate rent at round {round}: same-object={ReferenceEquals(first, source)}"
+                    + $" roundDelivered={left == null}/{right == null}");
+            }
+        }
+
+        // The rent-based observation only fires when the pool happens to hand out the same object
+        // twice, so on its own it is a flaky detector. The push counter sees the second push itself.
+#if NEXTTASK_TESTING
+        Check(AutoResetNextTaskCompletionSource<int>.DoublePushCount == 0,
+            $"pool return race: no pooled source is pushed twice (double pushes: {AutoResetNextTaskCompletionSource<int>.DoublePushCount})");
+#endif
+        if (sharedRent != 0)
+        {
+            Console.WriteLine($"       pool return race: {sharedRent}/{rounds} rounds rented one instance twice");
+        }
+        Console.WriteLine($"       pool return race: {doubleDelivered}/{rounds} rounds delivered to both consumers");
+
+#if NEXTTASK_TESTING
+        // Deterministic replay of the interleaving the stress loop above only hopes for: park the first
+        // consumer between its ownership check and its reset, let the second consumer run the whole
+        // path, then release the first. Before the return claim existed, both reset and both pushed, so
+        // the pool held one instance twice and the next two rents were the same object.
+        {
+            var source = AutoResetNextTaskCompletionSource<int>.Create();
+            var task = new NextTask<int>(source, source.Version);
+            source.TrySetResult(42);
+
+            using (var parked = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            {
+                int entered = 0;
+                NextTaskReturnSeam.BeforeReset = _ =>
+                {
+                    if (Interlocked.Exchange(ref entered, 1) == 0)
+                    {
+                        parked.Set();
+                        release.Wait(TimeSpan.FromSeconds(5));
+                    }
+                };
+
+                Exception first = null;
+                var parkedConsumer = new Thread(() =>
+                {
+                    try { task.GetAwaiter().GetResult(); } catch (Exception ex) { first = ex; }
+                });
+                try
+                {
+                    parkedConsumer.Start();
+                    Check(parked.Wait(TimeSpan.FromSeconds(5)), "pool return race: the first consumer parked mid-return");
+
+                    // Runs the same return path to completion while the first one is parked.
+                    Exception second = null;
+                    try { task.GetAwaiter().GetResult(); } catch (Exception ex) { second = ex; }
+
+                    release.Set();
+                    parkedConsumer.Join();
+
+                    var a = AutoResetNextTaskCompletionSource<int>.Create();
+                    var b = AutoResetNextTaskCompletionSource<int>.Create();
+                    Check(!ReferenceEquals(a, b),
+                        "pool return race: a parked consumer cannot push a second copy of the instance"
+                        + $" (first={(first == null ? "value" : first.GetType().Name)}, second={(second == null ? "value" : second.GetType().Name)})");
+                }
+                finally
+                {
+                    release.Set();
+                    if (parkedConsumer.IsAlive) parkedConsumer.Join();
+                    NextTaskReturnSeam.BeforeReset = null;
+                }
+            }
+        }
+#else
+        Skip("pool return race: deterministic interleaving — NEXTTASK_TESTING not defined, the seam is compiled out");
+#endif
+    }
+
     static int RunLifecycleRegressions()
     {
         // L1. A stale producer reference must not pre-complete a source that is sitting in the pool:
