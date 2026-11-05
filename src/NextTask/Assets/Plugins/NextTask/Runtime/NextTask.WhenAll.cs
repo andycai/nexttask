@@ -20,7 +20,13 @@ namespace Next.Tasks
         public static NextTask<T[]> WhenAll<T>(IEnumerable<NextTask<T>> tasks)
         {
             if (tasks == null) throw new ArgumentNullException(nameof(tasks));
-            if (tasks is NextTask<T>[] array) return WhenAll(array);
+            // A sequence with a count is subscribed straight from the sequence: no intermediate array, so the
+            // only allocation is the result array the caller asked for.
+            if (tasks is IList<NextTask<T>> list)
+            {
+                if (list.Count == 0) return NextTask.FromResult(Array.Empty<T>());
+                return WhenAllArrayPromise<T>.Create(list, out _);
+            }
             var materialized = Materialize(tasks);
             if (materialized.Length == 0) return NextTask.FromResult(Array.Empty<T>());
             return WhenAllArrayPromise<T>.Create(materialized, out _);
@@ -36,8 +42,14 @@ namespace Next.Tasks
         public static NextTask WhenAll(IEnumerable<NextTask> tasks)
         {
             if (tasks == null) throw new ArgumentNullException(nameof(tasks));
-            if (tasks is NextTask[] array) return WhenAll(array);
-            return WhenAllArrayPromise.Create(Materialize(tasks), out _);
+            if (tasks is IList<NextTask> list)
+            {
+                if (list.Count == 0) return CompletedTask;
+                return WhenAllArrayPromise.Create(list, out _);
+            }
+            var materialized = Materialize(tasks);
+            if (materialized.Length == 0) return CompletedTask;
+            return WhenAllArrayPromise.Create(materialized, out _);
         }
 
         public static NextTask<(T1, T2)> WhenAll<T1, T2>(NextTask<T1> task1, NextTask<T2> task2)
@@ -70,7 +82,7 @@ namespace Next.Tasks
         public static NextTask<int> WhenAny(IEnumerable<NextTask> tasks)
         {
             if (tasks == null) throw new ArgumentNullException(nameof(tasks));
-            if (tasks is NextTask[] array) return WhenAny(array);
+            if (tasks is IList<NextTask> list) return WhenAnyArrayPromise.Create(list, out _);
             return WhenAnyArrayPromise.Create(Materialize(tasks), out _);
         }
 
@@ -85,7 +97,7 @@ namespace Next.Tasks
         public static NextTask<(int winArgumentIndex, T result)> WhenAny<T>(IEnumerable<NextTask<T>> tasks)
         {
             if (tasks == null) throw new ArgumentNullException(nameof(tasks));
-            if (tasks is NextTask<T>[] array) return WhenAny(array);
+            if (tasks is IList<NextTask<T>> list) return WhenAnyArrayPromise<T>.Create(list, out _);
             return WhenAnyArrayPromise<T>.Create(Materialize(tasks), out _);
         }
 
@@ -100,8 +112,21 @@ namespace Next.Tasks
 
         #endregion
 
+        /// <summary>
+        /// An exact-size array for a sequence that has no index. An <see cref="ICollection{T}"/> (List,
+        /// HashSet, a queue) is copied straight into an array of its own size with one allocation; only a
+        /// lazy sequence grows a List and then pays for the copy.
+        /// </summary>
         static T[] Materialize<T>(IEnumerable<T> enumerable)
         {
+            if (enumerable is ICollection<T> collection)
+            {
+                if (collection.Count == 0) return Array.Empty<T>();
+                var exact = new T[collection.Count];
+                collection.CopyTo(exact, 0);
+                return exact;
+            }
+
             var list = new List<T>();
             foreach (var item in enumerable) list.Add(item);
             return list.ToArray();

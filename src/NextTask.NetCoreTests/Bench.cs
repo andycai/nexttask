@@ -372,6 +372,45 @@ static class Bench
             }, maxBytesPerOp: 0);
         }
 
+        // The IEnumerable overloads, measured over a pre-built List. A sequence with a count is
+        // subscribed straight from it, so the typed shape pays only the result array and the void
+        // shapes pay nothing at all — the budgets below are what keeps that true.
+        {
+            int count = 10_000;
+            var list = new System.Collections.Generic.List<NextTask<int>>(3)
+            {
+                NextTask.FromResult(1), NextTask.FromResult(2), NextTask.FromResult(3)
+            };
+            Measure("whenall: 10k x typed list-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++) NextTask.WhenAll(list).GetAwaiter().GetResult();
+            }, maxBytesPerOp: 40); // only the int[3] handed back to the caller
+        }
+
+        {
+            int count = 10_000;
+            var list = new System.Collections.Generic.List<NextTask>(3)
+            {
+                NextTask.CompletedTask, NextTask.CompletedTask, NextTask.CompletedTask
+            };
+            Measure("whenall: 10k x void list-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++) NextTask.WhenAll(list).GetAwaiter().GetResult();
+            }, maxBytesPerOp: 0);
+        }
+
+        {
+            int count = 10_000;
+            var list = new System.Collections.Generic.List<NextTask>(3)
+            {
+                NextTask.CompletedTask, NextTask.CompletedTask, NextTask.CompletedTask
+            };
+            Measure("whenany: 10k x void list-of-3", count, () =>
+            {
+                for (int i = 0; i < count; i++) NextTask.WhenAny(list).GetAwaiter().GetResult();
+            }, maxBytesPerOp: 0);
+        }
+
         {
             int count = 10_000;
             Measure("whenany: 10k x 2-ary typed", count, () =>

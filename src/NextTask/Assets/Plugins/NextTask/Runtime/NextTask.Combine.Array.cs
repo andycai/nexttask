@@ -1,6 +1,7 @@
 #pragma warning disable CS1591 // Missing XML comment for publicly visible type or member
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 
 namespace Next.Tasks
@@ -326,17 +327,17 @@ namespace Next.Tasks
     {
         T[] results;
 
-        public static NextTask<T[]> Create(NextTask<T>[] tasks, out int token)
+        public static NextTask<T[]> Create(IList<NextTask<T>> tasks, out int token)
         {
-            var promise = Rent(tasks.Length);
+            var promise = Rent(tasks.Count);
             // The one allocation the caller genuinely asked for: this array IS its result.
-            promise.results = new T[tasks.Length];
+            promise.results = new T[tasks.Count];
             var epoch = promise.generation;
 
             // Subscribe to every child even after an early synchronous fault: a settled combination
             // still owns the consumption of every child it was given (the callback consumes it when it
             // finishes). Breaking out here left the rest unsubscribed and therefore never drained.
-            for (var i = 0; i < tasks.Length; i++)
+            for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
                 var source = task.SourceOrNull;
@@ -373,18 +374,18 @@ namespace Next.Tasks
     /// <summary>WhenAll over a void array: same engine, no result array at all.</summary>
     internal sealed class WhenAllArrayPromise : CombinePromiseBase<WhenAllArrayPromise, AsyncUnit>
     {
-        public static NextTask Create(NextTask[] tasks, out int token)
+        public static NextTask Create(IList<NextTask> tasks, out int token)
         {
-            if (tasks.Length == 0)
+            if (tasks.Count == 0)
             {
                 token = 0;
                 return NextTask.CompletedTask;
             }
 
-            var promise = Rent(tasks.Length);
+            var promise = Rent(tasks.Count);
             var epoch = promise.generation;
 
-            for (var i = 0; i < tasks.Length; i++)
+            for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
                 var source = task.SourceOrNull;
@@ -409,14 +410,14 @@ namespace Next.Tasks
     internal sealed class WhenAnyArrayPromise<T>
         : CombinePromiseBase<WhenAnyArrayPromise<T>, (int winArgumentIndex, T result)>
     {
-        public static NextTask<(int, T)> Create(NextTask<T>[] tasks, out int token)
+        public static NextTask<(int, T)> Create(IList<NextTask<T>> tasks, out int token)
         {
-            if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
+            if (tasks.Count == 0) throw new ArgumentException("The tasks argument contains no tasks.");
 
-            var promise = Rent(tasks.Length);
+            var promise = Rent(tasks.Count);
             var epoch = promise.generation;
 
-            for (var i = 0; i < tasks.Length; i++)
+            for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
                 var source = task.SourceOrNull;
@@ -445,14 +446,14 @@ namespace Next.Tasks
     /// <summary>WhenAny over a void array: reports the winning index.</summary>
     internal sealed class WhenAnyArrayPromise : CombinePromiseBase<WhenAnyArrayPromise, int>
     {
-        public static NextTask<int> Create(NextTask[] tasks, out int token)
+        public static NextTask<int> Create(IList<NextTask> tasks, out int token)
         {
-            if (tasks.Length == 0) throw new ArgumentException("The tasks argument contains no tasks.");
+            if (tasks.Count == 0) throw new ArgumentException("The tasks argument contains no tasks.");
 
-            var promise = Rent(tasks.Length);
+            var promise = Rent(tasks.Count);
             var epoch = promise.generation;
 
-            for (var i = 0; i < tasks.Length; i++)
+            for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
                 var source = task.SourceOrNull;

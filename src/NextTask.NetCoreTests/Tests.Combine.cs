@@ -310,6 +310,63 @@ static partial class Tests
             Check(threw, "consuming a pooled wrapper twice is rejected, not silently reused");
         }
 
+        // 68. The IEnumerable overloads do not build a List first. For a sequence with a count (array,
+        //     List<T>, any IList) they subscribe straight from it, so the only allocation left is the result
+        //     array the caller asked for; the void overloads allocate nothing at all.
+        {
+            const int children = 4;
+            var typed = new NextTask<int>[children];
+            var typedList = new System.Collections.Generic.List<NextTask<int>>(children);
+            var voidTasks = new NextTask[children];
+            var voidList = new System.Collections.Generic.List<NextTask>(children);
+            for (var i = 0; i < children; i++)
+            {
+                typed[i] = NextTask.FromResult(i);
+                typedList.Add(typed[i]);
+                voidTasks[i] = NextTask.CompletedTask;
+                voidList.Add(voidTasks[i]);
+            }
+
+            long Measure(Action call)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                call();
+                return GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+
+            // Warm up both shapes so pooled combiners and subscription nodes are already retained.
+            for (var i = 0; i < 3; i++)
+            {
+                NextTask.WhenAll(typed).GetAwaiter().GetResult();
+                NextTask.WhenAll(typedList).GetAwaiter().GetResult();
+                NextTask.WhenAll(voidTasks).GetAwaiter().GetResult();
+                NextTask.WhenAll(voidList).GetAwaiter().GetResult();
+            }
+
+            var arrayBytes = Measure(() => NextTask.WhenAll(typed).GetAwaiter().GetResult());
+            var listBytes = Measure(() => NextTask.WhenAll(typedList).GetAwaiter().GetResult());
+            var voidArrayBytes = Measure(() => NextTask.WhenAll(voidTasks).GetAwaiter().GetResult());
+            var voidListBytes = Measure(() => NextTask.WhenAll(voidList).GetAwaiter().GetResult());
+            var anyListBytes = Measure(() =>
+            {
+                var (win, _) = NextTask.WhenAny(typedList).GetAwaiter().GetResult();
+                if (win != 0) throw new InvalidOperationException("unexpected winner " + win);
+            });
+
+            Console.WriteLine($"       IEnumerable overloads: WhenAll<T> array={arrayBytes} B list={listBytes} B,"
+                + $" WhenAll array={voidArrayBytes} B list={voidListBytes} B, WhenAny list={anyListBytes} B");
+#if NEXTTASK_TASK_TRACKING
+            Skip("IEnumerable overloads materialise nothing extra — tracking build allocates by design");
+#else
+            Check(listBytes == arrayBytes,
+                $"IEnumerable overloads: a List input costs what an array input costs ({listBytes} B vs {arrayBytes} B)");
+            Check(voidListBytes == voidArrayBytes && voidListBytes == 0,
+                $"IEnumerable overloads: the void overload allocates nothing ({voidListBytes} B vs {voidArrayBytes} B)");
+            Check(anyListBytes == 0, $"IEnumerable overloads: WhenAny allocates nothing ({anyListBytes} B)");
+#endif
+            CheckTrackerDrained("IEnumerable overloads drain their children");
+        }
+
         return failures;
     }
 }

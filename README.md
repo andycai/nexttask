@@ -226,9 +226,8 @@ await NextTask.WhenAll(NextTask.NextFrame(), NextTask.Delay(100)); // 无返回�
 **分配语义（实测，见 `scripts/bench.sh`，超出预算即 FAIL）**：
 
 - 固定元数 `WhenAll` 2/3/4 元、`WhenAny` 2/3/4 元：**0 B/op**
-- 非泛型数组 `WhenAll` / `WhenAny`：**0 B/op**（复用预分配输入数组；含子任务未完成、订阅走池化节点的路径）
-- `WhenAll<T>` 数组：只有**结果数组本身**（`int[3]` = 40 B/op），组合器自身 0
-- `WhenAll<T>(IEnumerable<T>)`：需要额外物化（非数组输入长度未知，必须先收集）
+- 数组重载：非泛型 `WhenAll` / `WhenAny` **0 B/op**（复用预分配输入数组；含子任务未完成、订阅走池化节点的路径）；`WhenAll<T>` 只有**结果数组本身**（`int[3]` = 40 B/op），组合器自身 0
+- `IEnumerable` 重载：输入是带 `Count` 的序列（数组、`List<T>`、任何 `IList<T>`）时**不物化**，分配口径与数组重载相同（非泛型 0 B/op，`WhenAll<T>` 只剩结果数组，预算 40 B/op）；只有无索引的序列才先收集成数组（`ICollection<T>` 一次精确大小分配，惰性序列 List 增长 + `ToArray`）
 - 调用方自己写 `new[] { ... }`，或调用无返回值的 `WhenAll(a,b,c)`（`params` 重载），参数数组由调用方分配
 - `AsAsyncUnitNextTask()` 的包装也池化了：**0 B/op**
 
