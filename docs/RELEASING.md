@@ -56,13 +56,13 @@ Window > Package Manager > + > Add package from disk...
 或在 `Packages/manifest.json` 里：
 
 ```json
-"com.andy.nexttask": "file:../../path/to/nexttask/src/NextTask/Assets/Plugins/NextTask"
+"com.andycai.nexttask": "file:../../path/to/nexttask/src/NextTask/Assets/Plugins/NextTask"
 ```
 
 **Git URL**（分发时用）：
 
 ```json
-"com.andy.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"
+"com.andycai.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"
 ```
 
 要锁版本就加 `#v0.2.0`。**只用 tag，不要用分支名**——分支会移动，tag 不会。

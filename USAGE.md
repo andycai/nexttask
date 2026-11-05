@@ -2,7 +2,7 @@
 
 > 面向调用方的完整参考。覆盖 `Next.Tasks` 的全部公开接口，并给出可以直接放进 Unity 工程的完整示例。
 >
-> - 包版本：`com.andy.nexttask` 0.1.0
+> - 包版本：`com.andycai.nexttask` 0.2.1
 > - 最低 Unity 版本：2022.3（需要 C# 9 与 `AsyncMethodBuilderAttribute`）
 > - 命名空间：`Next.Tasks`
 > - 线程模型：只在 Unity 主线程上运行
@@ -39,7 +39,7 @@
 ```json
 {
   "dependencies": {
-    "com.andy.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"
+    "com.andycai.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"
   }
 }
 ```
@@ -49,7 +49,7 @@
 ```json
 {
   "dependencies": {
-    "com.andy.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"
+    "com.andycai.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"
   }
 }
 ```

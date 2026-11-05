@@ -97,8 +97,8 @@ CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh
 
 要求 Unity 2022.3+（`AsyncMethodBuilderAttribute`、C# 9）；`package.json` 的 `unity` 字段与 `src/NextTask/ProjectSettings/ProjectVersion.txt` 同为 2022.3。包根是 `src/NextTask/Assets/Plugins/NextTask/`（其下即 `package.json`）。任选其一：
 
-- Git URL（UPM 的 `?path=` 指向包根）：`"com.andy.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"`；
-- 本地路径引用：把包根整个目录拷入工程 `Packages/`，或在 `Packages/manifest.json` 写 `"com.andy.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"`（相对路径按实际位置调整）；
+- Git URL（UPM 的 `?path=` 指向包根）：`"com.andycai.nexttask": "https://github.com/andycai/nexttask.git?path=src/NextTask/Assets/Plugins/NextTask"`；
+- 本地路径引用：把包根整个目录拷入工程 `Packages/`，或在 `Packages/manifest.json` 写 `"com.andycai.nexttask": "file:../nexttask/src/NextTask/Assets/Plugins/NextTask"`（相对路径按实际位置调整）；
 - HybridCLR 热更程序集直接对 `NextTask.Runtime` asmdef 加引用（无 Editor 依赖）。
 
 `src/NextTask/` 本身是一个 Unity 工程（含 `ProjectSettings/`、`Packages/`），只用于在真实编辑器/PlayerLoop 里跑测试，**不要**整个目录拷进 `Packages/`。

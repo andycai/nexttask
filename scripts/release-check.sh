@@ -48,6 +48,8 @@ python3 - "$PKG" <<'PY' || fail=1
 import re, sys, os
 pkg = sys.argv[1]
 pkg_rel = os.path.dirname(pkg)                      # src/.../Plugins/NextTask
+import json
+name = json.load(open(pkg, encoding='utf-8'))['name']
 readme = open('README.md', encoding='utf-8').read()
 problems = []
 
@@ -66,6 +68,24 @@ if not files:
 for f in files:
     if not f.strip('/').endswith(pkg_rel):
         problems.append(f'README file: install path {f} does not point at {pkg_rel}')
+
+# The dependency KEY is what UPM matches against package.json `name`. A snippet that only gets the
+# path right still fails to resolve, and `name` was renamed once already (com.andy -> com.andycai),
+# which left four snippets across README/USAGE/RELEASING pointing at a package that does not exist.
+keys = re.findall(r'"([^"]+)"\s*:\s*"[^"]*(?:\?path=|\bfile:)', readme)
+snippet_docs = ['README.md', 'USAGE.md', 'docs/RELEASING.md']
+for doc in snippet_docs:
+    try:
+        text = open(doc, encoding='utf-8').read()
+    except FileNotFoundError:
+        problems.append(f'{doc} is missing')
+        continue
+    for key in re.findall(r'"([^"]+)"\s*:\s*"[^"]*(?:\?path=|\bfile:)', text):
+        if key != name:
+            problems.append(f'{doc} install key "{key}" != package.json name "{name}"')
+for key in keys:
+    if key != name:
+        problems.append(f'README install key "{key}" != package.json name "{name}"')
 
 if problems:
     for p in problems:
