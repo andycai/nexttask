@@ -41,6 +41,25 @@ namespace Next.Tasks
         }
     }
 
+    /// <summary>
+    /// The one place that decides whether a completed request counts as failed.
+    ///
+    /// Unity 2022.3 is the minimum here, so <c>result</c> always exists and the legacy pair is never
+    /// needed. Checking only <c>isNetworkError</c> covered connection failures alone, so an HTTP
+    /// 4xx/5xx came back as success with <c>error</c> set — callers saw a "successful" 500. All three
+    /// error classes fault, which is what UniTask's awaiter does.
+    /// </summary>
+    internal static class UnityWebRequestFailure
+    {
+        public static bool IsError(UnityWebRequest request)
+        {
+            UnityWebRequest.Result result = request.result;
+            return result == UnityWebRequest.Result.ConnectionError
+                || result == UnityWebRequest.Result.ProtocolError
+                || result == UnityWebRequest.Result.DataProcessingError;
+        }
+    }
+
     // Zero-allocation reusable continuation bridge for .completed style event subscription.
     internal sealed class PooledDelegate<T> : ITaskPoolNode<PooledDelegate<T>>
     {
@@ -253,7 +272,7 @@ namespace Next.Tasks
                 }
                 var webRequest = asyncOperation.webRequest;
                 asyncOperation = null;
-                if (webRequest != null && webRequest.isNetworkError)
+                if (webRequest != null && UnityWebRequestFailure.IsError(webRequest))
                 {
                     throw new UnityWebRequestException(webRequest);
                 }
@@ -814,7 +833,7 @@ namespace Next.Tasks
         protected override UnityEngine.Networking.UnityWebRequest Extract(AsyncOperation operation)
         {
             var request = ((UnityWebRequestAsyncOperation)operation).webRequest;
-            if (request != null && request.isNetworkError)
+            if (request != null && UnityWebRequestFailure.IsError(request))
             {
                 throw new UnityWebRequestException(request);
             }

@@ -501,27 +501,68 @@ static partial class Tests
             Check(task.GetAwaiter().GetResult() == request, "the web request awaiter returns the request");
         }
 
-        // A completed request with an error must fault instead of masquerading as success.
+        // A completed request that failed must fault instead of masquerading as success. Every error
+        // class counts, not just the connection one: reading only `isNetworkError` let HTTP 4xx/5xx
+        // (ProtocolError) and handler failures (DataProcessingError) return as success, and the
+        // `error` string was set the whole time.
         {
-            var request = new UnityEngine.Networking.UnityWebRequest { error = "HTTP 500" };
+            var request = new UnityEngine.Networking.UnityWebRequest
+            {
+                error = "HTTP/1.1 500 Internal Server Error",
+                responseCode = 500,
+                result = UnityEngine.Networking.UnityWebRequest.Result.ProtocolError,
+            };
             var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
             var task = op.WithCancellation(CancellationToken.None);
             op.Complete();
             HostLoop.Pump(1);
-            Check(task.Status == NextTaskStatus.Faulted, "an errored web request faults the cancellation bridge");
+            Check(task.Status == NextTaskStatus.Faulted, "an HTTP error faults the cancellation bridge");
             Exception caught = null;
             try { task.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
-            Check(caught is UnityWebRequestException, "an errored web request exposes UnityWebRequestException");
+            Check(caught is UnityWebRequestException, "an HTTP error exposes UnityWebRequestException");
+            Check(((UnityWebRequestException)caught).ResponseCode == 500, "the exception carries the HTTP status");
         }
 
         {
-            var request = new UnityEngine.Networking.UnityWebRequest { error = "HTTP 500" };
+            var request = new UnityEngine.Networking.UnityWebRequest
+            {
+                error = "Cannot connect to destination host",
+                result = UnityEngine.Networking.UnityWebRequest.Result.ConnectionError,
+            };
             var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
             var awaiter = op.GetAwaiter();
             op.Complete();
             Exception caught = null;
             try { awaiter.GetResult(); } catch (Exception ex) { caught = ex; }
-            Check(caught is UnityWebRequestException, "the ordinary web request awaiter faults on isError");
+            Check(caught is UnityWebRequestException, "the ordinary web request awaiter faults on a connection error");
+        }
+
+        {
+            var request = new UnityEngine.Networking.UnityWebRequest
+            {
+                result = UnityEngine.Networking.UnityWebRequest.Result.DataProcessingError,
+                error = "Unable to complete SSL connection",
+            };
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var awaiter = op.GetAwaiter();
+            op.Complete();
+            Exception caught = null;
+            try { awaiter.GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is UnityWebRequestException, "the ordinary web request awaiter faults on a data error");
+        }
+
+        // The negative half: a request that actually succeeded must not fault, even with a status
+        // code on it. Without this the two error cases above are satisfied by "always throw".
+        {
+            var request = new UnityEngine.Networking.UnityWebRequest
+            {
+                responseCode = 200,
+                result = UnityEngine.Networking.UnityWebRequest.Result.Success,
+            };
+            var op = new UnityEngine.Networking.UnityWebRequestAsyncOperation { webRequest = request };
+            var awaiter = op.GetAwaiter();
+            op.Complete();
+            Check(awaiter.GetResult() == request, "a successful web request returns the request");
         }
 
         // 38. ResourceRequest passes the loaded asset through.

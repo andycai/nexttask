@@ -37,9 +37,11 @@
 
 ### Fixed
 
-- `UnityWebRequest` awaiters now fault with `UnityWebRequestException` when a request completes with
-  `isError`, matching UniTask's awaiter behavior. The exception retains the request and basic response
-  diagnostics; successful requests keep returning the original request.
+- `UnityWebRequest` awaiters fault with `UnityWebRequestException` for every error class, matching
+  UniTask's awaiter behavior: `result` is `ConnectionError`, `ProtocolError` or `DataProcessingError`.
+  The check used to read `isNetworkError` alone, which covers connection failures only, so an HTTP
+  4xx/5xx came back to the caller as a successful request with `error` set. The exception retains the
+  request and basic response diagnostics; a `Success` request keeps returning the original request.
 
 - Time-based waits compared nothing: they summed `Time.deltaTime` per tick. Unity clamps that delta to
   `Time.maximumDeltaTime` (0.333s), so a 5s stall advanced a 2s `Timeout` by 0.333s and the wait finished

@@ -226,11 +226,24 @@ namespace UnityEngine.Networking
 
     public class UnityWebRequest : Object
     {
+        /// <summary>Mirror of UnityEngine.Networking.UnityWebRequest.Result (2020.2+).</summary>
+        public enum Result
+        {
+            InProgress = 0,
+            Success = 1,
+            ConnectionError = 2,
+            ProtocolError = 3,
+            DataProcessingError = 4,
+        }
+
         public string error;
         public long responseCode;
         public string url;
         public DownloadHandler downloadHandler;
-        public bool isError => !string.IsNullOrEmpty(error);
+        public Result result;
+        // The legacy pair, modelled the way Unity defines them: each one covers only its own result.
+        public bool isNetworkError => result == Result.ConnectionError;
+        public bool isHttpError => result == Result.ProtocolError;
         public bool aborted;
         public Dictionary<string, string> GetResponseHeaders() => null;
         public void Abort()
