@@ -131,6 +131,21 @@ namespace Next.Tasks
         internal int PeakItemsInRun;
         internal long TotalAdded;
 
+        /// <summary>
+        /// One timing's counters read as a unit. The block written at the end of a run is guarded by
+        /// arrayLock; TotalAdded is written with Interlocked from the producer's thread, so it is read with
+        /// Interlocked.Read. Reading the fields one by one let a 32-bit/IL2CPP reader tear a long or pair a
+        /// counter with a value from a different run, and the resulting snapshot could disagree with itself.
+        /// </summary>
+        internal PlayerLoopHelper.TimingStatistics GetStatistics()
+        {
+            lock (arrayLock)
+            {
+                return new PlayerLoopHelper.TimingStatistics(timing, pendingCount,
+                    Interlocked.Read(ref TotalAdded), TotalRuns, TotalItemsRun, PeakItemsInRun);
+            }
+        }
+
         public void AddAction(IPlayerLoopItem item)
         {
             if (PlayerLoopHelper.TrackStatistics) Interlocked.Increment(ref TotalAdded);
@@ -323,10 +338,7 @@ namespace Next.Tasks
             for (int i = 0; i < snapshot.Length; i++)
             {
                 var runner = snapshot[i];
-                result[i] = runner == null
-                    ? default
-                    : new TimingStatistics((PlayerLoopTiming)i, runner.PendingCount,
-                        runner.TotalAdded, runner.TotalRuns, runner.TotalItemsRun, runner.PeakItemsInRun);
+                result[i] = runner == null ? default : runner.GetStatistics();
             }
             return result;
         }

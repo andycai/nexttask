@@ -5,6 +5,7 @@
 #pragma warning disable CS1591
 
 using System;
+using System.Threading;
 using Next.Tasks;
 using UnityEngine.LowLevel;
 
@@ -160,6 +161,110 @@ static partial class Tests
     }
 
     static bool EnsureInstalledThrew;
+
+    /// <summary>
+    /// A statistics snapshot has to be one instant's numbers.
+    ///
+    /// Every counter of a timing is now read under the lock its writer holds (TotalAdded with
+    /// Interlocked.Read, since it is written from the producer's thread), so the fields of one snapshot
+    /// cannot come from two different runs. This keeps exactly one item queued for Update, so every run
+    /// carries one item and TotalRuns and TotalItemsRun move together: a snapshot that mixes two runs
+    /// cannot keep both deltas equal. The sampler runs on its own thread, so it really can observe a run
+    /// in progress.
+    ///
+    /// Not falsifiable on a 64-bit host by design: there a long read is atomic, and the old read side
+    /// happened to touch PendingCount — the same lock the update holds — before the counters, so the only
+    /// window left was a few instructions wide. The tearing it removes is a 32-bit/IL2CPP failure.
+    /// </summary>
+    static int RunStatisticsSnapshot()
+    {
+        var wasTracking = PlayerLoopHelper.TrackStatistics;
+        PlayerLoopHelper.TrackStatistics = true;
+        try
+        {
+            // Warm up: the counters and any leftover queue items belong to earlier scenarios.
+            HostLoop.Pump(5);
+
+            var stop = 0;
+            Action requeue = null;
+            requeue = () =>
+            {
+                if (Volatile.Read(ref stop) == 0)
+                {
+                    PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, requeue);
+                }
+            };
+            PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, requeue);
+            HostLoop.Pump(1);
+
+            const int frames = 3000;
+            var before = PlayerLoopHelper.GetStatistics()[(int)PlayerLoopTiming.Update];
+
+            var samples = 0;
+            var mismatched = 0;
+            var impossible = 0;
+            var firstBad = string.Empty;
+            using (var samplerReady = new ManualResetEventSlim())
+            {
+                var sampler = new Thread(() =>
+                {
+                    samplerReady.Set();
+                    while (Volatile.Read(ref stop) == 0)
+                    {
+                        var update = PlayerLoopHelper.GetStatistics()[(int)PlayerLoopTiming.Update];
+                        var runsDelta = update.TotalRuns - before.TotalRuns;
+                        var itemsDelta = update.TotalItemsRun - before.TotalItemsRun;
+                        if (runsDelta != itemsDelta)
+                        {
+                            mismatched++;
+                            if (firstBad.Length == 0) firstBad = $"runs+{runsDelta} itemsRun+{itemsDelta}";
+                        }
+                        // The peak of a single run can never exceed the sum over all runs.
+                        if (update.PeakItemsInRun > update.TotalItemsRun) impossible++;
+                        samples++;
+                    }
+                });
+
+                try
+                {
+                    // Wait for the sampler to be running before pumping: thread start can otherwise land
+                    // after the whole pump loop, and the scenario would sample nothing.
+                    sampler.Start();
+                    samplerReady.Wait();
+
+                    // Sample while the loop is running. Kept as a guard rather than a reproduction: on a
+                    // 64-bit host the old read side cannot be caught out, because it read PendingCount
+                    // first and that read takes the same lock the update holds. The tearing the fix removes
+                    // shows up on 32-bit/IL2CPP, where a long read is two words.
+                    for (var i = 0; i < frames; i++) HostLoop.Pump(1);
+                }
+                finally
+                {
+                    Volatile.Write(ref stop, 1);
+                    sampler.Join();
+                    HostLoop.Pump(2);
+                }
+            }
+
+            var after = PlayerLoopHelper.GetStatistics()[(int)PlayerLoopTiming.Update];
+            Check(samples >= 100, $"statistics snapshot: the sampler ran ({samples} samples)");
+            Check(mismatched == 0,
+                $"statistics snapshot: both totals move together ({mismatched}/{samples} samples disagreed"
+                + (firstBad.Length == 0 ? ")" : $", first: {firstBad})"));
+            Check(impossible == 0,
+                $"statistics snapshot: no sample was internally impossible ({impossible}/{samples})");
+            Check(after.TotalRuns - before.TotalRuns >= frames,
+                $"statistics snapshot: the sampling observed the loop (TotalRuns +{after.TotalRuns - before.TotalRuns} over {frames} pumps)");
+            Check(after.TotalItemsRun > before.TotalItemsRun && after.PeakItemsInRun > 0,
+                $"statistics snapshot: the counters advanced (itemsRun +{after.TotalItemsRun - before.TotalItemsRun}, peak {after.PeakItemsInRun})");
+        }
+        finally
+        {
+            PlayerLoopHelper.TrackStatistics = wasTracking;
+        }
+
+        return failures;
+    }
 
     /// <summary>Remove one runner system from a copy of the loop, keeping every other entry.</summary>
     static PlayerLoopSystem StripRunner(PlayerLoopSystem loop, Type runnerType)
