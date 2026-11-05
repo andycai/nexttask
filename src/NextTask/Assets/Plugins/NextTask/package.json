@@ -1,7 +1,7 @@
 {
     "name": "com.andycai.nexttask",
     "displayName": "NextTask",
-    "version": "0.1.0",
+    "version": "0.2.1",
     "unity": "2022.3",
     "description": "Minimal zero-allocation async/await library for Unity, inspired by UniTask. Spike scope: UniTask/UniTask<T> + method builders, PlayerLoop injection (Update/FixedUpdate/PostLateUpdate/LastPostLateUpdate), Unity object awaiters, Delay/Yield/NextFrame/WaitUntil, WhenAll/WhenAny (up to 4-ary), cancellation on destroy, unobserved exception hub, pooled promises, editor task tracker.",
     "keywords": [
