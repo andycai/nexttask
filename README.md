@@ -379,3 +379,7 @@ TaskPool.PooledCount;            // 当前保留的实例总数
 TaskPool.PoolTypeCount;          // 已使用的池类型数
 TaskPool.ClearAll();             // 丢弃所有保留实例（活跃租借不受影响）
 ```
+
+## 协议
+
+MIT，见 [LICENSE](LICENSE)。UPM 包在 `package.json` 的 `license` 字段里同样声明。
