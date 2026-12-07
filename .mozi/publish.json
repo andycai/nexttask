@@ -4,76 +4,76 @@
       "profile": "unity",
       "skills": {
         "docx": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/docx",
           "source": "office/docx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-mode": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/mozi-mode",
           "source": "mozi/mozi-mode",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-overhaul": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/mozi-overhaul",
           "source": "mozi/mozi-overhaul",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-prd": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/mozi-prd",
           "source": "mozi/mozi-prd",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "pdf": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/pdf",
           "source": "office/pdf",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "photocraft": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/photocraft",
           "source": "gamedev/photocraft",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "pptx": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/pptx",
           "source": "office/pptx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "ui-ugui": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/ui-ugui",
           "source": "unity/ui-ugui",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-cli": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/unity-cli",
           "source": "unity/unity-cli",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-mode": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/unity-mode",
           "source": "gamedev/unity-mode",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-pipeline": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/unity-pipeline",
           "source": "unity/unity-pipeline",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "xlsx": {
-          "head": "7954b6126455ecb14e5b9eed4b499787c28a2dce",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.agents/skills/xlsx",
           "source": "office/xlsx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         }
       }
     },
@@ -81,91 +81,91 @@
       "profile": "unity",
       "skills": {
         "docx": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/docx",
           "source": "office/docx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-mode": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/mozi-mode",
           "source": "mozi/mozi-mode",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-overhaul": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/mozi-overhaul",
           "source": "mozi/mozi-overhaul",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "mozi-prd": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/mozi-prd",
           "source": "mozi/mozi-prd",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "pdf": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/pdf",
           "source": "office/pdf",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "photocraft": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/photocraft",
           "source": "gamedev/photocraft",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "pptx": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/pptx",
           "source": "office/pptx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "ui-ugui": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/ui-ugui",
           "source": "unity/ui-ugui",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-cli": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/unity-cli",
           "source": "unity/unity-cli",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-mode": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/unity-mode",
           "source": "gamedev/unity-mode",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "unity-pipeline": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/unity-pipeline",
           "source": "unity/unity-pipeline",
-          "version": "7.0.0"
+          "version": "7.1.0"
         },
         "xlsx": {
-          "head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
+          "head": "eceffebde65cfe063b6da5e89fb589631754bf00",
           "link": "/Users/andy/Workspace/github/andycai/nexttask/.claude/skills/xlsx",
           "source": "office/xlsx",
-          "version": "7.0.0"
+          "version": "7.1.0"
         }
       }
     }
   },
   "managed": {
-    "docs/mozi/AGENTS.md": "535ea509b4edcb5673457fcea89856f79f24568f0eb2e489fed64ea83803a72c",
+    "docs/mozi/AGENTS.md": "26fa6a9788fd388c72698c900ab36246deb10b2865e3e885f0a1ae22d71f075a",
     "docs/mozi/agent-notes/AGENTS.md": "2231342ddb29d7260b5f895966d8f2f23e2b06279dad2fb51652fa7dde413c28",
-    "docs/mozi/agent-notes/README.md": "13a95b53f21d801a44cbee9cd4d8db8663514b70049a166ff35e29663105afad",
+    "docs/mozi/agent-notes/README.md": "539c393e9f1ead47a90d10b7762de76be21c6f9ecff60f7ab26150ea22b470e0",
     "docs/mozi/agent-notes/archived/AGENTS.md": "2eae3f95092900d8b3d7754816bdc35f8f19186c10dcfbcef8c8ed77e854e704",
     "docs/mozi/agent-notes/implemented/AGENTS.md": "7aa9ff7d01539809eed283c7794e8788fe50887e51b8d310d5ae7fa89caf62e9",
     "docs/mozi/agent-notes/proposed/AGENTS.md": "d1d9f29e099634ffb4bb864496a0a6824a2b76698edae16384d1ba3f05492b21",
     "docs/mozi/agent-notes/rejected/AGENTS.md": "a29ae0daad9c6e22ebddb2919b50823f8abbeb4c1627fb6c3c94173e3066f4c0"
   },
   "manifest_schema": 6,
-  "published_at": "2026-11-03T19:57:57+08:00",
+  "published_at": "2026-12-07T15:39:10+08:00",
   "roots": {
     "harness": ".claude",
     "project": "."
@@ -183,6 +183,6 @@
   },
   "source": "/Users/andy/Workspace/github/andycai/moziv2",
   "source_dirty": false,
-  "source_head": "e46a62fec11401d9a0bda39ad84fb1a61e2c61b1",
-  "version": "7.0.0"
+  "source_head": "eceffebde65cfe063b6da5e89fb589631754bf00",
+  "version": "7.1.0"
 }
