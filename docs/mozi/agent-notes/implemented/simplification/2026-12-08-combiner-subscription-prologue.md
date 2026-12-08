@@ -44,12 +44,12 @@ WhenAny 家族是对应下标的 `SettleWith((i, ...CompletedResult...))`。没�
 
 | 组 | 位置 | 行数 |
 | --- | --- | --- |
-| 1 | `NextTask.Threading.cs:234` `TaskBridge` / `:312` `TaskBridge<T>` | 47（差异只有 `TrySetResult(AsyncUnit.Default)` vs `TrySetResult(t.Result)`） |
+| ~~1~~ | ~~`NextTask.Threading.cs:234` `TaskBridge` / `:312` `TaskBridge<T>`~~ | 47 —— **已在同一轮消掉**，见[桥只留一个泛型实现](2026-12-08-task-bridge-one-generic.md) |
 | 2 | `AsyncNextTaskMethodBuilder.cs:442` / `:546` | 21 |
 | 3 | `AsyncNextTaskMethodBuilder.cs:393` / `:490` | 20 |
 
 因此规划里"发布面 −18~−25%"在本轮不可达：能安全拿到的上限就是这 176 行，而 S1/S2 已证否。
-第 1 组（`TaskBridge` 47 行）是剩余最大的一块，**未纳入本次交付**——它要求先确认两个桥是否可以并成一个泛型类型而不动公开面。
+第 1 组（`TaskBridge` 47 行）当时未纳入本次交付，同一轮随后作为独立切片消掉（−71 行），见[桥只留一个泛型实现](2026-12-08-task-bridge-one-generic.md)。
 
 ## 后果
 
@@ -57,4 +57,4 @@ WhenAny 家族是对应下标的 `SettleWith((i, ...CompletedResult...))`。没�
   循环仍在每个子类里（无委托、无装箱），但序言不再逐字重复。
 - 执行者：`./scripts/verify.sh il2cpp`（exit 0，2363 PASS，5×`ALL TESTS PASSED`，与基线同值）；
   `src/NextTask.NetCoreTests/Tests.Combine.cs` 覆盖"已完成子任务混入"、"故障后仍消费余下孩子"、"落败者消费"。
-- 未做的收益：`TaskBridge` 去重（47 行）在 `NextTask.Threading.cs:234/312`，需要单独切片与单独的等价性证据。
+- 同一轮的第二个切片：`TaskBridge` / `TaskBridge<T>` 合并成 `TaskBridge<TResult>`（`NextTask.Threading.cs`），净减 71 行，公开面零移动。

@@ -242,7 +242,9 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 | --- | --- | --- | --- |
 | P0 测量装置 | `30d022a` | `scripts/bench.sh` 加空转行、9 轮采样、负载门与 CPU 时间列（`Bench.cs`）；判据改用**最小值**（干扰只会给墙钟做加法） | 稳定性未证明，见 9.3 |
 | S3 组合器序言 | `4f239a0` | 十个组合器形状（WhenAll 2/3/4 元、WhenAll 数组 typed/void、WhenAny 2/3/4 元、WhenAny 数组 typed/void）重复的订阅序言合并成 `CombinePromiseBase.SubscribeChild` 两个重载；净 −61 行 | `./scripts/verify.sh il2cpp` exit 0 / 2363 PASS / 5×`ALL TESTS PASSED` / 0 FAIL，与基线 `1fdc312` 同值 |
-| S3 复审处置 | 本次会话第二个提交 | 两处 P3 注释修正（文件头注释与实现矛盾、`SubscribeChild` 未说明「true 不等于订阅成功」）；第三处 P3（把基类挪出 `NextTask.Combine.Array.cs`）判为纯 churn，仅记录 | 同一命令复跑：exit 0 / 2363 / 5× / 0 FAIL |
+| S3 复审处置 | `d5020ba` | 两处 P3 注释修正（文件头注释与实现矛盾、`SubscribeChild` 未说明「true 不等于订阅成功」）；第三处 P3（把基类挪出 `NextTask.Combine.Array.cs`）判为纯 churn，仅记录 | 同一命令复跑：exit 0 / 2363 / 5× / 0 FAIL |
+| 桥合并 | `f178626` | `TaskBridge` / `TaskBridge<T>` 合并成 `TaskBridge<TResult>`（`Task` 字段 + `AutoResetNextTaskCompletionSource<TResult>`；空桥就是 `TaskBridge<AsyncUnit>`）；净 −71 行（16 增 / 87 删），两个类原本都是 `internal`，公开面零移动 | verify exit 0 / 2363 PASS / 5× / 0 FAIL；B 5/5 PASS；C 无 P0/P1 |
+| 桥合并复审处置 | `7a94178` | C 的两条 P2 落地：回退臂从三元改成 `else if (t is Task<TResult> typed) … else { Debug.Assert(typeof(TResult) == typeof(AsyncUnit)); s.TrySetResult(default); }`；补 `Tests.Threading` 的「无结果桥」用例——该分支此前**零覆盖**（唯一走 `TaskBridge<AsyncUnit>` 的是示例程序 `ServerSample/Program.cs:108,259`） | 同一命令复跑：exit 0 / 2375 PASS（+12）/ 5× / 0 FAIL |
 
 ### 9.2 判定为不可交付的切片（不是没做，是做了并证否）
 
@@ -265,4 +267,13 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 
 1. `./scripts/bench.sh compare` 复跑，让 P0 的判据第一次真正给出 PASS/BLOCKED 之外的判决。
 2. P1 + P3（§4 表格里收益最大的两项），一片一提交，每片带前后对照。
-3. `TaskBridge` / `TaskBridge<T>` 去重（47 行，`NextTask.Threading.cs:234`/`:312`）—— 需先确认两个桥能否并成一个泛型类型而不动公开面。
+3. ~~`TaskBridge` / `TaskBridge<T>` 去重~~ —— 已作为第二轮完成（`f178626` + `7a94178`），见 9.6。
+
+### 9.6 第二轮：桥合并的补充证据与缺口
+
+- **结构不变量（为什么零行为变化）**：桥结果类型已在 `NextTask<bool>` 上（`SourceOrNull` / `CompletedResult`），所以只留 `TaskBridge<TResult>` 一个类就够；`AsNextTask(this Task)` 只喂 `TaskBridge<AsyncUnit>`，`AsNextTask<T>(this Task<T>)` 只喂 `TaskBridge<T>`，失配分支只在 `TResult == AsyncUnit` 时可达，而 `AsyncUnit.Default` 就是 `default`（`NextTaskSource.cs:64`），"没读到"与"读到单位值"同值。守卫从约定升级为 `Debug.Assert`（`7a94178`），并由新用例覆盖。
+- **B 的残余不确定性**：IL2CPP 段落只在宿主运行时编译验证（`scripts/verify.sh` 自述，非 IL2CPP/HybridCLR 真机）；`t is Task<TResult>` 的 AOT 泛型类型检查未在真机实测；正确性依赖「`Rent` 只被这两个扩展方法调用」。三项都留原样，未用父级自测冒充。
+- **C 的核实结论（采纳）**：`Task` 与 `Task<T>` 的 `GetAwaiter().GetResult()` / `IsCanceled` / `Exception` 语义一致，取消路径与基点泛型桥逐字节相同（token 等价）；`pool`/`poolRegistered` 按闭合类型各一份，与原「非泛型一份 + 每个 `T` 一份」1:1 对应，`TaskPool.ClearAll()` 覆盖面不变；`NextNode` 是 `ref TaskBridge<TResult>`，`TResult` 不出现在 `ref`/字段布局位置，无装箱。
+- **未采纳的 C 建议**：把回退臂改成抛 `InvalidOperationException`（+2 行）。否决理由：那条路径今天只能由「未来新增的内部错配调用」抵达，抛异常等于给不可达路径写生产分支；`Debug.Assert` 在 release 里不存在，代价为零，且同样会让错配在 Debug/测试里立刻炸。
+- **取舍**：B/C 只对 `f178626` 的生产代码作数；`7a94178` 之后只改了注释、断言与测试，作者复跑同一命令（2375 PASS），未再派 B——这是本轮的缺口，如实记在这里。
+- **可复跑的探测**：`./scripts/bench.sh compare` 与上面的 verify 命令是唯一入口；本轮没有新增临时脚本。
