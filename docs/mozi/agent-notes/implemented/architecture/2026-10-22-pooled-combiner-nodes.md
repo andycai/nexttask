@@ -37,7 +37,8 @@ README 把它写成"冷路径，刻意保留"，但这些恰恰是**任务数量
 - **用 `AsyncUnitSource` 包装 void 子任务后订阅**（即原做法）：否决，每个子任务一次分配。改为给
   `NextTask` / `NextTask<T>` 加 `internal` 的 `SourceOrNull` / `Token` / `CompletedResult`，让组合器直接订阅源。
 - **把"子任务已完成"的分支也走 `Action<T>` 回调**：否决，即使把委托缓存进字段，`promise.immediate = ...`
-  每次调用也会新建一个委托实例（32 B/op），刚好把收益吃掉。改为每个子类自己写订阅循环。
+  每次调用也会新建一个委托实例（32 B/op），刚好把收益吃掉。改为每个子类自己写订阅循环
+  （序言后来集中到 `CombinePromiseBase.SubscribeChild`，见[组合器订阅序言只留一份](../simplification/2026-12-08-combiner-subscription-prologue.md)）。
 - **用 `core.Version` 当代际号**：**这是最初的实现，且是错的**。新实例的 version 是 0，`Return` 又把它归零，
   于是"在池中"与"第一个租客"撞号：陈旧节点通过守卫，把结果写进已经 Reset 的 core，下一个租客把这个值当成
   自己的结果（测试实测到 `WhenAny` 返回上一个租客的 `9` 而不是自己的 `1`）。改用独立计数器，`0` 永不发放。

@@ -231,3 +231,38 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 - **未通读**：`UnityAwaiters.cs`、`NextTask.CompletionSource.cs`、`CancellationTokenExtensions.cs`、`PlayerLoopHelper.Manual.cs`、`NextTaskLog.cs`、`NextTaskVoid.cs`、全部测试文件、USAGE/COMPATIBILITY/MIGRATION。涉及这些文件的结论（5.3 中协程桥、awaiter、多消费者源）只依据行数与类型清单，属 `推断`。
 - 实跑：`dotnet run -c Release --project src/NextTask.NetCoreTests -- bench` 两趟（第 2 节数据）。
 - 未修改任何代码。`project.assets.json` 因沙箱无网络先失败一次、随后用 `dotnet restore` 还原成功，内容与仓库状态一致。
+
+---
+
+## 9. 实施记录（2026-12-08 会话）
+
+### 9.1 已交付
+
+| 切片 | 提交 | 内容 | 证据 |
+| --- | --- | --- | --- |
+| P0 测量装置 | `30d022a` | `scripts/bench.sh` 加空转行、9 轮采样、负载门与 CPU 时间列（`Bench.cs`）；判据改用**最小值**（干扰只会给墙钟做加法） | 稳定性未证明，见 9.3 |
+| S3 组合器序言 | `4f239a0` | 十个组合器形状（WhenAll 2/3/4 元、WhenAll 数组 typed/void、WhenAny 2/3/4 元、WhenAny 数组 typed/void）重复的订阅序言合并成 `CombinePromiseBase.SubscribeChild` 两个重载；净 −61 行 | `./scripts/verify.sh il2cpp` exit 0 / 2363 PASS / 5×`ALL TESTS PASSED` / 0 FAIL，与基线 `1fdc312` 同值 |
+| S3 复审处置 | 本次会话第二个提交 | 两处 P3 注释修正（文件头注释与实现矛盾、`SubscribeChild` 未说明「true 不等于订阅成功」）；第三处 P3（把基类挪出 `NextTask.Combine.Array.cs`）判为纯 churn，仅记录 | 同一命令复跑：exit 0 / 2363 / 5× / 0 FAIL |
+
+### 9.2 判定为不可交付的切片（不是没做，是做了并证否）
+
+- **S1 合并两个 `AsyncNextTask<SM>` / `<SM,T>` builder**：`IStateMachineRunnerPromise.Task` 与 `<T>.Task` 的返回类型不同，而 builder 的 `Task` 属性被 async 方法返回类型绑定 —— 合并要么改公开 API，要么双接口显式实现（热路径加 vtable 槽）。三个 builder 逐字重复的 `AwaitOnCompleted`/`AwaitUnsafeOnCompleted`/`Start` 的差异点正是「调哪个 runner」，抽不干净。
+- **S2 合并 `LoopPromise` / `AutoResetNextTaskCompletionSource<T>` 的 pending 不回池守卫**（`NextTaskSource.cs:701`、`:851`）：需要共同基类，等于在热路径上加虚调用。
+- **自建重复块探测**（剥注释、数字归一、最大重复区段）：发布面 ≥20 行的重复只有 6 组、冗余 ≈176 行；最大一对是 `NextTask.Threading.cs:234` `TaskBridge` 与 `:312` `TaskBridge<T>`（47 行，差异只有 `TrySetResult(AsyncUnit.Default)` vs `TrySetResult(t.Result)`）。**因此 §0 的「发布面 −18~−25%」在本轮不可达**，上限就是这 176 行。
+
+### 9.3 仍然阻塞的（需要一台空闲机器）
+
+`./scripts/bench.sh compare` 在本会话的每一次尝试都是 `BLOCKED`：墙钟偏差 14–30%，改用进程 CPU 时间后仍偏 20–45%，load1 依次 15.1 / 19.7 / 25.6 / 129.97 → 85.3 → 37.75（8 核 Apple M2）。常驻占用与本次改动无关：`airportd` 87%、`WindowServer` 53%、`猫猫云` 45%、`mDNSResponder` 26%、`ControlCenter` 23%，另有其它会话的 `Server.Host` / `Tests` / 多个 `pi`。**P1–P6 全部未动**，因为 §4.3 要求每片都有前后对照，而对照现在没有判定力。
+
+### 9.4 交付证据（四段）
+
+- **A 自测**：`./scripts/verify.sh il2cpp` 三次（基线一次、候选两次），全部 exit 0 / 2363 PASS / 5×`ALL TESTS PASSED` / 0 FAIL。基线首次跑出现过一次 `FAIL pool return race: no pooled source is pushed twice`（`Tests.Lifecycle.cs:131`），同趟连跑 5 次全 0 → 罕见交错，非本次引入。
+- **B 验收**（独立 worktree `verify-4f239a0`，非作者）：5/5 PASS。基线与候选逐行 `diff` PASS 集合，差异只有 sampler 采样数与线程编号等非确定性值。反向检查选「反向搜索」（假设漏了一处序言或删掉了仍需要的分支）。
+- **C 审查**（另一个非作者，不看 B 的结论）：结论 `OK with notes`，**无 P0/P1/P2**，3×P3：两处注释已改，一处（基类寄居在 `Combine.Array.cs`）仅记录。残余风险：C 未跑测试、只能逐段比对；`SubscribeChild` 是否被内联未实测（只影响指令数，不影响 B/op）。
+- **D 报告**：即本节。缺口：B/C 都只有声明级独立性（无宿主 trace）；候选 SHA 之后的两处注释改动未重跑 B，仅由作者复跑同一命令。
+
+### 9.5 下一步（按收益排序，都等空闲机器）
+
+1. `./scripts/bench.sh compare` 复跑，让 P0 的判据第一次真正给出 PASS/BLOCKED 之外的判决。
+2. P1 + P3（§4 表格里收益最大的两项），一片一提交，每片带前后对照。
+3. `TaskBridge` / `TaskBridge<T>` 去重（47 行，`NextTask.Threading.cs:234`/`:312`）—— 需先确认两个桥能否并成一个泛型类型而不动公开面。
