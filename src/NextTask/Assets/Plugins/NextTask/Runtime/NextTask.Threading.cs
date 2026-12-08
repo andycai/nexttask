@@ -1,5 +1,6 @@
 #pragma warning disable CS1591
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -282,10 +283,16 @@ namespace Next.Tasks
                 s.TrySetCanceled(cancellationToken);
             }
             else if (t.IsFaulted) s.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("Task faulted."));
-            // A void bridge runs over a plain Task, so it never matches Task<TResult>; AsyncUnit has exactly
-            // one value and that value is default, which makes the miss and the read agree. A typed bridge
-            // always matches its own Task<TResult> and takes .Result.
-            else s.TrySetResult(t is Task<TResult> typed ? typed.Result : default);
+            else if (t is Task<TResult> typed) s.TrySetResult(typed.Result);
+            else
+            {
+                // Unreachable unless Rent(Task) was handed a bridge whose TResult is not AsyncUnit — the
+                // only such hand-off is the void AsNextTask overload. AsyncUnit has exactly one value and
+                // that value is default, which is why a miss and a read would agree here anyway; the assert
+                // keeps that pairing a checked invariant instead of a convention.
+                Debug.Assert(typeof(TResult) == typeof(AsyncUnit));
+                s.TrySetResult(default);
+            }
         }
     }
 }

@@ -220,6 +220,13 @@ static partial class Tests
                     "threading: cancelled Task preserves its cancellation token");
             }
             CheckTrackerDrained("threading: faulted/cancelled bridges drain");
+
+            // The void bridge runs over a plain Task; this is the only path that reaches TaskBridge<AsyncUnit>.
+            var voidBridge = Task.Delay(1).AsNextTask();
+            Check(PumpUntil(() => voidBridge.Status != NextTaskStatus.Pending), "threading: a plain Task bridges without a result");
+            Check(voidBridge.Status == NextTaskStatus.Succeeded, $"threading: a plain Task bridges as Succeeded (got {voidBridge.Status})");
+            voidBridge.GetAwaiter().GetResult();
+            CheckTrackerDrained("threading: the void bridge drains");
         }
 
         return failures;
