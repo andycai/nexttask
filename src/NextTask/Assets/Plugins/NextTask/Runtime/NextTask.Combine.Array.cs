@@ -14,8 +14,10 @@ namespace Next.Tasks
     // typed array 304 -> 40 B/op (that 40 is the int[3] the caller asked for), void array 264 -> 0, three
     // pending children 480 -> 0, WhenAny array 168 -> 0, WhenAny 2/3/4-ary 96 -> 0.
     //
-    // Each subclass writes its own subscribe loop on purpose: routing the "already finished child" case
-    // through a delegate would allocate one per call and undo the point of the exercise.
+    // Each subclass keeps its own subscribe loop and its own delivery action, because both differ per shape
+    // (where the value lands, what a completed child does to the aggregate). Only the prologue is shared,
+    // through SubscribeChild below -- as a generic method, never a delegate field: a delegate would allocate
+    // one instance per call and undo the point of the exercise.
     //
     // Two invariants this class exists to keep:
     //   * a losing WhenAny child is still CONSUMED when it finishes, or every loser leaks its pooled
@@ -326,6 +328,8 @@ namespace Next.Tasks
         /// NextTask.FromResult carries no source, so the caller takes its value directly and bumps the way
         /// a completed callback would have. Every combiner shape opens with this same prologue, which is
         /// why it lives here: the copies had already drifted apart by the time it was extracted.
+        /// True does NOT mean the subscription succeeded: CombineSubscribe.TrySubscribe reports a failure by
+        /// settling this promise outright, and a settled aggregate takes no further delivery.
         /// </summary>
         protected bool SubscribeChild<T>(NextTask<T> task, int index, long epoch)
         {
