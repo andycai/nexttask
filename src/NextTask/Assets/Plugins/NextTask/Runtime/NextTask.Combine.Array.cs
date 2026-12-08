@@ -320,6 +320,29 @@ namespace Next.Tasks
 
         /// <summary>The typed self, for handing to <see cref="CombineSubscribe"/>.</summary>
         protected TSelf Self => (TSelf)(object)this;
+
+        /// <summary>
+        /// Subscribes one child, and reports false when there was nothing to subscribe: a task built with
+        /// NextTask.FromResult carries no source, so the caller takes its value directly and bumps the way
+        /// a completed callback would have. Every combiner shape opens with this same prologue, which is
+        /// why it lives here: the copies had already drifted apart by the time it was extracted.
+        /// </summary>
+        protected bool SubscribeChild<T>(NextTask<T> task, int index, long epoch)
+        {
+            var source = task.SourceOrNull;
+            if (source == null) return false;
+            CombineSubscribe.TrySubscribe(Self, source, task.Token, index, epoch);
+            return true;
+        }
+
+        /// <inheritdoc cref="SubscribeChild{T}"/>
+        protected bool SubscribeChild(NextTask task, int index, long epoch)
+        {
+            var source = task.SourceOrNull;
+            if (source == null) return false;
+            CombineSubscribe.TrySubscribe(Self, source, task.Token, index, epoch);
+            return true;
+        }
     }
 
     /// <summary>WhenAll over a typed array. Waits for all, then delivers the caller's array.</summary>
@@ -340,15 +363,12 @@ namespace Next.Tasks
             for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
-                var source = task.SourceOrNull;
-                if (source == null)
+                // NextTask.FromResult: no source, no consumer, nothing to allocate.
+                if (!promise.SubscribeChild(task, i, epoch))
                 {
-                    // NextTask.FromResult: no source, no consumer, nothing to allocate.
                     promise.results[i] = task.CompletedResult;
                     promise.Bump();
-                    continue;
                 }
-                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
             }
 
             token = promise.core.Version;
@@ -388,13 +408,7 @@ namespace Next.Tasks
             for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
-                var source = task.SourceOrNull;
-                if (source == null)
-                {
-                    promise.Bump();
-                    continue;
-                }
-                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
+                if (!promise.SubscribeChild(task, i, epoch)) promise.Bump();
             }
 
             token = promise.core.Version;
@@ -420,13 +434,8 @@ namespace Next.Tasks
             for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
-                var source = task.SourceOrNull;
-                if (source == null)
-                {
-                    promise.SettleWith((i, task.CompletedResult));
-                    continue; // keep subscribing: the rest are running and must be consumed
-                }
-                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
+                // Keep subscribing after a settled child: the rest are running and must be consumed.
+                if (!promise.SubscribeChild(task, i, epoch)) promise.SettleWith((i, task.CompletedResult));
             }
 
             token = promise.core.Version;
@@ -456,13 +465,8 @@ namespace Next.Tasks
             for (var i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
-                var source = task.SourceOrNull;
-                if (source == null)
-                {
-                    promise.SettleWith(i);
-                    continue;
-                }
-                CombineSubscribe.TrySubscribe(promise.Self, source, task.Token, i, epoch);
+                // Keep subscribing after a settled child: the rest are running and must be consumed.
+                if (!promise.SubscribeChild(task, i, epoch)) promise.SettleWith(i);
             }
 
             token = promise.core.Version;
@@ -488,17 +492,11 @@ namespace Next.Tasks
         {
             var promise = Rent(2);
             var epoch = promise.generation;
-            var self = promise.Self;
 
             // A failed subscription settles the aggregate; the remaining children must still be
             // subscribed so the settled path consumes them.
-            var s1 = task1.SourceOrNull;
-            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default));
-            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult));
-            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
+            if (!promise.SubscribeChild(task1, 0, epoch)) promise.SettleWith((0, task1.CompletedResult, default));
+            if (!promise.SubscribeChild(task2, 1, epoch)) promise.SettleWith((1, default, task2.CompletedResult));
 
             return promise;
         }
@@ -519,19 +517,10 @@ namespace Next.Tasks
         {
             var promise = Rent(3);
             var epoch = promise.generation;
-            var self = promise.Self;
 
-            var s1 = task1.SourceOrNull;
-            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default));
-            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default));
-            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
-
-            var s3 = task3.SourceOrNull;
-            if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult));
-            else CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch);
+            if (!promise.SubscribeChild(task1, 0, epoch)) promise.SettleWith((0, task1.CompletedResult, default, default));
+            if (!promise.SubscribeChild(task2, 1, epoch)) promise.SettleWith((1, default, task2.CompletedResult, default));
+            if (!promise.SubscribeChild(task3, 2, epoch)) promise.SettleWith((2, default, default, task3.CompletedResult));
 
             return promise;
         }
@@ -557,23 +546,11 @@ namespace Next.Tasks
         {
             var promise = Rent(4);
             var epoch = promise.generation;
-            var self = promise.Self;
 
-            var s1 = task1.SourceOrNull;
-            if (s1 == null) promise.SettleWith((0, task1.CompletedResult, default, default, default));
-            else CombineSubscribe.TrySubscribe(self, s1, task1.Token, 0, epoch);
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null) promise.SettleWith((1, default, task2.CompletedResult, default, default));
-            else CombineSubscribe.TrySubscribe(self, s2, task2.Token, 1, epoch);
-
-            var s3 = task3.SourceOrNull;
-            if (s3 == null) promise.SettleWith((2, default, default, task3.CompletedResult, default));
-            else CombineSubscribe.TrySubscribe(self, s3, task3.Token, 2, epoch);
-
-            var s4 = task4.SourceOrNull;
-            if (s4 == null) promise.SettleWith((3, default, default, default, task4.CompletedResult));
-            else CombineSubscribe.TrySubscribe(self, s4, task4.Token, 3, epoch);
+            if (!promise.SubscribeChild(task1, 0, epoch)) promise.SettleWith((0, task1.CompletedResult, default, default, default));
+            if (!promise.SubscribeChild(task2, 1, epoch)) promise.SettleWith((1, default, task2.CompletedResult, default, default));
+            if (!promise.SubscribeChild(task3, 2, epoch)) promise.SettleWith((2, default, default, task3.CompletedResult, default));
+            if (!promise.SubscribeChild(task4, 3, epoch)) promise.SettleWith((3, default, default, default, task4.CompletedResult));
 
             return promise;
         }

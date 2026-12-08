@@ -152,27 +152,8 @@ namespace Next.Tasks
         void Subscribe(NextTask<T1> task1, NextTask<T2> task2)
         {
             var epoch = generation;
-            var s1 = task1.SourceOrNull;
-            if (s1 == null)
-            {
-                result1 = task1.CompletedResult;
-                Bump();
-            }
-            else
-            {
-                CombineSubscribe.TrySubscribe(Self, s1, task1.Token, 0, epoch);
-            }
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null)
-            {
-                result2 = task2.CompletedResult;
-                Bump();
-            }
-            else
-            {
-                CombineSubscribe.TrySubscribe(Self, s2, task2.Token, 1, epoch);
-            }
+            if (!SubscribeChild(task1, 0, epoch)) { result1 = task1.CompletedResult; Bump(); }
+            if (!SubscribeChild(task2, 1, epoch)) { result2 = task2.CompletedResult; Bump(); }
         }
 
         protected override void OnOneCompleted(INextTaskSource source, int token, int index)
@@ -207,17 +188,9 @@ namespace Next.Tasks
         {
             var epoch = generation;
 
-            var s1 = task1.SourceOrNull;
-            if (s1 == null) { result1 = task1.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s1, task1.Token, 0, epoch);
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null) { result2 = task2.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s2, task2.Token, 1, epoch);
-
-            var s3 = task3.SourceOrNull;
-            if (s3 == null) { result3 = task3.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s3, task3.Token, 2, epoch);
+            if (!SubscribeChild(task1, 0, epoch)) { result1 = task1.CompletedResult; Bump(); }
+            if (!SubscribeChild(task2, 1, epoch)) { result2 = task2.CompletedResult; Bump(); }
+            if (!SubscribeChild(task3, 2, epoch)) { result3 = task3.CompletedResult; Bump(); }
         }
 
         protected override void OnOneCompleted(INextTaskSource source, int token, int index)
@@ -260,21 +233,10 @@ namespace Next.Tasks
         {
             var epoch = generation;
 
-            var s1 = task1.SourceOrNull;
-            if (s1 == null) { result1 = task1.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s1, task1.Token, 0, epoch);
-
-            var s2 = task2.SourceOrNull;
-            if (s2 == null) { result2 = task2.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s2, task2.Token, 1, epoch);
-
-            var s3 = task3.SourceOrNull;
-            if (s3 == null) { result3 = task3.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s3, task3.Token, 2, epoch);
-
-            var s4 = task4.SourceOrNull;
-            if (s4 == null) { result4 = task4.CompletedResult; Bump(); }
-            else CombineSubscribe.TrySubscribe(Self, s4, task4.Token, 3, epoch);
+            if (!SubscribeChild(task1, 0, epoch)) { result1 = task1.CompletedResult; Bump(); }
+            if (!SubscribeChild(task2, 1, epoch)) { result2 = task2.CompletedResult; Bump(); }
+            if (!SubscribeChild(task3, 2, epoch)) { result3 = task3.CompletedResult; Bump(); }
+            if (!SubscribeChild(task4, 3, epoch)) { result4 = task4.CompletedResult; Bump(); }
         }
 
         protected override void OnOneCompleted(INextTaskSource source, int token, int index)
