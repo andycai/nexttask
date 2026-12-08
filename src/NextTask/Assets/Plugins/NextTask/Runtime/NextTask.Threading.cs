@@ -189,7 +189,7 @@ namespace Next.Tasks
         {
             if (task == null) throw new ArgumentNullException(nameof(task));
             var source = AutoResetNextTaskCompletionSource<AsyncUnit>.Create();
-            var bridge = TaskBridge.Rent(task, source, continueOnMainThread);
+            var bridge = TaskBridge<AsyncUnit>.Rent(task, source, continueOnMainThread);
             bridge.Subscribe();
             return new NextTask(source, source.Version);
         }
@@ -204,18 +204,22 @@ namespace Next.Tasks
         }
     }
 
-    internal sealed class TaskBridge : ITaskPoolNode<TaskBridge>
+    // One bridge for both Task and Task<T>: the two bodies were identical line for line except for what
+    // they read off the finished task, and the result type is already a type parameter here -- a void
+    // bridge is a bridge over AsyncUnit. The read below costs one type test per completion and buys back
+    // a whole duplicate class.
+    internal sealed class TaskBridge<TResult> : ITaskPoolNode<TaskBridge<TResult>>
     {
-        static TaskPool<TaskBridge> pool;
+        static TaskPool<TaskBridge<TResult>> pool;
         static int poolRegistered;
 
-        TaskBridge nextNode;
-        public ref TaskBridge NextNode => ref nextNode;
+        TaskBridge<TResult> nextNode;
+        public ref TaskBridge<TResult> NextNode => ref nextNode;
 
         readonly Action run;
         readonly Action complete;
         Task task;
-        AutoResetNextTaskCompletionSource<AsyncUnit> source;
+        AutoResetNextTaskCompletionSource<TResult> source;
         bool mainThread;
 
         TaskBridge()
@@ -224,13 +228,13 @@ namespace Next.Tasks
             complete = Complete;
         }
 
-        public static TaskBridge Rent(Task task, AutoResetNextTaskCompletionSource<AsyncUnit> source, bool mainThread)
+        public static TaskBridge<TResult> Rent(Task task, AutoResetNextTaskCompletionSource<TResult> source, bool mainThread)
         {
             if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
             {
                 TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
             }
-            if (!pool.TryPop(out var bridge)) bridge = new TaskBridge();
+            if (!pool.TryPop(out var bridge)) bridge = new TaskBridge<TResult>();
             bridge.task = task;
             bridge.source = source;
             bridge.mainThread = mainThread;
@@ -278,85 +282,10 @@ namespace Next.Tasks
                 s.TrySetCanceled(cancellationToken);
             }
             else if (t.IsFaulted) s.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("Task faulted."));
-            else s.TrySetResult(AsyncUnit.Default);
-        }
-    }
-
-    internal sealed class TaskBridge<T> : ITaskPoolNode<TaskBridge<T>>
-    {
-        static TaskPool<TaskBridge<T>> pool;
-        static int poolRegistered;
-
-        TaskBridge<T> nextNode;
-        public ref TaskBridge<T> NextNode => ref nextNode;
-
-        readonly Action run;
-        readonly Action complete;
-        Task<T> task;
-        AutoResetNextTaskCompletionSource<T> source;
-        bool mainThread;
-
-        TaskBridge()
-        {
-            run = Run;
-            complete = Complete;
-        }
-
-        public static TaskBridge<T> Rent(Task<T> task, AutoResetNextTaskCompletionSource<T> source, bool mainThread)
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-            {
-                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-            }
-            if (!pool.TryPop(out var bridge)) bridge = new TaskBridge<T>();
-            bridge.task = task;
-            bridge.source = source;
-            bridge.mainThread = mainThread;
-            return bridge;
-        }
-
-        public void Subscribe() => task.GetAwaiter().UnsafeOnCompleted(run);
-
-        void Run()
-        {
-            if (!mainThread)
-            {
-                Complete();
-                return;
-            }
-            try
-            {
-                PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, complete);
-            }
-            catch (Exception ex)
-            {
-                // No player loop to post to (host or a custom loop that was never initialized). Fail the
-                // awaitable here; an exception escaping this pool callback would crash the process.
-                var s = source;
-                source = null;
-                task = null;
-                pool.TryPush(this);
-                s.TrySetException(ex);
-            }
-        }
-
-        void Complete()
-        {
-            var t = task;
-            var s = source;
-            task = null;
-            source = null;
-            pool.TryPush(this);
-
-            if (t.IsCanceled)
-            {
-                var cancellationToken = default(CancellationToken);
-                try { t.GetAwaiter().GetResult(); }
-                catch (OperationCanceledException ex) { cancellationToken = ex.CancellationToken; }
-                s.TrySetCanceled(cancellationToken);
-            }
-            else if (t.IsFaulted) s.TrySetException(t.Exception?.InnerException ?? new InvalidOperationException("Task faulted."));
-            else s.TrySetResult(t.Result);
+            // A void bridge runs over a plain Task, so it never matches Task<TResult>; AsyncUnit has exactly
+            // one value and that value is default, which makes the miss and the read agree. A typed bridge
+            // always matches its own Task<TResult> and takes .Result.
+            else s.TrySetResult(t is Task<TResult> typed ? typed.Result : default);
         }
     }
 }
