@@ -14,49 +14,269 @@ using UnityEngine.LowLevel;
 static class Bench
 {
 
-    sealed class Result
+    sealed class Scenario
     {
         public string Name;
         public int Iterations;
-        public double NanosecondsPerOp;
-        public double BytesPerOp;
+        public Action Body;
+        public double MaxBytesPerOp = -1;
+
+        // One entry per sampled round. The report is the median, not a single run: a single run of
+        // this set has been observed to swing by 60x (see .mozi/reports/2026-12-08-perf-and-slim.md, 2).
+        public readonly System.Collections.Generic.List<double> NsPerOpSamples =
+            new System.Collections.Generic.List<double>();
+
+        // Same samples, timed by process CPU time instead of wall clock. On a shared machine the
+        // wall clock mostly measures the scheduler; CPU time stays comparable while the box is busy,
+        // which is what scripts/bench.sh falls back to when the load gate trips.
+        public readonly System.Collections.Generic.List<double> CpuNsPerOpSamples =
+            new System.Collections.Generic.List<double>();
+
+        // Worst sample, not the last one: an allocation that only happens while a pool grows is still
+        // an allocation, and a budget of 0 B/op is meant to fail on it.
+        public double WorstBytesPerOp;
+        public int Gc0;
+        public int Gc1;
+        public int Gc2;
+        public TimeSpan PauseDuration;
     }
 
-    static readonly System.Collections.Generic.List<Result> results = new System.Collections.Generic.List<Result>();
+    static readonly System.Collections.Generic.List<Scenario> scenarios = new System.Collections.Generic.List<Scenario>();
+
+    // Cached: constructing a Process inside a sample window would bill its allocation to the scenario.
+    static readonly Process self = Process.GetCurrentProcess();
 
     static int budgetFailures;
 
     // A budget is a hard assertion, not a report: an allocation regression on a path the README calls
     // zero-allocation has to fail the build instead of showing up as one larger number in a table.
+    //
+    // Nothing is timed here. Scenarios are only registered; the driver below (RunAll) owns warmup,
+    // sampling and the budget check, so every scenario gets the same measurement discipline.
     static void Measure(string name, int iterations, Action body, double maxBytesPerOp = -1)
     {
-        // warmup
-        body();
-        HostLoop.Pump(4);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        var sw = Stopwatch.StartNew();
-        body();
-        sw.Stop();
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-
-        var bytesPerOp = (double)allocated / iterations;
-        results.Add(new Result
+        scenarios.Add(new Scenario
         {
             Name = name,
             Iterations = iterations,
-            NanosecondsPerOp = sw.Elapsed.TotalMilliseconds * 1_000_000.0 / iterations,
-            BytesPerOp = bytesPerOp
+            Body = body,
+            MaxBytesPerOp = maxBytesPerOp
         });
-        if (maxBytesPerOp >= 0 && bytesPerOp > maxBytesPerOp + 0.01)
+    }
+
+    // Measurement discipline (plan section 3.2):
+    //   M1  >=3 warmup rounds and >=5 sampled rounds, report median with min-max.
+    //   M2  rounds are interleaved: every scenario runs once per round, round after round, so a
+    //       machine that gets busy halfway is one slow round instead of one arbitrary slow row.
+    //   M3  GC collection counts and total pause time are printed per scenario, so a one-off GC
+    //       hitch can be attributed instead of guessed at.
+    //   M4  CPU model, core count and load average are printed in the header, so a number is never
+    //       read as comparable across machines or across load.
+    //
+    // TieredCompilation is false in the project file (the finalizer tests need it), which means the
+    // full-JIT compile of a scenario can land inside a timing window. The warmup rounds are sized for
+    // that, not copied from default-JIT advice.
+    const int WarmupRounds = 3;
+
+    // Nine samples, not five: interference only ever adds time, so the minimum over more samples is a
+    // tighter estimate of the code's own cost. This box is shared — nine samples give the smallest one
+    // a real chance of having run uninterrupted.
+    const int SampleRounds = 9;
+
+    static void RunAll()
+    {
+        for (int round = 0; round < WarmupRounds; round++)
         {
-            Console.WriteLine($"FAIL  {name}: {bytesPerOp:F2} B/op exceeds budget {maxBytesPerOp:F2} B/op");
-            budgetFailures++;
+            foreach (var s in scenarios)
+            {
+                s.Body();
+                HostLoop.Pump(4);
+            }
         }
-        HostLoop.Pump(4);
+
+        for (int round = 0; round < SampleRounds; round++)
+        {
+            foreach (var s in scenarios)
+            {
+                HostLoop.Pump(4);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+
+                int gc0 = GC.CollectionCount(0);
+                int gc1 = GC.CollectionCount(1);
+                int gc2 = GC.CollectionCount(2);
+                var pause = GC.GetTotalPauseDuration();
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var cpuBefore = self.TotalProcessorTime;
+                var sw = Stopwatch.StartNew();
+                s.Body();
+                sw.Stop();
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                var cpuElapsed = self.TotalProcessorTime - cpuBefore;
+
+                s.Gc0 += GC.CollectionCount(0) - gc0;
+                s.Gc1 += GC.CollectionCount(1) - gc1;
+                s.Gc2 += GC.CollectionCount(2) - gc2;
+                s.PauseDuration += GC.GetTotalPauseDuration() - pause;
+
+                s.NsPerOpSamples.Add(sw.Elapsed.TotalMilliseconds * 1_000_000.0 / s.Iterations);
+                s.CpuNsPerOpSamples.Add(cpuElapsed.TotalMilliseconds * 1_000_000.0 / s.Iterations);
+                s.WorstBytesPerOp = Math.Max(s.WorstBytesPerOp, (double)allocated / s.Iterations);
+                HostLoop.Pump(4);
+            }
+        }
+    }
+
+    static double Median(System.Collections.Generic.List<double> values)
+    {
+        var copy = new double[values.Count];
+        values.CopyTo(copy);
+        Array.Sort(copy);
+        int mid = copy.Length / 2;
+        return copy.Length % 2 == 0 ? (copy[mid - 1] + copy[mid]) / 2.0 : copy[mid];
+    }
+
+    // Machine identity for the header (M4). Shelling out once per run is fine; this is not the
+    // hot path, and reading it in-process would need a native call for the CPU brand string anyway.
+    static string Shell(string file, string arguments)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(file, arguments)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            using (var p = Process.Start(psi))
+            {
+                string text = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit();
+                return string.IsNullOrEmpty(text) ? "unknown" : text.Replace('\n', ' ').Replace('\r', ' ');
+            }
+        }
+        catch
+        {
+            return "unknown";
+        }
+    }
+
+    static string CpuModel()
+    {
+        if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX))
+        {
+            return Shell("sysctl", "-n machdep.cpu.brand_string");
+        }
+        try
+        {
+            foreach (var line in System.IO.File.ReadLines("/proc/cpuinfo"))
+            {
+                if (line.StartsWith("model name"))
+                {
+                    int colon = line.IndexOf(':');
+                    if (colon >= 0) return line.Substring(colon + 1).Trim();
+                }
+            }
+        }
+        catch { }
+        return "unknown";
+    }
+
+    // 1/5/15-minute load averages without parsing `uptime` output (the separator differs between
+    // macOS and Linux). Used for the BENCHENV line that scripts/bench.sh gates on: a wall-clock
+    // median on a machine with more runnable tasks than cores is not a number, it is a coin toss.
+    static double[] LoadAverages()
+    {
+        var load = new[] { double.NaN, double.NaN, double.NaN };
+        try
+        {
+            string text;
+            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX))
+            {
+                text = Shell("sysctl", "-n vm.loadavg").Replace("{", "").Replace("}", "");
+            }
+            else
+            {
+                text = System.IO.File.ReadAllText("/proc/loadavg");
+            }
+            var parts = text.Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < 3 && i < parts.Length; i++)
+            {
+                if (double.TryParse(parts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v))
+                {
+                    load[i] = v;
+                }
+            }
+        }
+        catch { }
+        return load;
+    }
+
+    static int Report()
+    {
+        RunAll();
+
+        Console.WriteLine("bench: NextTask host micro-benchmarks");
+        Console.WriteLine($"machine: {CpuModel()} | cpus={Environment.ProcessorCount} | runtime={Environment.Version} | serverGC={System.Runtime.GCSettings.IsServerGC}");
+        Console.WriteLine($"load:    {Shell("uptime", "")}");
+        Console.WriteLine($"rounds:  {WarmupRounds} warmup + {SampleRounds} sampled, interleaved");
+
+        // Machine-readable environment line; scripts/bench.sh gates the stability verdict on it.
+        var load = LoadAverages();
+        Console.WriteLine("BENCHENV\t" + string.Join("\t",
+            Environment.ProcessorCount.ToString(),
+            load[0].ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+            load[1].ToString("F2", System.Globalization.CultureInfo.InvariantCulture),
+            load[2].ToString("F2", System.Globalization.CultureInfo.InvariantCulture)));
+        Console.WriteLine();
+        Console.WriteLine($"{"scenario",-46} {"iterations",12} {"median ns/op",12} {"cpu ns/op",12} {"min",10} {"max",10} {"spread",6} {"B/op",8} {"gc0",5} {"gc1",4} {"gc2",4} {"pause_ms",9}");
+        Console.WriteLine(new string('-', 150));
+
+        foreach (var s in scenarios)
+        {
+            double median = Median(s.NsPerOpSamples);
+            double min = s.NsPerOpSamples[0];
+            double max = s.NsPerOpSamples[0];
+            foreach (var sample in s.NsPerOpSamples)
+            {
+                if (sample < min) min = sample;
+                if (sample > max) max = sample;
+            }
+            double spread = median > 0 ? (max - min) / median * 100.0 : 0;
+
+            Console.WriteLine($"{s.Name,-46} {s.Iterations,12} {median,12:F1} {Median(s.CpuNsPerOpSamples),12:F1} {min,10:F1} {max,10:F1} {spread,6:F0}% {s.WorstBytesPerOp,8:F2} {s.Gc0,5} {s.Gc1,4} {s.Gc2,4} {s.PauseDuration.TotalMilliseconds,9:F1}");
+
+            // Machine-readable twin of the row above; scripts/bench.sh compare consumes it.
+            Console.WriteLine("BENCHROW\t" + string.Join("\t",
+                s.Name,
+                s.Iterations.ToString(),
+                median.ToString("F3"),
+                min.ToString("F3"),
+                max.ToString("F3"),
+                s.WorstBytesPerOp.ToString("F2"),
+                s.Gc0.ToString(),
+                s.Gc1.ToString(),
+                s.Gc2.ToString(),
+                s.PauseDuration.TotalMilliseconds.ToString("F3"),
+                Median(s.CpuNsPerOpSamples).ToString("F3")));
+
+            if (s.MaxBytesPerOp >= 0 && s.WorstBytesPerOp > s.MaxBytesPerOp + 0.01)
+            {
+                Console.WriteLine($"FAIL  {s.Name}: {s.WorstBytesPerOp:F2} B/op exceeds budget {s.MaxBytesPerOp:F2} B/op");
+                budgetFailures++;
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"verified={yieldSink} runtime={Environment.Version} gc={System.Runtime.GCSettings.IsServerGC}");
+        if (budgetFailures > 0)
+        {
+            Console.WriteLine($"{budgetFailures} allocation budget(s) exceeded");
+            return 1;
+        }
+        return yieldSink ? 0 : 1;
     }
 
     // ---- scenarios ----
@@ -172,6 +392,11 @@ static class Bench
         var loop = PlayerLoop.GetCurrentPlayerLoop();
         PlayerLoopHelper.Initialize(ref loop);
         HostLoop.Pump(2);
+
+        // Empty-loop floor: this row creates no task and touches no library code, so every other row
+        // can be read as `library cost = row_ns - pump_ns`. Without it, "the library got faster" and
+        // "the machine got busier" are indistinguishable.
+        Measure("pump-only: 100k empty frames", 100_000, () => HostLoop.Pump(100_000));
 
         // Runner dispatch: many independent continuations queued into one frame. This isolates the
         // player-loop runner's own cost, which is what the lock/reentrancy change touches. Kept under
@@ -456,19 +681,6 @@ static class Bench
             });
         }
 
-        Console.WriteLine($"{"scenario",-46} {"iterations",12} {"ns/op",10} {"bytes/op",10}");
-        Console.WriteLine(new string('-', 82));
-        foreach (var r in results)
-        {
-            Console.WriteLine($"{r.Name,-46} {r.Iterations,12} {r.NanosecondsPerOp,10:F1} {r.BytesPerOp,10:F2}");
-        }
-        Console.WriteLine();
-        Console.WriteLine($"verified={yieldSink} runtime={Environment.Version} gc={System.Runtime.GCSettings.IsServerGC}");
-        if (budgetFailures > 0)
-        {
-            Console.WriteLine($"{budgetFailures} allocation budget(s) exceeded");
-            return 1;
-        }
-        return yieldSink ? 0 : 1;
+        return Report();
     }
 }
