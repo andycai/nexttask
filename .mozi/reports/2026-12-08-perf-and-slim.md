@@ -1,0 +1,233 @@
+# 方案：提速 100× 与代码减半（未改代码）
+
+日期：2026-12-08 ｜ 状态：方案，不含验收结论
+本文件是方案，不是验收证据。所有 `PASS` 只认独立角色实跑的命令输出。
+
+---
+
+## 0. 结论先行
+
+| 目标 | 判定 | 依据 |
+| --- | --- | --- |
+| 速度提升 100× | **按当前口径不可达，且当前不可判定** | 纯内存路径实测已在 16–18 ns/op（`sync` 行），100× 要求 0.16 ns/op ≈ 半个时钟周期，物理上不可能；同时两趟基准单行抖动最高 63×，任何倍数都被噪声淹没 |
+| 不破功能砍一半代码 | **两个条件互斥** | 测试占受控代码 48%（7 707 / 16 063 行）。只删测试就能"达标"，但那正好让"不破坏功能"不可验证 |
+| 可达的诚实目标 | 热路径 **1.5–4×**；发布面代码 **−18% ~ −25%** | 见第 4、5 节 |
+
+这不是拒绝任务。下面给出：为什么现在的数字不能用（第 2 节，实测）、把测量修成可判定的一步（第 3 节）、以及拆开后的真实收益路径（第 4、5 节）。
+
+---
+
+## 1. 行数账本（实测，`wc -l` 于本次会话）
+
+受控代码共 **16 063 行**：
+
+| 区域 | 行数 | 占比 |
+| --- | --- | --- |
+| Runtime（发布面） | 7 090 | 44.1% |
+| Editor（发布面） | 148 | 0.9% |
+| Samples~ / ServerSample | 94 + 499 | 3.7% |
+| Unity 测试 | 1 298 | 8.1% |
+| 宿主测试 `NextTask.NetCoreTests` | 5 810 | 36.2% |
+| 服务端测试 | 599 | 3.7% |
+| `scripts/` | 525 | 3.3% |
+
+- **测试合计 7 707 行 = 48.0%**
+- **发布面（Runtime + Editor）= 7 238 行**，砍半后需剩 3 619 行
+- 文档另计 2 668 行（README 385 / USAGE 1 516 / CHANGELOG 302 / COMPATIBILITY 259 / MIGRATION 121 / RELEASING 85）
+- 13 个最大的 runtime 文件里：注释 961 行 + 空行 865 行 = 1 826 行，占这些文件 26.6%
+- 运行时共 97 处 `#if/#else/#endif/#region`，10 处 `NEXTTASK_TESTING` 接缝
+
+---
+
+## 2. 现状测量：两趟同一二进制，数字自相矛盾（实测）
+
+同一台机器、同一编译产物、同一命令，连续跑两趟：
+
+| 场景 | 第 1 趟 ns/op | 第 2 趟 ns/op | 抖动 |
+| --- | ---: | ---: | ---: |
+| runner: 50k continuations | 5 783.8 | 295.2 | **19.6×** |
+| pool overflow: 200k | 611.7 | 2 322.3 | 3.8× |
+| yield: 100k awaits | 3 053.7 | 1 653.8 | 1.8× |
+| nextframe: 10k | 3 374.6 | 2 069.2 | 1.6× |
+| delayframe(1): 10k | 3 531.3 | 5 834.8 | 1.7× |
+| **sync: 10k FromResult chains** | **15.9** | **18.3** | **1.15×（唯一稳定行）** |
+| whenall 2-ary | 12 536.5 | 199.9 | **62.7×** |
+| whenall 3-ary | 164.0 | 206.9 | 1.3× |
+| whenall 4-ary | 215.5 | 900.2 | 4.2× |
+| whenall typed array-of-3 | 933.0 | 296.0 | 3.2× |
+| whenall 3 pending (nodes) | 11 689.9 | 4 113.5 | 2.8× |
+| whenany 3 pending (nodes) | 17 826.5 | 19 997.2 | 1.1× |
+| whenall typed list-of-3 | 530.5 | 3 280.6 | 6.2× |
+| whenany 4-ary typed | 3 093.7 | 508.4 | 6.1× |
+| exception: 10k faulted | 245 448.9 | 5 901 624.8 | **24.0×** |
+| cancel: 10k pre-canceled | 196 801.1 | 5 321 756.3 | **27.0×** |
+
+整趟耗时：第 1 趟 **50 s**，第 2 趟 **4 min 40 s**（5.6×）。
+
+### 三个反证
+
+1. **同形状不同量级**：`WhenAll` 2 元与 3 元走同一个 `CombinePromiseBase<TSelf,TResult>` 引擎、同样零分配，第 1 趟相差 **76×**（12 536 vs 164 ns），第 2 趟又变成 1.0×。差 76 倍不可能是代码结构差异。
+2. **工作量与耗时反相关**：`runner: 50k`（5 万个续体 + 2 帧）第 1 趟 289 ms，而 `pool overflow: 200k`（20 万个 + 分配）第 1 趟只有 122 ms。做 4 倍工作反而快 2.4 倍。
+3. **地板已经很低**：`sync` 行 16–18 ns/op，且跨两趟只变 15%。这行只做「await 一个已完成任务」，不碰 player loop、不碰池。**它就是本库纯内存路径的地板 ≈ 50 个时钟周期。** 若要在这类行上快 100×，等于要求 0.5 个时钟周期。
+
+结论：`scripts/bench.sh` 目前**不能**用来判定任何倍数，包括"有没有变快"。拿它当 100× 的验收器，跑出来的任何数字都会被后来的读者误当成证据。
+
+---
+
+## 3. 阶段 0：先把测量修成可判定（阻塞项，必须先做）
+
+没有这一步，第 4 节任何优化都无法证明有效，用户的 100× 也无法判真假。
+
+### 3.1 加一行"空转基准"
+
+在 `Bench.cs` 里加一个不创建任何任务的场景：
+
+```
+pump-only: 100k empty frames
+```
+
+之后每个场景都满足 `库内成本 ≈ row_ns − pump_ns`。这一行是把"库变快了"和"机器忙了"分开的唯一手段，也是第 4 节所有上限表的输入。
+
+### 3.2 其余三条测量纪律
+
+| 编号 | 要求 | 判据（可失败） |
+| --- | --- | --- |
+| M1 | 每场景 ≥3 次预热、≥5 次取样，报**中位数**与 min–max | 同场景跨两趟的中位数偏差 < 10% |
+| M2 | 场景按轮次交错跑（round 1 全跑一遍、round 2 再全跑一遍），不按场景连续跑 | 2 元/3 元 `WhenAll` 同形状比 < 2× |
+| M3 | 每场景前后打印 `GC.CollectionCount(0/1/2)` 与 `GC.GetTotalPauseDuration()` 增量 | 能定位"一次性停顿"落在哪个场景 |
+| M4 | 记录 CPU 型号、`nproc`、负载（`uptime` 首行）写进输出表头 | 换机器/换负载时数字不可比这件事写进 stdout，不靠人记 |
+
+`TieredCompilation=false` 是刻意保留的（finalizer 测试需要），但它意味着首次调用的全量 JIT 落在计时窗口里 —— M1 的预热次数要按此设定，而不是照抄默认 JIT 的经验值。
+
+### 3.3 验收
+
+```
+./scripts/bench.sh > /tmp/a.txt && ./scripts/bench.sh > /tmp/b.txt && diff <(cut -c1-46,59- /tmp/a.txt) <(cut -c1-46,59- /tmp/b.txt)
+```
+
+判据：除耗时列外无差异；中位数逐行偏差 < 10%。达不到就先修测量，不谈优化。
+
+---
+
+## 4. 阶段 1：提速（按预期收益排序）
+
+标注：`实测` = 本次跑过；`推断` = 读码追溯；`猜测` = 明说。
+
+### 4.1 上限由 Amdahl 决定，不由优化技巧决定
+
+每行的可达倍数 = `row_ns / 库内成本`。库内成本占比越大，天花板越低。所以**先做 3.1**，否则下表只能给区间。
+
+| 优化动作 | 目标位置 | 机制 | 预期 | 置信 |
+| --- | --- | --- | --- | --- |
+| P1 派发去锁 | `PlayerLoopRunner.AddAction` / `RunCore`（`PlayerLoopHelper.cs:149,205`） | 现在每次入队 2 把锁、每帧 2 把锁。改单生产者环形队列（`Interlocked` 取位 + `Volatile` 写），跨线程与满载回退到现有 `waitQueue` | 派发 2–6× | 推断 |
+| P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（`PlayerLoopHelper.cs:54-92`） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 |
+| P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 |
+| P4 取消改注册 | `LoopPromise.MoveNext`（`NextTaskSource.cs:599`） | 每个挂起 promise 每 tick 查一次 token；8000 个挂起就是 8000 次/帧。改 `Register` 回调置脏位，保留一 tick 延迟门以守住"下一 tick 才观察到取消" | 大量挂起时数倍；微基准无感 | 推断 |
+| P5 异常路径 | `ExceptionHolder` / `TrySetException`（`NextTaskSource.cs:67,431`） | `ExceptionDispatchInfo.Capture` 在 *set* 时就抓栈。改为 holder 存 `Exception`，在 `GetResult` 重抛时再 capture | 故障路径 1.5–3× | 推断 |
+| P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:337`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（两处）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 |
+
+### 4.2 为什么 100× 不在上表里
+
+要单行 100×，必须满足二者之一：
+
+- **该行库内成本 ≤ 1% 总时间** —— 那么剩下的 99% 是 harness 或引擎，优化库无意义。`yield` 行（1.65 ms）里每 op 还含一整帧 pump，属于此类。
+- **当前存在一次性缺陷**（O(n²)、每 op 重编译、锁膨胀）—— 那属于"修 bug"或"修环境"，不是优化。第 2 节的三处 20–60× 抖动正是这类嫌疑，而它们在第 2 趟自己消失了。
+
+按现有证据，真实天花板是 **1.5–4×**。若 3.1 的 `pump-only` 行显示泵本身占了 90%+，所有含帧场景的上限还会进一步压低，此时"提速"的正确提法是"降每帧固定开销"，而不是每 op 倍数。
+
+### 4.3 验收（每片都要跑）
+
+```
+./scripts/verify.sh            # 宿主行为 + 零分配断言
+./scripts/verify.sh il2cpp     # 含 tracker 真断言一趟
+./scripts/server-tests.sh full # 服务端形态 + 分配预算
+./scripts/bench.sh             # 分配预算超了直接 FAIL，见 Bench.cs:54
+# ./scripts/unity-tests.sh     # 需带 license 的编辑器，不在 CI 内
+```
+
+每片必须同时满足：三套断言全绿 + `Bench.cs` 里既有的分配预算不回归（`whenall 2/3/4-ary` 0 B/op、typed array 40 B/op 等）。**允许耗时变动的只有被优化的那一行**，其余行的中位数偏差也必须在 M1 的 10% 内。
+
+---
+
+## 5. 阶段 2：精简
+
+### 5.1 账本先说清楚
+
+- 若"代码库" = 全部受控代码（16 063 行）：砍半 = 8 032 行。**只删掉测试（7 707 行）就到 8 356 行，正好"达标"** —— 代价是"不破坏功能"从此无法验证，第 4 节的验收也全部失效。
+- 若"代码库" = 发布面（7 238 行）：砍半 = 3 619 行，需删掉 3 619 行**功能代码**，等于砍掉 README「不做」清单之外的大半个 API。
+
+所以"砍一半"必须改口径，否则两个条件不可能同时成立。
+
+### 5.2 免费收益：去重（不删任何 API）
+
+| 编号 | 对象 | 现状 | 预估 |
+| --- | --- | --- | --- |
+| S1 | `AsyncNextTask<TStateMachine>` vs `<TStateMachine,T>`（`AsyncNextTaskMethodBuilder.cs:139,252`） | 112 + 113 行，除返回类型外逐行同构 | −70 ~ −90 |
+| S2 | `LoopPromise.GetResult` vs `AutoResetNextTaskCompletionSource.GetResult`（`NextTaskSource.cs:658,832`） | 同一段"pending 不许回池"的守卫在 `LoopPromise`、`AutoResetNextTaskCompletionSource`、`CombinePromiseBase`、`AsyncNextTask<,>` 中各写一遍 | −30 |
+| S3 | `CombinePromiseBase` 的 2/3/4 元订阅循环（`WhenAll.cs:152,206,259`、`Combine.Array.cs:487,518,555`） | 6 处近同构手写循环 | −120 |
+| S4 | `#if NEXTTASK_TESTING` 接缝（10 处） | 分散在池/组合器/返回路径 | 抽出后行数持平，可读性↑ |
+| S5 | 注释压缩（13 个主文件 961 行注释） | 大量注释记录的是"为什么不是看起来那样"，**是本仓库最贵的资产** | −400 ~ −600，但会毁掉复审依据 |
+
+S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（都是同构合并，不引入数组/装箱）。
+
+### 5.3 有代价收益：删功能菜单（每项都要连带删测试）
+
+下表带 `≈` 的行数是 `推断`（按文件/类型范围估算，未逐项 `wc`）；不带 `≈` 的是整文件 `实测`。执行前对每项单独取数。
+
+| 删什么 | 代码行 | 连带测试行 | 破坏什么（README/CHANGELOG 明写的能力） |
+| --- | ---: | ---: | --- |
+| 协程桥（`IEnumerator` / `CustomYieldInstruction` / `WaitForSeconds`） | ≈480 | ≈470 | 「Unity 对象 await」整节、`EnumeratorSemanticsTests`、PlayMode 协程逐帧对照 |
+| `UnityWebRequest` awaiters + 取消桥 | ≈130 | ≈150 | 4 条 README 用法、错误分类契约 |
+| `AsyncOperation` / `ResourceRequest` awaiters | ≈170 | ≈120 | 同上 |
+| 多消费者 `NextTaskCompletionSource` | 364 | 352 | CHANGELOG「Unreleased / Added」头条 |
+| `TaskTracker` + Editor 窗口 + 构建门 | ≈349 | ≈266 | 诊断章节、`verify.sh` tracking 趟 |
+| IL2CPP 延迟归还兜底 | ≈120 | — | IL2CPP/ARM64 目标（本就未真机验证） |
+| 手动/服务端构建 | ≈280 | 599 | README 表格第二行、服务端形态、`server-tests.sh` |
+| 2/3/4 元组合器（换数组适配器） | ≈278 | ≈300 | **README 明写的 0 B/op 预算** —— 见 5.4 |
+
+全删 ≈ **2 170 行 runtime + 2 257 行测试 ≈ 4 427 行（27.5%）**，且公开 API 少一半。
+
+### 5.4 两个目标在这里打架（必须让用户选）
+
+- 2/3/4 元 `WhenAll`/`WhenAny` 存在**唯一理由**是"不分配 params 数组、不装箱"（`WhenAll.cs:136` 注释、README 分配表）。
+- 合并成数组适配器能省 ~200 行，但每次调用多一次数组分配，`bench.sh` 里 0 B/op 的预算立刻变红。
+- 同理 S1 若引入一层抽象基类，热路径多一次间接调用。
+- 结论：**去重与零分配在本库是同一枚硬币的两面**，任何"减行"都要先问"这一步在热路径上吗"（`local/LESSONS.md` 2026-11-01 已有同结论）。
+
+### 5.5 可达的精简目标
+
+| 口径 | 目标 | 组成 |
+| --- | --- | --- |
+| 发布面行数（7 238） | **−18% ~ −25%**（→ 5 400 ~ 5 900） | S1–S3 去重 240 + 注释压缩 600 + 删 IL2CPP 兜底 120 + 删 tracker 349 + 精简 `#if` 结构 |
+| 全部受控代码（16 063） | **−25% ~ −30%** | 上项 + 服务端形态（含测试 879） |
+| 要 −50% | 必须删掉 3/4 的测试 + 1/4 的库 | 不建议：验收能力同时归零 |
+
+---
+
+## 6. 执行顺序
+
+1. **P0 / 3.1–3.3 修测量** —— 半天。产出：可判定的基线 + `pump-only` 行。在这一步之前不要动 runtime 一行。
+2. **P1 + P3** —— 收益最大、风险集中，一片一提交；每片跑 3.3 的对照。
+3. **P2、P5、P6** —— 小步，逐片验。
+4. **P4** —— 需要新场景（8 000 个挂起 `Delay`）才能证明，否则是猜测。
+5. **S1–S3 去重** —— 与 2–4 交错做，每片都必须让分配预算保持原值。
+6. **S5 注释压缩** —— 放最后，且逐文件复审；注释删多了下一轮复审没有依据。
+
+每片结束的固定动作：`./scripts/verify.sh` + `./scripts/bench.sh` 对照 + 本地提交（未推送）。
+
+---
+
+## 7. 需要任务发起人决定的三件事
+
+1. **"100×"的口径**：是"某一行 ns/op"、"每帧 N 次 await 的总墙钟"、还是"某个真实游戏场景的帧耗时"？三者可达量级差一个数量级。建议取第三个，并把判据写成一条可复跑命令。
+2. **"代码库"的口径**：全部受控代码（含测试）还是发布面？前者只能靠删测试达标。
+3. **"不破坏功能"的边界**：README 里的「不做」清单是边界，那么「已做」清单里的项（协程桥、多消费者源、诊断、服务端形态）是否允许删？允许删哪几项，我按 5.3 的菜单执行并连带删测试。
+
+---
+
+## 8. 本次会话做过什么
+
+- 读码（通读）：`NextTaskSource.cs`、`NextTask.cs`、`NextTask.Delay.cs`、`NextTask.Cancellation.cs`、`NextTask.Combine.cs`、`NextTask.Combine.Array.cs`、`NextTask.WhenAll.cs`、`NextTask.Threading.cs`、`PlayerLoopHelper.cs`、`AsyncNextTaskMethodBuilder.cs`、`TaskTracker.cs`；`Bench.cs`、`HostLoop.cs`、`Stubs.cs`、`NextTask.NetCoreTests.csproj`、`scripts/bench.sh`、README、CHANGELOG 前 60 行；知识层四份。
+- **未通读**：`UnityAwaiters.cs`、`NextTask.CompletionSource.cs`、`CancellationTokenExtensions.cs`、`PlayerLoopHelper.Manual.cs`、`NextTaskLog.cs`、`NextTaskVoid.cs`、全部测试文件、USAGE/COMPATIBILITY/MIGRATION。涉及这些文件的结论（5.3 中协程桥、awaiter、多消费者源）只依据行数与类型清单，属 `推断`。
+- 实跑：`dotnet run -c Release --project src/NextTask.NetCoreTests -- bench` 两趟（第 2 节数据）。
+- 未修改任何代码。`project.assets.json` 因沙箱无网络先失败一次、随后用 `dotnet restore` 还原成功，内容与仓库状态一致。
