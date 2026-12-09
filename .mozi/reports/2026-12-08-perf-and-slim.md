@@ -396,3 +396,17 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
 真正的库开销要看 `cancel`（23.0 µs；**推断**它与本行同源——每循环也抛一次 `OperationCanceledException`，
 但我没有单独测它）、`yield`（163 ns）、
 `nextframe`（187 ns）这些没有异常参与的行。
+
+**独立验收（B）对 `a934f41` 的结论与处置**（worktree `.worktrees/verify-a934f41`）：
+
+- PASS `verify.sh`（3×`ALL TESTS PASSED`）、PASS `verify.sh il2cpp`（5×`ALL TESTS PASSED` / 2375 PASS / 0 FAIL）。
+- FAIL `bench vs 567cbc7`：首跑 10 行 SLOWER、复跑 15 行，末行 `REGRESSED or incomplete`。判为**环境干扰**：
+  该提交只有注释与 `.md`，不可能改变性能；B 自己在同一个二进制里看到 18% 的行间漂移，而那段时间我自己也在跑
+  `bench.sh`，两边互相干扰。我在 B 结束后的两次 `bench.sh vs 567cbc7`（load1 3.1）都是
+  `no regression across 25 rows`。**教训**：派 B 跑性能判据时，父级不能同时在同一台机器上跑 bench。
+- FAIL 反向检查（声明与证据一致性）——**这条是真 finding，四处**：
+  1. 我写「库的份额约 1 µs（≈4%）」，而 23.8 − 22.0 = **1.8 µs（≈8%）**；最近邻探针（24.0~24.3 µs）说不到 2.5 µs。
+  2. 「剩下的是状态机里第二次 `Capture`/`Throw`」是归因，却写在「结论（**实测**）」标题下，没有任何探针隔离过它。
+  3. 「抛两次正好 2×」实际是 2.10×/2.11×（对地板）或 1.94×（对本行），且该探针多含一次 `FromException`。
+  4. 「复用异常实例成本相同」实际是 22.8~23.0 对 22.0，**略慢约 4%**——支持「不更快」，不支持「相同」。
+  四处已全部改正（提交 `4e31e76`），P5 的否决结论不变：能动的只有 `Capture` 那 0.14~0.25 µs，约本行的 1%。
