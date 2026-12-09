@@ -104,8 +104,13 @@ namespace Next.Tasks
         const int InitialSize = 16;
 
         readonly PlayerLoopTiming timing;
-        readonly object runningAndQueueLock = new object();
-        readonly object arrayLock = new object();
+
+        // One gate owns every structure below: the pending array, the deferred queue and the
+        // run-in-progress flag. It is never held while user code runs — RunCore swaps the arrays and
+        // lets go before the first MoveNext — so a hold is a field swap plus, occasionally, an
+        // Array.Resize. The previous form took two monitor acquisitions per AddAction and two per
+        // frame to protect the same three fields; one gate does the same work with half the entries.
+        readonly object gate = new object();
 
         int pendingCount;
         bool running;
@@ -122,7 +127,10 @@ namespace Next.Tasks
         /// <summary>Items queued for the next run of this timing (excludes items being run now).</summary>
         public int PendingCount
         {
-            get { lock (arrayLock) return pendingCount; }
+            get
+            {
+                lock (gate) return pendingCount;
+            }
         }
 
         // Opt-in counters. Off by default so the hot path pays only one bool check.
@@ -133,13 +141,13 @@ namespace Next.Tasks
 
         /// <summary>
         /// One timing's counters read as a unit. The block written at the end of a run is guarded by
-        /// arrayLock; TotalAdded is written with Interlocked from the producer's thread, so it is read with
+        /// the gate; TotalAdded is written with Interlocked from the producer's thread, so it is read with
         /// Interlocked.Read. Reading the fields one by one let a 32-bit/IL2CPP reader tear a long or pair a
         /// counter with a value from a different run, and the resulting snapshot could disagree with itself.
         /// </summary>
         internal PlayerLoopHelper.TimingStatistics GetStatistics()
         {
-            lock (arrayLock)
+            lock (gate)
             {
                 return new PlayerLoopHelper.TimingStatistics(timing, pendingCount,
                     Interlocked.Read(ref TotalAdded), TotalRuns, TotalItemsRun, PeakItemsInRun);
@@ -149,20 +157,19 @@ namespace Next.Tasks
         public void AddAction(IPlayerLoopItem item)
         {
             if (PlayerLoopHelper.TrackStatistics) Interlocked.Increment(ref TotalAdded);
-            lock (runningAndQueueLock)
+
+            lock (gate)
             {
                 if (running)
                 {
                     // Deferred until the current run finishes: appending under the runner's own
-                    // iteration would either be missed or force the run to hold a lock over user code.
+                    // iteration would either be missed or force the run to hold the gate over user code.
                     waitQueue.Enqueue(item);
-                    return;
                 }
-            }
-
-            lock (arrayLock)
-            {
-                Append(ref pendingItems, ref pendingCount, item);
+                else
+                {
+                    Append(ref pendingItems, ref pendingCount, item);
+                }
             }
         }
 
@@ -174,28 +181,25 @@ namespace Next.Tasks
         public int Clear()
         {
             IPlayerLoopItem[] droppedItems;
-            int droppedCount;
-            lock (runningAndQueueLock)
+            lock (gate)
             {
-                lock (arrayLock)
-                {
-                    droppedCount = pendingCount + waitQueue.Count;
-                    if (droppedCount == 0) return 0;
-                    droppedItems = new IPlayerLoopItem[droppedCount];
-                    Array.Copy(pendingItems, droppedItems, pendingCount);
-                    waitQueue.CopyTo(droppedItems, pendingCount);
-                    Array.Clear(pendingItems, 0, pendingItems.Length);
-                    pendingCount = 0;
-                    waitQueue.Clear();
-                }
+                var droppedCount = pendingCount + waitQueue.Count;
+                if (droppedCount == 0) return 0;
+
+                droppedItems = new IPlayerLoopItem[droppedCount];
+                Array.Copy(pendingItems, droppedItems, pendingCount);
+                waitQueue.CopyTo(droppedItems, pendingCount);
+                Array.Clear(pendingItems, 0, pendingItems.Length);
+                pendingCount = 0;
+                waitQueue.Clear();
             }
 
-            // Notify outside the locks: a dropped item may reset and push itself back to its pool.
+            // Notify outside the gate: a dropped item may reset and push itself back to its pool.
             for (var i = 0; i < droppedItems.Length; i++)
             {
                 (droppedItems[i] as IPlayerLoopItemDropped)?.OnLoopDropped();
             }
-            return droppedCount;
+            return droppedItems.Length;
         }
 
         // delegate entrypoint (installed as the player loop updateDelegate).
@@ -204,15 +208,15 @@ namespace Next.Tasks
         [System.Diagnostics.DebuggerHidden]
         void RunCore()
         {
-            lock (runningAndQueueLock)
+            int count;
+            lock (gate)
             {
                 if (running) return; // reentrant pump: the outer run already owns the queue
                 running = true;
-            }
 
-            int count;
-            lock (arrayLock)
-            {
+                // Take ownership of the pending items in the same critical section that sets `running`:
+                // a late producer either lands in pendingItems before this swap, or sees `running` and
+                // defers to waitQueue. Nothing can slip between the flag and the swap.
                 var swap = runItems;
                 runItems = pendingItems;
                 pendingItems = swap;
@@ -263,32 +267,29 @@ namespace Next.Tasks
                 //   * anything enqueued while the run was in flight leaves waitQueue, or it waits for a
                 //     second successful run that may never come.
                 IPlayerLoopItem[] dropped;
-                lock (runningAndQueueLock)
+                lock (gate)
                 {
                     running = false;
-                    lock (arrayLock)
+                    for (int s = 0; s < survivors; s++)
                     {
-                        for (int s = 0; s < survivors; s++)
-                        {
-                            Append(ref pendingItems, ref pendingCount, runItems[s]);
-                            runItems[s] = null;
-                        }
-                        while (waitQueue.Count != 0)
-                        {
-                            Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
-                        }
+                        Append(ref pendingItems, ref pendingCount, runItems[s]);
+                        runItems[s] = null;
+                    }
+                    while (waitQueue.Count != 0)
+                    {
+                        Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
+                    }
 
-                        var droppedCount = count - failedAt - 1;
-                        dropped = droppedCount > 0 ? new IPlayerLoopItem[droppedCount] : Array.Empty<IPlayerLoopItem>();
-                        if (droppedCount > 0)
-                        {
-                            Array.Copy(runItems, failedAt + 1, dropped, 0, droppedCount);
-                            Array.Clear(runItems, failedAt + 1, droppedCount);
-                        }
+                    var droppedCount = count - failedAt - 1;
+                    dropped = droppedCount > 0 ? new IPlayerLoopItem[droppedCount] : Array.Empty<IPlayerLoopItem>();
+                    if (droppedCount > 0)
+                    {
+                        Array.Copy(runItems, failedAt + 1, dropped, 0, droppedCount);
+                        Array.Clear(runItems, failedAt + 1, droppedCount);
                     }
                 }
 
-                // Outside the locks: a dropped item may reset and push itself back to its pool.
+                // Outside the gate: a dropped item may reset and push itself back to its pool.
                 for (var d = 0; d < dropped.Length; d++)
                 {
                     (dropped[d] as IPlayerLoopItemDropped)?.OnLoopDropped();
@@ -296,26 +297,23 @@ namespace Next.Tasks
                 throw;
             }
 
-            lock (runningAndQueueLock)
+            lock (gate)
             {
                 running = false;
-                lock (arrayLock)
+                for (int i = 0; i < survivors; i++)
                 {
-                    for (int i = 0; i < survivors; i++)
-                    {
-                        Append(ref pendingItems, ref pendingCount, runItems[i]);
-                        runItems[i] = null;
-                    }
-                    while (waitQueue.Count != 0)
-                    {
-                        Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
-                    }
-                    if (PlayerLoopHelper.TrackStatistics)
-                    {
-                        TotalRuns++;
-                        TotalItemsRun += count;
-                        if (count > PeakItemsInRun) PeakItemsInRun = count;
-                    }
+                    Append(ref pendingItems, ref pendingCount, runItems[i]);
+                    runItems[i] = null;
+                }
+                while (waitQueue.Count != 0)
+                {
+                    Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
+                }
+                if (PlayerLoopHelper.TrackStatistics)
+                {
+                    TotalRuns++;
+                    TotalItemsRun += count;
+                    if (count > PeakItemsInRun) PeakItemsInRun = count;
                 }
             }
         }
