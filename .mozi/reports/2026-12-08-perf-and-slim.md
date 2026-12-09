@@ -340,3 +340,20 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
 
 `./scripts/verify.sh`（3×`ALL TESTS PASSED`）、`./scripts/verify.sh il2cpp`（2375 PASS / 5×）、
 `./scripts/server-tests.sh full`（57 checks）全绿。每帧固定开销从 137 ns 降到 81 ns，是本轮第一处真正兑现的收益。
+
+**独立验收（B）与并发审查（C）**，候选 SHA `27b0705`，各自在
+`/Users/andy/Workspace/github/andycai/nexttask/.worktrees/verify-c0e1b76` 独立 worktree 里跑，互不看结论：
+
+- B：5/5 PASS。`verify.sh` exit 0 / 3×`ALL TESTS PASSED` / 1425 PASS / 0 FAIL；`verify.sh il2cpp`
+  5×`ALL TESTS PASSED` / 2375 PASS / 0 FAIL / 182 SKIP（第一次与宿主套件并行跑时两个 `dotnet` 抢同一个 `obj/`
+  导致构建失败，串行重跑通过——是 B 自己的执行方式问题，不是改动）；`server-tests.sh full` 53/57 checks 全过；
+  `bench vs 567cbc7` 无慢行无分配增长。B 机器 load 15.5，绝对值整体抬高（`pump-only` 183.8 → 101.4），
+  但比例与作者跑的一致：−44.8% / `yield` −28.8% / `nextframe` −24.8% / `delayframe` −33.7% /
+  `3 pending (nodes)` −31%、`runner` −15.6%、`pool overflow` −17.6%。
+  反向检查（判据与交付一致性）：全文 `lock (` / `Monitor.` 共 7 处，全部为 `lock (gate)`，用户回调一律在锁外。
+- C：`Merge verdict: OK with notes`，**无 P0/P1/P2**。两条 P3：`RunCore` 交换处要补一条「跨线程 add 现在并入本帧」
+  的注释；本次决策要有一份 Agent Note。两条均已处置——注释补在 `PlayerLoopHelper.cs` 交换处，Note 见
+  `docs/mozi/agent-notes/implemented/architecture/2026-12-09-player-loop-single-gate.md`。
+  C 同时声明了残余风险：没有 git 工具，未执行 `git show c0e1b76`，改前版本取自 `probe-p3` worktree 对照；
+  `Clear()` 与进行中的 run 的交互只能按单世界线程契约论证，无法从代码证明；`failedAt` 作为「None」哨兵依赖
+  `AddAction` 的 `count + 1` 上界。
