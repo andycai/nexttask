@@ -120,9 +120,9 @@ pump-only: 100k empty frames
 | 优化动作 | 目标位置 | 机制 | 预期 | 置信 |
 | --- | --- | --- | --- | --- |
 | P1 派发去锁 | `PlayerLoopRunner.AddAction` / `RunCore`（`PlayerLoopHelper.cs:149,205`） | 现在每次入队 2 把锁、每帧 2 把锁。改单生产者环形队列（`Interlocked` 取位 + `Volatile` 写），跨线程与满载回退到现有 `waitQueue` | 派发 2–6× | 推断 |
-| P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（`PlayerLoopHelper.cs:54-92`） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 |
+| P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（`PlayerLoopHelper.cs:54-92`） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 → **已测：池往返 27~32 ns，转正（§9.10）** |
 | P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 |
-| P4 取消改注册 | `LoopPromise.MoveNext`（`NextTaskSource.cs:599`） | 每个挂起 promise 每 tick 查一次 token；8000 个挂起就是 8000 次/帧。改 `Register` 回调置脏位，保留一 tick 延迟门以守住"下一 tick 才观察到取消" | 大量挂起时数倍；微基准无感 | 推断 |
+| P4 取消改注册 | `LoopPromise.MoveNext`（`NextTaskSource.cs:599`） | 每个挂起 promise 每 tick 查一次 token；8000 个挂起就是 8000 次/帧。改 `Register` 回调置脏位，保留一 tick 延迟门以守住"下一 tick 才观察到取消" | 大量挂起时数倍；微基准无感 | 推断 → **已测：该行即 throw 地板价，证否（§9.10）** |
 | P5 异常路径 | `ExceptionHolder` / `TrySetException`（`NextTaskSource.cs:67,431`） | `ExceptionDispatchInfo.Capture` 在 *set* 时就抓栈。改为 holder 存 `Exception`，在 `GetResult` 重抛时再 capture | 故障路径 1.5–3× | 推断 |
 | P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:337`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（两处）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 |
 
@@ -410,3 +410,47 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
   3. 「抛两次正好 2×」实际是 2.10×/2.11×（对地板）或 1.94×（对本行），且该探针多含一次 `FromException`。
   4. 「复用异常实例成本相同」实际是 22.8~23.0 对 22.0，**略慢约 4%**——支持「不更快」，不支持「相同」。
   四处已全部改正（提交 `4e31e76`），P5 的否决结论不变：能动的只有 `Capture` 那 0.14~0.25 µs，约本行的 1%。
+
+### 9.10 第四轮：P4 证否、P2 转正（一次合并探针，`c5a43a2` 上跑两次）
+
+一次性探针 `ProbeP4P2.cs` 在临时 worktree `.worktrees/probe-p4p2`（detached `c5a43a2`）里跑，**不入库**。
+同一次进程、同一份 harness，两轮取中位数（10k / 1M 次，5 次重复）：
+
+| 探针 | 轮 A | 轮 B |
+| --- | --- | --- |
+| 裸 `throw/catch` `OperationCanceledException`（地板） | 25363.7 ns | 25157.4 ns |
+| `new OperationCanceledException()` 只构造 | 657.1 ns | 122.0 ns |
+| `NextTask.FromCanceled(...)` 只创建 | 147.8 ns | 132.3 ns |
+| bench `cancel` 那一行本体 | 28864.7 ns | 24056.0 ns |
+| **行的库份额**（对地板） | **+3501 ns（12.1%）** | **−1101 ns（−4.6%）** |
+| `throw <stored>`（栈重置） | 22663.8 ns | — |
+| `ExceptionDispatchInfo.Throw()`（栈保留） | 23828.1 ns | — |
+
+**P4（取消路径）证否。** 两轮的库份额一次 +12%、一次 −5%，跨度比要解释的差异还大——这一行在噪声里就等于
+「一次 `throw` 的地板价」，和 `exception` 行同源（`cancel` 每循环也抛一次 `OperationCanceledException`）。
+唯一还存在的杠杆是把 `ExceptionDispatchInfo.Throw()` 换成 `throw <stored>`：实测 22.7 对 23.8 µs，**只省 4.7% 的行价
+（≈0.3% 的 bench 总分），代价是重置异常栈**——和 P5 被否是同一个交易，同样不接受。
+留档：`docs/mozi/agent-notes/rejected/architecture/2026-12-09-cancel-path-throw-floor.md`。
+
+**P2（续体不进池）转正——这是目前唯一被测出还有肉的方向。**
+
+| 探针 | 轮 A | 轮 B |
+| --- | --- | --- |
+| `ContinuationAction.Create(a).MoveNext()`（rent + return + invoke） | 28.1 ns | 33.5 ns |
+| `Cached.Invoke()`（只调委托） | 1.5 ns | 1.6 ns |
+| bench `runner` 那一行（50k `AddContinuation` + `Pump(2)`，每项） | 30.6 ns | 32.9 ns |
+| **池往返 + 接口分发**（= 第一行 − 第二行） | **26.7 ns** | **32.0 ns** |
+
+即：派发一次续体，**几乎全部**（27~32 ns）花在 `TaskPool` 的 rent/return（两次 CAS）、`IPlayerLoopItem.MoveNext`
+的接口分发和两次字段写上，真正调用户委托只要 1.5 ns。这也是 `yield`（163 ns）里约五分之一。
+
+候选设计（**尚未实现，需独立切片**）：把 runner 的条目从 `IPlayerLoopItem` 引用换成一个小结构槽位
+（`Action` 或 `IPlayerLoopItem` 二选一），续体直接以 `Action` 存进队列，取消 rent/return 与接口分发。
+**必须守住**：仍只有一条队列、一个 gate（P1 的结论），续体与 promise 条目的**帧内顺序不变**——所以不能加
+第二条快车道数组，只能在同一个槽位里做判别联合。风险：动的是热核心，必须自己走一遍 A/B/C 并用
+`bench vs` 对自己的父提交做同二进制对照。
+
+**诚实边界**：探针里的绝对值比 `Bench.cs` 行的高（同一 `cancel` 行 bench 23.0 ns/次 vs 探针 24~29 ns/次），
+地板行也随之抬高——所以这里只用**同一轮内**的比值，跨轮绝对值不作结论（LESSONS 已有这条）。
+
+**下一步**：先做 §5.2 的 S1–S3 去重（不依赖机器空闲、零功能损失），再把 P2 当独立切片做。
