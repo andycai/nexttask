@@ -27,8 +27,13 @@
 
 - `ContinuationAction` 类及其池注册（`TaskPool.RegisterPool`）整个删除。少一个池、少一类条目。
 - 失败诊断失去「包装类型全名」这一层，续体统一显示为 `"continuation"`。收益是没人再为一行日志维护一个池。
+- **队列内存翻倍**：`LoopSlot` 是两个引用（64 位下 16 B），旧元素是一个引用；`pool overflow` 那种
+  20 万条排队的场景下队列存储从约 1.6 MB 变成约 3 MB。换来的是一次 `TaskPool` 往返的消失。
 
 ## 后果
+
+`verify.sh` 3×、`verify.sh il2cpp` 3×、`server-tests.sh full`（57 checks）全绿；新增断言钉住「抛异常的续体
+计一次失败、命名为 `continuation`、不阻断 runner」。
 
 `bench vs` 父提交：`runner` −49.2%（33.1→16.8 ns）、`pool overflow` −49.0% 且分配 21.51→0.00 B/op、
 `yield` −35.8%、`nextframe` −25.9%、`delayframe(1)` −18.7%，25 行无回归。

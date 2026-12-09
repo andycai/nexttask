@@ -460,6 +460,25 @@ static partial class Tests
                 $"loop contracts: a throwing item does not stop the runner (got {neighbour.Status})");
             RunUntilComplete(neighbour);
         }
+
+        // 6. A continuation is no longer wrapped, so its failure must still be counted and named.
+        {
+            HostLoop.Pump(1); // settle
+            var before = PlayerLoopHelper.LoopItemFailureCount;
+
+            PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update,
+                () => throw new InvalidOperationException("continuation boom"));
+            var neighbour = NextTask.NextFrame();
+            HostLoop.Pump(2);
+
+            Check(PlayerLoopHelper.LoopItemFailureCount == before + 1,
+                $"loop contracts: a throwing continuation is counted once (got {PlayerLoopHelper.LoopItemFailureCount - before})");
+            Check(PlayerLoopHelper.LastLoopItemFailureItem == "continuation",
+                $"loop contracts: a throwing continuation is named (got {PlayerLoopHelper.LastLoopItemFailureItem ?? "none"})");
+            Check(neighbour.Status == NextTaskStatus.Succeeded,
+                $"loop contracts: a throwing continuation does not stop the runner (got {neighbour.Status})");
+            RunUntilComplete(neighbour);
+        }
 #endif
     }
 
@@ -530,7 +549,7 @@ static partial class Tests
         PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, survivor);
         PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, thrower);
         PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, unrun);
-        // A pooled continuation stands in for "an item that still owns a pooled object": it must come back.
+        // A queued continuation must survive a teardown of the run that owns it.
         // A continuation now rides in its queue slot, not in a pooled wrapper: queueing must not rent.
         var pooledBefore = TaskPool.PooledCount;
         PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => ranBehindTheThrow = true);

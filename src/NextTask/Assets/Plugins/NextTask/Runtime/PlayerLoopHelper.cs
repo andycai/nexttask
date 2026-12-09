@@ -50,7 +50,6 @@ namespace Next.Tasks
         public struct NextTaskLoopRunnerLastYieldPostLateUpdate { };
     }
 
-    // Pooled wrapper letting plain continuations ride the same runner as promises.
     // Main-thread work queue for a single PlayerLoopTiming. User code (MoveNext) never executes
     // while a lock is held: the pending array is swapped with a runner-owned array first, so a
     // continuation that enqueues more work cannot block on, or re-enter, the loop it is running in.
@@ -156,7 +155,9 @@ namespace Next.Tasks
         }
 
         /// <summary>
-        /// Drop queued items and notify those that implement <see cref="IPlayerLoopItemDropped"/>.
+        /// Drop queued items: a pooled one is notified through <see cref="IPlayerLoopItemDropped"/>, a
+        /// queued continuation is invoked so the task behind it is not stranded. Both run user code
+        /// on the calling (teardown) thread, outside the gate.
         /// Product teardown calls Run() then Clear() for every timing (Update before FixedUpdate); a
         /// partial clear of only FixedUpdate degrades a parked fixed wait to the Update watchdog.
         /// </summary>
@@ -176,7 +177,8 @@ namespace Next.Tasks
                 waitQueue.Clear();
             }
 
-            // Notify outside the gate: a dropped item may reset and push itself back to its pool.
+            // Notify outside the gate: a dropped item may reset and push itself back to its pool, and a
+            // dropped continuation is user code.
             for (var i = 0; i < droppedItems.Length; i++)
             {
                 Drop(droppedItems[i]);
@@ -249,8 +251,9 @@ namespace Next.Tasks
                 //     runs again, turning one loud failure into a silently dead loop;
                 //   * the items that already ran and asked for another tick are re-queued like a normal run
                 //     does, so a live task is not dropped by someone else's exception;
-                //   * the items after the throw are dropped through OnLoopDropped — the same path a
-                //     teardown uses — so a pooled promise returns instead of being stranded in runItems;
+                //   * the items after the throw are dropped through Drop() — OnLoopDropped for a pooled
+                //     promise, a direct invoke for a continuation; the same entry point a teardown uses —
+                //     so nothing is stranded in runItems;
                 //   * anything enqueued while the run was in flight leaves waitQueue, or it waits for a
                 //     second successful run that may never come.
                 LoopSlot[] dropped;
@@ -276,7 +279,8 @@ namespace Next.Tasks
                     }
                 }
 
-                // Outside the gate: a dropped item may reset and push itself back to its pool.
+                // Outside the gate: a dropped item may reset and push itself back to its pool, and a
+                // dropped continuation is user code.
                 for (var d = 0; d < dropped.Length; d++)
                 {
                     Drop(dropped[d]);
@@ -378,7 +382,10 @@ namespace Next.Tasks
         /// </summary>
         public static long LoopItemFailureCount => Interlocked.Read(ref loopItemFailures);
 
-        /// <summary>Timing and type name of the most recent dropped item, or null.</summary>
+        /// <summary>
+        /// Name of the most recent dropped item (a type name for a loop item, the literal
+        /// "continuation" for a queued continuation), or null.
+        /// </summary>
         public static string LastLoopItemFailureItem => Volatile.Read(ref lastLoopItemFailureItem);
 
         internal static void NoteItemFailure(string name, Exception exception)

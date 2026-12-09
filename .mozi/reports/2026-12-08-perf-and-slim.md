@@ -489,3 +489,39 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
   A/B 结果显示 `runner` 只 −10~−14%，并伴随 ±50% 的行间噪声（同一行两轮 −14.5% 与 +47.5%），
   不能作为结论，只能作为「跨二进制 −49% 不是纯噪声」的弱旁证。开关与包装类已删除（不在任何提交里）。
 - 进入 LESSONS：对单次几十纳秒的操作，环境变量开关式的同二进制 A/B 不可用，前提开销会淹没效应。
+
+**A 段自测（`804120b` 的代码，跑在本 worktree）**：`verify.sh` 3× `ALL TESTS PASSED`（含 tracking 定义那趟）、
+`verify.sh il2cpp` 3× `ALL TESTS PASSED`、`server-tests.sh full` → `ALL SERVER TESTS PASSED (57 checks)`。
+新增断言：「一个抛异常的续体被计一次并命名为 `continuation`，且不阻断 runner」。
+
+**B（独立验收，`.worktrees/verify-9103fd0`）**：4 项判据里 3 项 PASS、1 项**有条件 FAIL**——
+`verify.sh` 三次整跑中有一次 `EXIT=1`，失败行是
+`FAIL pool return race: no pooled source is pushed twice (double pushes: 1)`。B 的归属论证比我自己的更有用：
+
+- `git diff --stat c588517..9103fd0 -- .../NextTaskSource.cs` 为空 → 失败断言所在的 `TryClaimReturn` / `DoublePushCount`
+  两棵树逐字相同（**实测**）；
+- 报告 §9.3 早已记录**基线树**首次整跑出现过同一条失败（**实测阅读**）；
+- B 自己的采样：head 树 17 过 / 1 败，基线树（`git archive c588517` 解到 /tmp）16 过 / 0 败。
+
+所以这是**先于本次改动就存在的偶发**，但「基线 16/16 全过」并不能在统计上证明它更常见——我不把它写成「已排除」，
+只写「代码路径未变 + 基线已见过 + 本轮 17/18」，并进 LESSONS：判回归前先查基线。
+
+**C（冷眼审查）判决 `Merge verdict: OK with notes`，无 P0/P1/P2 级缺陷**，两条：门边界三个接触用户代码的点
+(`:228-229`、`181-184`、`280-283`) 全在锁外；正常/abort/`Clear()` 三条路径都没有「跑两次」或「搁死」的
+可达交错。C 的 8 条 P3 处置：
+
+| finding | 处置 |
+| --- | --- |
+| 注释 `PlayerLoopHelper.cs:53` 还写着 "Pooled wrapper" | 删掉 |
+| abort 注释说「through OnLoopDropped」，对续体不成立 | 改成 `Drop()`（条目走 OnLoopDropped、续体直接调用） |
+| `Clear()` 的 XML 文档没写它会**执行**用户代码 | 补上 |
+| `LastLoopItemFailureItem` 文档写「Timing and type name」 | 改成 name + 说明续体是 `"continuation"` |
+| `Tests.PlayerLoop.cs:533` 旧的包装理由注释与新断言矛盾 | 删掉 |
+| 重命名后的失败路径没有测试 | 已新增（见上） |
+| 疑似回归：`AddContinuation(null)` 现在被静默吞掉 | **不是回归**：旧 `ContinuationAction.MoveNext` 也是 `if (call != null)` 静默跳过（`git show c588517:…PlayerLoopHelper.cs` 实测）；不改语义 |
+| 槽位 16 字节、队列内存翻倍（200k 排队约 3 MB 而非 1.6 MB） | 补进 Agent Note 的「放弃了什么」 |
+| （P2）结论缺 `verify.sh`/IL2CPP 证据 | 已在上方补齐 |
+
+C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧形态靠 Agent Note 与报告重建；IL2CPP/AOT 对
+16 字节结构在 `Queue<T>`/`Array.Copy`/`in` 参数上的代码生成只能靠 `verify.sh il2cpp` 这道门（本轮已跑过 3 次）；
+`Clear()` 与编辑器 drain 在续体抛异常时没有 try/catch（旧形态同样暴露，非本次引入）。
