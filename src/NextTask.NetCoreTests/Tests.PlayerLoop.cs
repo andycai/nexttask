@@ -531,9 +531,9 @@ static partial class Tests
         PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, thrower);
         PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, unrun);
         // A pooled continuation stands in for "an item that still owns a pooled object": it must come back.
-        PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => ranBehindTheThrow = true);
-        // Queueing rents the continuation's wrapper, so the baseline belongs after the queueing.
+        // A continuation now rides in its queue slot, not in a pooled wrapper: queueing must not rent.
         var pooledBefore = TaskPool.PooledCount;
+        PlayerLoopHelper.AddContinuation(PlayerLoopTiming.Update, () => ranBehindTheThrow = true);
 
         var threw = false;
         try { HostLoop.Pump(1); }
@@ -547,8 +547,8 @@ static partial class Tests
         Check(ranBehindTheThrow, "loop abort: a dropped continuation still runs instead of being stranded");
 
         var pooledAfter = TaskPool.PooledCount;
-        Check(pooledAfter == pooledBefore + 1,
-            $"loop abort: the dropped continuation's wrapper returned to its pool (pool {pooledBefore} -> {pooledAfter}, expected +1)");
+        Check(pooledAfter == pooledBefore,
+            $"loop abort: a continuation rents nothing from the pool (pool {pooledBefore} -> {pooledAfter})");
 
         // The survivor asked for another tick before the throw; it must come back on the next pump.
         HostLoop.Pump(1);
