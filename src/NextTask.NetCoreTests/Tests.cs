@@ -724,6 +724,25 @@ static partial class Tests
             }
         }
 
+        // 22. IsMainThread answers for the calling thread, not just for "am I the one that called
+        //     Initialize": the calling thread's id is cached on first use, so a worker has to get
+        //     false and the pumping thread has to keep getting true with its cache warm.
+        {
+            Check(PlayerLoopHelper.IsMainThread, "pumping thread is the main thread");
+            Check(PlayerLoopHelper.IsMainThread, "pumping thread stays the main thread once its id is cached");
+
+            bool workerSaw = true;
+            var worker = new System.Threading.Thread(() =>
+            {
+                workerSaw = PlayerLoopHelper.IsMainThread; // first read: resolves and caches this thread's id
+                workerSaw |= PlayerLoopHelper.IsMainThread; // second read: takes the cached path
+            });
+            worker.Start();
+            worker.Join();
+            Check(!workerSaw, "a worker thread is not the main thread");
+            Check(PlayerLoopHelper.IsMainThread, "the main thread is still the main thread after a worker asked");
+        }
+
         RunForget();
         RunWithCancellation();
         RunTimeout();
