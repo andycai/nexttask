@@ -323,7 +323,27 @@ namespace Next.Tasks
     {
         public static int MainThreadId => Volatile.Read(ref mainThreadId);
 
-        public static bool IsMainThread => Thread.CurrentThread.ManagedThreadId == Volatile.Read(ref mainThreadId);
+        // 0 is not a valid managed thread id, so it doubles as "not resolved on this thread yet".
+        [ThreadStatic] static int cachedThreadId;
+
+        /// <summary>
+        /// True on the thread that initialized the loop (or that became the world thread in a manual
+        /// build). The calling thread's id is cached per thread because the property behind it,
+        /// <c>Thread.CurrentThread.ManagedThreadId</c>, is an internal call on Mono and IL2CPP, and this
+        /// is read on every delay a game creates (the Delay path read it twice before the read was
+        /// hoisted). Caching changes nothing about when the answer changes: a thread's id is fixed for
+        /// its lifetime, and a re-initialization that moves <c>mainThreadId</c> is still seen by the
+        /// comparison below.
+        /// </summary>
+        public static bool IsMainThread
+        {
+            get
+            {
+                var mine = cachedThreadId;
+                if (mine == 0) cachedThreadId = mine = Thread.CurrentThread.ManagedThreadId;
+                return mine == Volatile.Read(ref mainThreadId);
+            }
+        }
 
         /// <summary>
         /// Collect per-timing run counters. Off by default: when disabled the hot path pays only a

@@ -287,9 +287,12 @@ namespace Next.Tasks
                 // the first tick instead — the runner is on the main thread, so that read is safe. The
                 // only cost is that the budget starts at the first tick, under a frame. The manual build's
                 // clock is a stopwatch and CanReadNow is always true, so it has no such deferred start.
-                result.deadlinePending = !NextTaskClock.CanReadNow;
-                result.deadline = result.deadlinePending ? 0d : NextTaskClock.Now(delayType) + result.duration;
-                result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
+                // One read, two users: CanReadNow walks to Thread.CurrentThread.ManagedThreadId on the
+                // Unity build, and this path used to ask twice in a row for the same answer.
+                var canReadNow = NextTaskClock.CanReadNow;
+                result.deadlinePending = !canReadNow;
+                result.deadline = canReadNow ? NextTaskClock.Now(delayType) + result.duration : 0d;
+                result.initialFrame = canReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
