@@ -574,7 +574,9 @@ static partial class Tests
         HostLoop.Pump(2);
         Check(after.Status == NextTaskStatus.Succeeded,
             $"loop abort: the runner still serves work after the abort (got {after.Status})");
-        RunUntilComplete(after);
+        // Consume it, don't just poll it: an unconsumed promise keeps its tracker entry until the
+        // instance is collected, so polling the status left this scenario's verdict up to GC timing.
+        RunUntilComplete(after).GetAwaiter().GetResult();
 
         CheckTrackerDrained("loop abort: nothing stayed tracked");
 #else
