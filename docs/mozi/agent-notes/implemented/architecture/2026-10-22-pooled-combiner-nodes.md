@@ -53,6 +53,8 @@ README 把它写成"冷路径，刻意保留"，但这些恰恰是**任务数量
   `NextTask.WhenAll.cs` 只剩公开重载与固定元数 `WhenAll` 的池化实现；`CombineCorePromise` / `WhenAnyCorePromise`
   / 所有 `Unwrap*` 辅助已删除。
 - 每个组合器类型一对池：`CombineNode<TPromise>` 与 promise 自身。`TaskPool` 统计与 `ClearAll()` 自动覆盖它们。
+  这条池的取舍边界后来被量过一次：在 `TaskPool` 前加线程本地自由表更慢，见
+  [线程本地池缓存已否决](../../rejected/architecture/2026-12-09-thread-local-pool-cache.md)。
 - 并发语义收紧：`completed` 用 `Interlocked`（原来的 `++` 会在多线程完成时漏计数并挂住），结果通过参数
   传递而不是字段，避免两个子任务同帧完成时的字段竞争。
 - 执行者：`src/NextTask.NetCoreTests/Tests.Combine.cs`（值/顺序、故障后消费、取消、落败者消费、陈旧节点不

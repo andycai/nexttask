@@ -277,3 +277,36 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 - **未采纳的 C 建议**：把回退臂改成抛 `InvalidOperationException`（+2 行）。否决理由：那条路径今天只能由「未来新增的内部错配调用」抵达，抛异常等于给不可达路径写生产分支；`Debug.Assert` 在 release 里不存在，代价为零，且同样会让错配在 Debug/测试里立刻炸。
 - **取舍**：B/C 只对 `f178626` 的生产代码作数；`7a94178` 之后只改了注释、断言与测试，作者复跑同一命令（2375 PASS），未再派 B——这是本轮的缺口，如实记在这里。
 - **可复跑的探测**：`./scripts/bench.sh compare` 与上面的 verify 命令是唯一入口；本轮没有新增临时脚本。
+
+### 9.7 第三轮：P3（线程本地池缓存）实测证否
+
+机器的负载在 3.7–4.7 之间，`bench.sh vs` 已能给出稳定判决，于是先把 §4 里收益最大的 P3 做完再判。
+
+**做了什么**：`TaskPool<T>` 在共享表前加一个每线程每闭合类型的小自由表（`LocalCapacity = 32`、`BatchSize = 8`），命中是一次字段交换，只有补批/退批才碰 `gate`；`Clear()` 用 `Interlocked.Increment(ref generation)` 让所有线程的槽位一次性失效，`Size` 遍历线程链并按 generation 过滤，因此 `ClearAll()` 的语义不变。全部 18 处 `TryPop`/`TryPush` 调用点未改。
+
+**判决一（跨提交，两次复现一致）**：`./scripts/bench.sh vs 567cbc7` → `REGRESSED`。
+
+| 行 | 基线 | P3 | Δ |
+| --- | --- | --- | --- |
+| `runner: 50k continuations in one Update` | 37.3 ns | 62.8 ns | **+68%** |
+| `pool overflow: 200k continuations over the cap` | 36.2 ns | 53.9 ns | **+49%** |
+| `whenany: 10k x void list-of-3` | 54.4 ns | 64.0 ns | +18% |
+| `whenall: 10k x void list-of-3` | 56.1 ns | 65.5 ns | +17% |
+| `whenall: 10k x typed list-of-3` | 63.1 ns | 72.7 ns | +15% |
+| `whenany: 10k x 2-ary typed` | 68.2 ns | 55.1 ns | −19% |
+| `whenany: 10k x 2-ary` | 67.7 ns | 55.2 ns | −19% |
+| `whenall: 10k x 2-ary` | 67.6 ns | 56.3 ns | −17% |
+| `whenany: 10k x 3-ary typed` | 68.9 ns | 58.7 ns | −15% |
+| `whenall: 10k x 3-ary` | 71.2 ns | 62.9 ns | −12% |
+| `whenall: 10k x typed array-of-3` | 70.5 ns | 63.0 ns | −11% |
+| `yield: 100k awaits` | 212.7 ns | 195.6 ns | −8% |
+
+变慢的五条恰好全走 `ContinuationAction`（`PlayerLoopHelper.AddContinuation`）：它的 `MoveNext` 先把 `this` 推回池、再 `call.Invoke()`，于是每条续延都是「推入 → 立刻被自己或下一条取走」的高频短循环。
+
+**判决二（同一二进制内部 A/B，比跨提交更可信）**：给 `TaskPool<T>` 加一个临时环境开关 `NEXTTASK_POOL_LOCAL=0`，让同一次构建既能跑缓存版也能跑原门版，按 `off on on off` 交错各取两趟最小值（对照组 `pump-only: 100k empty frames` 只差 −0.2%，说明这组测量有分辨力）：**25 行里 21 行缓存版更慢**（+7% ~ +68%），只有 `yield` 快 9%。即：跨提交那张表里「typed 组合器 −19%」是跨二进制比较的假象（代码布局/内联决策差异），缓存本身不赚。
+
+**为什么不做第三次尝试**：`gate` 在 M2 上无争用时只有约 2 ns，而缓存版每条操作多一次 TLS 读、一次内联边界和一次 `Shed`/`Refill` 判定——赚不回来。TLS 本身不是瓶颈：`/tmp/tlsbench`（net8 Release）量到泛型 `[ThreadStatic]` 2.8 ns/op、`object[]` 槽位 + 强转 1.9 ns/op，非泛型 `[ThreadStatic]` 反而 26.5 ns/op。
+
+**顺带修掉的一个真实缺陷（保留，`0782136`）**：本轮测试在 `loop abort` 场景报 `nothing stayed tracked (leaked 1)`。诊断结论是**既有测试对 GC 时机的依赖**，不是 P3 的语义回归——把 `TaskPool` 换回 HEAD 算法并只留诊断补丁，同样 FAIL，泄漏条目稳定是 `NextFramePromise`，来自 `Tests.PlayerLoop.cs:574` 的 `var after = NextTask.NextFrame();`：该 promise 只被轮询 `Status`、从未被消费，归还池（进而 `TaskTracker.RemoveTracking`）只能等实例被回收。改成 `RunUntilComplete(after).GetAwaiter().GetResult()` 消费它，连续 3 次 `verify.sh il2cpp` 全绿（2375 PASS / 5×`ALL TESTS PASSED` / 0 FAIL）。
+
+**回退后的对照**：`git checkout` 掉 P3 后 `./scripts/bench.sh vs 567cbc7` → **25 行全部 `same`（|Δ| ≤ 2.0%）**，verify exit 0 / 2375 PASS。P3 的完整实现与测量已记进 [rejected note](../../../docs/mozi/agent-notes/rejected/architecture/2026-12-09-thread-local-pool-cache.md)，将来谁再提「用 TLS 自由表减少池争用」不必重走这两小时。
