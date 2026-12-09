@@ -164,6 +164,15 @@ case "${1:-}" in
           count++
         }
         printf "%s", lines
+        # sync (FromResult chains) never touches the player loop, so its delta is the temperature
+        # of this run: a small non-zero value here means the whole table is tilted, and every
+        # single-digit row in it should be read as drift rather than as a change.
+        for (n in seen) {
+          if (n ~ /^sync:/ && (n in minA) && (n in minB) && minA[n] > 0) {
+            printf "temperature: %s %+.1f%% (this row cannot see the diff; treat |x| > 5%% as drift)\n",
+              n, (minB[n] - minA[n]) / minA[n] * 100
+          }
+        }
         if (bad) { print "bench vs: REGRESSED or incomplete"; exit 1 }
         printf "bench vs: no regression across %d rows\n", count
         exit 0

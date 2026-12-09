@@ -627,6 +627,13 @@ P0 那个装置到这里才第一次给出 BLOCKED 之外的判决。
 ——第一趟那点整体倾斜是负载爬升（3.2→5.2）带来的，不是改动。这也是本条要留下的教训：
 `vs` 的两棵二叉交替只压掉漂移的均值，压不掉单调爬升；同一次运行里 `sync` 就是那个「温度计行」。
 
+**已经把它做成装置而不是提示**：`bench.sh vs` 现在每趟末尾多打一行
+`temperature: sync: 10k FromResult chains -0.4% (this row cannot see the diff; treat |x| > 5% as drift)`。
+第三趟 `vs 30d022a`（温度 −0.4%）复现了同样的量级：`delayframe(1)` −41.1%、`nextframe` −41.5%、
+`whenall: 10k x 3-ary` **+0.2%**、`whenall typed array-of-3` +5.9%，`no regression across 25 rows`。
+三轮里 `whenall 3-ary` 从 +7.3% 掉到 +0.2%，所以那 10 行的正号更像是「每轮都在噪声带里偏高」，
+而不是稳定的 3 ns 代价——§9.11 的悬案到这里降级为「幅度小于本机可测范围」，不再当待办。
+
 #### `whenany` / `whenall` 那 10 行的悬案：从「+5~+10% 未知」收窄到「+2~+9%，且有解释」
 
 两次对照里这些行始终是正的、幅度随机器变（+2.5%~+9.9%），而 `sync`/`cancel`/`exception` 在安静那一趟
