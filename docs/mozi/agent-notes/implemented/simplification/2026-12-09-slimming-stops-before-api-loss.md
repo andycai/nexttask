@@ -6,9 +6,11 @@
 多消费者 `NextTaskCompletionSource`、`TaskTracker` 诊断、服务端构建、2/3/4 元组合器）换取行数的方向
 到此为止，`docs` 里的候选菜单保留为记录，不转为待办。
 
-同时确认：`PlayerLoopHelper.IsMainThread` 的计时覆盖在本仓库为零——bench 跑的是 NetCore 构建，
-`NextTaskClock.CanReadNow` 在那里面被编译成常量 `true`，该属性一次都不会被调用。任何关于它的性能主张
-只能来自探针与 IL2CPP 行为测试，不能来自 `bench.sh`。
+同时记下一个容易被读错的构建事实：`NEXTTASK_NETCORE` 只定义在发布用的
+`src/NextTask.NetCore/NextTask.NetCore.csproj:10`，`src/NextTask.NetCoreTests`（bench 与单测的宿主）直接
+编译 Runtime 源码且不带该宏，所以 bench 走的是 **Unity 分支**，`NextTaskClock.CanReadNow` 真的会被调用。
+`bench.sh` 上看到的那 0.3 ns「不可见」是分辨率问题，不是覆盖问题；未被计时覆盖的只有 `NextTask.Delay`
+这条根本没有 bench 行的路径。
 
 ## 为什么
 
@@ -16,10 +18,9 @@
 加 2 257 行测试（约 27.5%），代价是公开 API 少一半、README 与 CHANGELOG 明写的能力消失——这不是本次改造
 的授权范围。授权的是「简化和加速」，两者在公开面不变时并不冲突，一旦冲突以不删功能为准。
 
-`IsMainThread` 那条不是选择，是测量边界：`NextTask.Delay.cs` 的
-`#if NEXTTASK_NETCORE return true;` 让单进程 bench 与单测二进制都绕过该属性，因此它的任何改动在
-`bench.sh vs` 上都必须是「25 行全 same」。把这一点写下来，是为了下次有人看到「这一片 bench 没动静」
-时不必重新推断一遍。
+把上面那条构建事实写下来，是为了下次有人看到「这一片 bench 没动静」时不必重新推断一遍：要判断某个
+`#if` 分支值不值得测，先问 `DefineConstants` 属于哪个 csproj，而不是先看宏名。第一版记录把这条弄反了，
+是独立验收角色用一次注入崩溃纠正的（报告 §9.14 保留了更正过程）。
 
 ## 放弃了什么
 

@@ -587,8 +587,9 @@ C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧�
 1. ~~`./scripts/bench.sh compare` 复跑~~ —— **2026-12-09 15:35 已 PASSED**，见 §9.13。
 2. ~~`whenany`/`whenall` 的 +5~+10% 悬案~~ —— 已降级：安静机器上同一行从 +7.3% 落到 +0.2%（§9.13），
    幅度小于本机可测范围，不再当待办；要拿回那可能的 3 ns 需把队列改成两条等长数组，不值。
-3. ~~P6 主线程判定缓存~~ —— **2026-12-09 已交付**，见 §9.14：实测只有 0.3 ns，且本仓库的 bench
-   根本看不到它（`CanReadNow` 在 NetCore 下是常量 `true`）；价值在于 Unity 构建里少一次 icall。
+3. ~~P6 主线程判定缓存~~ —— **2026-12-09 已交付**，见 §9.14：实测只有 0.3 ns，bench 确实会调用它
+   （测试宿主不带 `NEXTTASK_NETCORE`，走的是 Unity 分支），但 0.3 ns 在 ~140 ns 的行里不可见；
+   真正没被计时覆盖的是被删掉的那次重复读（`Bench.cs` 没有 `Delay` 行）。
 4. ~~§5.3 的删功能菜单~~ —— **已否决**（2026-12-09）：不删功能。§5.4 的两个目标因此仍然互斥，
    按「不砍 API 就达不到 0 B/op 以外的更多目标」收档。
 
@@ -651,31 +652,30 @@ P0 那个装置到这里才第一次给出 BLOCKED 之外的判决。
 下标，仍是一条队列、一个 gate、同一顺序）。**不做**：收益 ~3 ns/行、复杂度换回一个「两条数组必须同步推进」
 的新不变量。留作候选，写在这里而不是待办里。
 
-### 9.14 P6 主线程判定缓存：交付了，但它不在 bench 的视界里（2026-12-09 15:56）
+### 9.14 P6 主线程判定缓存：交付了，且装置**确实**走到了它（2026-12-09 15:56，16:00 更正机制）
 
-**先纠一个前提。** 这片之所以「唯一没被测过」，原因不是难测，而是**装置根本走不到**：
+**这一节有一次更正。** 第一版写的是「bench 根本走不到 `IsMainThread`，25 行全 same 是同义反复」，
+独立验收把它推翻了，我自己复核后确认推翻成立：
 
-```csharp
-// NextTask.Delay.cs:58-66
-internal static bool CanReadNow
-{
-#if NEXTTASK_NETCORE
-    return true;                       // ← bench / 单测二进制永远走这一行
-#else
-    return PlayerLoopHelper.IsMainThread;
-#endif
-}
+```text
+dotnet msbuild src/NextTask.NetCoreTests/NextTask.NetCoreTests.csproj -getProperty:DefineConstants
+→ TRACE;DEBUG
 ```
 
-`bench.sh` 跑的是 NetCore 构建，`CanReadNow` 在那里面是常量 `true`，于是
-`PlayerLoopHelper.IsMainThread` 一次都不会被调用。**在这台机器上，P6 的任何改动的 bench 期望值都是
-「25 行全 same」**——这是先写下的预测，`bench vs 48ef2c2` 结果正是如此（`temperature: sync -0.2%`，
-末行 `no regression`）。所以这一片能拿到的证据只能是别的三样：探针、行为测试、IL2CPP 趟。
+`NEXTTASK_NETCORE` 只定义在 `src/NextTask.NetCore/NextTask.NetCore.csproj:10`——那是**发布用的 .NET 包**。
+`scripts/bench.sh:31` 跑的是 `src/NextTask.NetCoreTests`，它用
+`<Compile Include="../NextTask/Assets/Plugins/NextTask/Runtime/**/*.cs" />` 直接编 Runtime 源码且**不带**
+该宏，所以 bench 二进制走的是**Unity 分支**：`CanReadNow` → `PlayerLoopHelper.IsMainThread`，每次创建等待
+读一次。验收角色把一次 `throw` 注入 `IsMainThread` 后 bench 当场崩在
+`Bench.cs:543 → NextTask.NextFrame() → NextTask.Delay.cs:141`，这是硬证据。
+
+于是「25 行全 same」**是真实测量，不是同义反复**：0.3 ns 落在 ~140 ns 的行里是 0.2%，比 10% 门槛低两个
+数量级。真正没有覆盖的那一半是**被删掉的那次重复读**——`Bench.cs` 里没有任何一行调用 `NextTask.Delay`
+（`grep -n 'Delay(' Bench.cs` 无命中），所以 `DelayPromise.Create` 的去重只有行为判据，没有计时判据。
 
 **Unity 构建里真正的读点**（`实测`，grep）：`NextTask.Delay.cs:254`（`NextFramePromise.Create`）、
 `:290` 与 `:292`（`DelayPromise.Create`，同一答案问了两遍）、`:332`（`DelayFramePromise.Create`）、
-`NextTask.Cancellation.cs:175`（`WithTimeout`）。报告里「每次 Delay/NextFrame 创建都读两次」只在
-Delay 那一条路径上是字面成立的。
+`NextTask.Cancellation.cs:175`（`WithTimeout`）。
 
 **改法**（两步，都很小）：
 
@@ -684,7 +684,8 @@ Delay 那一条路径上是字面成立的。
    而重新初始化改变的是 `mainThreadId`，比较照旧能看到。
 2. `DelayPromise.Create` 把 `NextTaskClock.CanReadNow` 提成一个局部变量，重复的那次读消失。
 
-**探针**（`/tmp/probe-p6`，net8.0、`TieredPGO=false`、5×50M 迭代取最优、两轮）：
+**探针**（`/tmp/probe-p6`，net8.0、`TieredPGO=false`、5×50M 迭代取最优、两轮；验收角色独立复跑得到
+0.30/0.30 ns）：
 
 ```text
 run 1: uncached 2.96 ns   cached 2.65 ns   saved 0.31 ns
@@ -692,13 +693,14 @@ run 2: uncached 2.99 ns   cached 2.65 ns   saved 0.34 ns
 ```
 
 `.NET Core` 上 `Thread.CurrentThread.ManagedThreadId` 被内联，整个优化值 **0.3 ns/次**。Mono 与 IL2CPP
-把它变成 internal call，那部分本仓库测不到——所以这个改动的正确说法是「Unity 构建每次创建延迟少一次
-icall」，属 `推断`，不是「bench 上快了」。在 bench 的 140 ns 行里，0.3 ns 是噪声的百分之一。
+把它变成 internal call，本仓库测不到那部分——所以这个改动的价值主张是「Unity 构建每次创建延迟少一次
+icall」（`推断`），而不是「bench 上快了」。bench 上它就是不可见，这是分辨率问题，不是覆盖问题。
 
 **新的行为判据**（`Tests.cs` 第 22 块）：主线程连续两次 `true`（第二次走缓存）、工作线程两次都 `false`、
-之后主线程仍 `true`。并且做了变异检查——把 `[ThreadStatic]` 去掉、改成共享 `static` 字段，测试立刻
-`FAIL  a worker thread is not the main thread`，证明这条断言有牙。
+之后主线程仍 `true`。变异检查（验收角色独立做的，与我一致）——把 `[ThreadStatic]` 去掉、改成共享
+`static` 字段，`verify.sh` 立刻 `FAIL  a worker thread is not the main thread`（`Tests.cs:741`），
+证明断言有牙。该变异只触发第一条断言；第三条守的是另一个不变量（工作线程的解析不会覆盖主线程的答案），
+不由这个变异覆盖。
 
-**结果**：`verify.sh` 3× `ALL TESTS PASSED`、`verify.sh il2cpp` 3× `ALL TESTS PASSED`、
-`server-tests.sh full` 57 checks。这片到此为止；本仓库对 `IsMainThread` 的**计时覆盖为零**，是把
-bench 换成 Unity/IL2CPP 计时才能补的缺口，已写进 §9.12 的结论里而不是留成待办。
+**结果**：`verify.sh` 3×+4× `ALL TESTS PASSED`（1443 passes）、`verify.sh il2cpp` 3×+1×
+`ALL TESTS PASSED`、`server-tests.sh full` 57 checks。收档，不再列为待办。
