@@ -217,6 +217,13 @@ namespace Next.Tasks
                 // Take ownership of the pending items in the same critical section that sets `running`:
                 // a late producer either lands in pendingItems before this swap, or sees `running` and
                 // defers to waitQueue. Nothing can slip between the flag and the swap.
+                //
+                // Consequence for cross-thread producers: with the two-lock form a producer that
+                // arrived after `running` was set but before the swap was forced into waitQueue and
+                // therefore ran one frame later. That window no longer exists, so such an add is
+                // now folded into THIS frame. Same-thread behaviour is unchanged (adds made before
+                // Run() run in this frame, adds made from inside a MoveNext run next frame), and the
+                // runner documents no per-add frame guarantee either way.
                 var swap = runItems;
                 runItems = pendingItems;
                 pendingItems = swap;
