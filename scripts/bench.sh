@@ -128,7 +128,7 @@ case "${1:-}" in
     echo "    Allocations must not rise; a row that grows B/op fails the run even when it gets faster."
     awk -F'\t' '
       FNR == 1 { file++ }
-      $1 == "BENCHROW" {
+      $1 == "BENCHROW" { rows[file]++; 
         n = $2
         if (!(n in minA) || $5 < minA[n]) { if (file <= 2) minA[n] = $5 }
         if (!(n in minB) || $5 < minB[n]) { if (file >= 3) minB[n] = $5 }
@@ -138,6 +138,15 @@ case "${1:-}" in
         next
       }
       END {
+        # A ref that predates the BENCHROW marker produces no rows at all: report that once,
+        # instead of a wall of "row missing" that looks like twenty-five separate regressions.
+        for (f = 1; f <= 4; f++) {
+          if (!(f in rows)) {
+            printf "FAIL  run %d produced no BENCHROW rows (does the ref predate the harness?)\n", f
+            bad = 1
+            exit 1
+          }
+        }
         count = 0
         for (n in seen) {
           if (!(n in minA) || !(n in minB)) {
