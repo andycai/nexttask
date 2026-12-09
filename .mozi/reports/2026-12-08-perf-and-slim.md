@@ -1,6 +1,7 @@
 # 提速 100× 与代码减半：方案与实施记录
 
-日期：2026-12-08 起 ｜ 状态：§0–§8 是方案，§9 是逐轮实施记录，**§9.12 是终稿**（先读它）
+日期：2026-12-08 起 ｜ 状态：§0–§8 是方案，§9 是逐轮实施记录。**先读 §9.12（终稿索引）**，再看 §9.13（空闲机器上的第一条真判决）
+与 §9.14（P6，含一次机制更正）
 本文件的 `PASS` 只认实跑的命令输出；每轮由谁跑的、缺口是什么，都写在各轮小节里。
 
 ---
@@ -9,7 +10,7 @@
 
 | 目标 | 判定 | 依据 |
 | --- | --- | --- |
-| 速度提升 100× | **按当前口径不可达，且当前不可判定** | 纯内存路径实测已在 16–18 ns/op（`sync` 行），100× 要求 0.16 ns/op ≈ 半个时钟周期，物理上不可能；同时两趟基准单行抖动最高 63×，任何倍数都被噪声淹没 |
+| 速度提升 100× | **按当前口径不可达，且当前不可判定** | 纯内存路径实测已到 4.6–5.0 ns/op（`sync` 行；P2 之前是 16–18 ns），100× 要求 0.046 ns/op ≈ 十分之一个时钟周期，物理上不可能；同时 §2 里同一二进制的两趟单行抖动最高 63× |
 | 不破功能砍一半代码 | **两个条件互斥** | 测试占受控代码 48%（7 707 / 16 063 行）。只删测试就能"达标"，但那正好让"不破坏功能"不可验证 |
 | 可达的诚实目标 | 热路径 **1.5–4×**；发布面代码 **−18% ~ −25%** | 见第 4、5 节 |
 
@@ -73,7 +74,7 @@
 
 1. **同形状不同量级**：`WhenAll` 2 元与 3 元走同一个 `CombinePromiseBase<TSelf,TResult>` 引擎、同样零分配，第 1 趟相差 **76×**（12 536 vs 164 ns），第 2 趟又变成 1.0×。差 76 倍不可能是代码结构差异。
 2. **工作量与耗时反相关**：`runner: 50k`（5 万个续体 + 2 帧）第 1 趟 289 ms，而 `pool overflow: 200k`（20 万个 + 分配）第 1 趟只有 122 ms。做 4 倍工作反而快 2.4 倍。
-3. **地板已经很低**：`sync` 行 16–18 ns/op，且跨两趟只变 15%。这行只做「await 一个已完成任务」，不碰 player loop、不碰池。**它就是本库纯内存路径的地板 ≈ 50 个时钟周期。** 若要在这类行上快 100×，等于要求 0.5 个时钟周期。
+3. **地板已经很低**：`sync` 行当时 16–18 ns/op，且跨两趟只变 15%；P2 之后同一行降到 **4.6 ns**（§9.13 的装置复测，与 §0 一致）。这行只做「await 一个已完成任务」，不碰 player loop、不碰池。**它就是本库纯内存路径的地板 ≈ 14 个时钟周期。** 若要在这类行上快 100×，等于要求 0.14 个时钟周期。
 
 结论：`scripts/bench.sh` 目前**不能**用来判定任何倍数，包括"有没有变快"。拿它当 100× 的验收器，跑出来的任何数字都会被后来的读者误当成证据。
 
@@ -125,11 +126,11 @@ pump-only: 100k empty frames
 | 优化动作 | 目标位置 | 机制 | 预期 | 置信 |
 | --- | --- | --- | --- | --- |
 | P1 派发去锁 | `PlayerLoopRunner.AddAction` / `RunCore`（`PlayerLoopHelper.cs:149,205`） | 现在每次入队 2 把锁、每帧 2 把锁。改单生产者环形队列（`Interlocked` 取位 + `Volatile` 写），跨线程与满载回退到现有 `waitQueue` | 派发 2–6× | 推断 → **已交付：单 gate，`pump-only` −41%（§9.8）** |
-| P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（`PlayerLoopHelper.cs:54-92`） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 → **已测：池往返 27~32 ns，转正（§9.10）** |
-| P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 → **已测：净负，证否（§9.7）** |
+| P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（P2 前的 `PlayerLoopHelper.cs:54-92`，该类型已随 P2 删除） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 → **已测：池往返 27~32 ns，转正（§9.10）** |
+| P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`，当时行号） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 → **已测：净负，证否（§9.7）** |
 | P4 取消改注册 | `LoopPromise.MoveNext`（`NextTaskSource.cs:599`） | 每个挂起 promise 每 tick 查一次 token；8000 个挂起就是 8000 次/帧。改 `Register` 回调置脏位，保留一 tick 延迟门以守住"下一 tick 才观察到取消" | 大量挂起时数倍；微基准无感 | 推断 → **已测：该行即 throw 地板价，证否（§9.10）** |
 | P5 异常路径 | `ExceptionHolder` / `TrySetException`（`NextTaskSource.cs:67,431`） | `ExceptionDispatchInfo.Capture` 在 *set* 时就抓栈。改为 holder 存 `Exception`，在 `GetResult` 重抛时再 capture | 故障路径 1.5–3× | 推断 → **已测：那一行是 throw 地板价，证否（§9.9）** |
-| P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:337`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（两处）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 → 未做（§9.12 的待办） |
+| P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:338`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（`Delay` 路径同一答案问了两遍）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 → **已测：0.3 ns/次，交付（§9.14）** |
 
 ### 4.2 为什么 100× 不在上表里
 
@@ -169,7 +170,7 @@ pump-only: 100k empty frames
 | --- | --- | --- | --- |
 | S1 | `AsyncNextTask<TStateMachine>` vs `<TStateMachine,T>`（`AsyncNextTaskMethodBuilder.cs:139,252`） | 112 + 113 行，除返回类型外逐行同构 | −70 ~ −90 |
 | S2 | `LoopPromise.GetResult` vs `AutoResetNextTaskCompletionSource.GetResult`（`NextTaskSource.cs:658,832`） | 同一段"pending 不许回池"的守卫在 `LoopPromise`、`AutoResetNextTaskCompletionSource`、`CombinePromiseBase`、`AsyncNextTask<,>` 中各写一遍 | −30 |
-| S3 | `CombinePromiseBase` 的 2/3/4 元订阅循环（`WhenAll.cs:152,206,259`、`Combine.Array.cs:487,518,555`） | 6 处近同构手写循环 | −120 |
+| S3 | `CombinePromiseBase` 的 2/3/4 元订阅循环（`NextTask.WhenAll.cs` 的三个 `Create`、`NextTask.Combine.Array.cs` 的三个循环） | 6 处近同构手写循环 | −120 |
 | S4 | `#if NEXTTASK_TESTING` 接缝（10 处） | 分散在池/组合器/返回路径 | 抽出后行数持平，可读性↑ |
 | S5 | 注释压缩（13 个主文件 961 行注释） | 大量注释记录的是"为什么不是看起来那样"，**是本仓库最贵的资产** | −400 ~ −600，但会毁掉复审依据 |
 
@@ -198,12 +199,12 @@ vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 
 
 全删 ≈ **2 170 行 runtime + 2 257 行测试 ≈ 4 427 行（27.5%）**，且公开 API 少一半。
 
-### 5.4 两个目标在这里打架（必须让用户选）
+### 5.4 两个目标在这里打架（2026-12-09 已裁决：不删功能，接受互斥）
 
-- 2/3/4 元 `WhenAll`/`WhenAny` 存在**唯一理由**是"不分配 params 数组、不装箱"（`WhenAll.cs:136` 注释、README 分配表）。
+- 2/3/4 元 `WhenAll`/`WhenAny` 存在**唯一理由**是"不分配 params 数组、不装箱"（`NextTask.WhenAll.cs` 的 `Create` 注释、README 分配表）。
 - 合并成数组适配器能省 ~200 行，但每次调用多一次数组分配，`bench.sh` 里 0 B/op 的预算立刻变红。
 - 同理 S1 若引入一层抽象基类，热路径多一次间接调用。
-- 结论：**去重与零分配在本库是同一枚硬币的两面**，任何"减行"都要先问"这一步在热路径上吗"（`local/LESSONS.md` 2026-11-01 已有同结论）。
+- 结论：**去重与零分配在本库是同一枚硬币的两面**，任何"减行"都要先问"这一步在热路径上吗"（`docs/mozi/local/LESSONS.md` 2026-11-01 已有同结论）。
 
 ### 5.5 可达的精简目标
 
@@ -230,6 +231,10 @@ vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 
 
 ## 7. 需要任务发起人决定的三件事
 
+> **2026-12-09 已全部结算，保留为历史**：第 1、2 条的答案是「不换口径，按物理与量级判定」（§0、§4.2）；
+> 第 3 条由本人裁决**不删功能**，§5.3 的菜单因此作废（见 §5.3 顶部横幅与 Agent Note
+> `simplification/2026-12-09-slimming-stops-before-api-loss.md`）。
+
 1. **"100×"的口径**：是"某一行 ns/op"、"每帧 N 次 await 的总墙钟"、还是"某个真实游戏场景的帧耗时"？三者可达量级差一个数量级。建议取第三个，并把判据写成一条可复跑命令。
 2. **"代码库"的口径**：全部受控代码（含测试）还是发布面？前者只能靠删测试达标。
 3. **"不破坏功能"的边界**：README 里的「不做」清单是边界，那么「已做」清单里的项（协程桥、多消费者源、诊断、服务端形态）是否允许删？允许删哪几项，我按 5.3 的菜单执行并连带删测试。
@@ -249,6 +254,11 @@ vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 
 
 ### 9.0 怎么读这一节
 
+**关于 `file.cs:行号`**：正文里的行号是**记录那一刻**的行号。P1（一把 gate）与 P2（续体进槽位）两个提交重排了
+`PlayerLoopHelper.cs`、`NextTaskSource.cs` 的文件结构，所以早先几轮的行业务行号会漂移几行到几十行。要定位就
+`grep -n <标识符>` 找符号，别把行号当契约；§9.12 与以后各节用的行号是终稿 HEAD 上的。终稿验收时修正过的：
+`PlayerLoopHelper.cs:338`（`IsMainThread`）、`NextTask.Delay.cs:292`（`canReadNow`）、`Tests.cs:742`（worker 断言）。
+
 9.1–9.5 是**第一轮快照**（当时只有 P0/S3/桥合并三片，性能方向全部阻塞），9.6–9.11 是其后四轮：
 桥合并复审、P3 证否、P1 交付、P5 证否、P4 证否与 P2 交付。**当前状态以 §9.12 为准**；
 各轮小节保持原样不改，因为里面记的是当时拿到的证据与当时的判断，改它等于伪造记录。
@@ -267,9 +277,12 @@ vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 
 
 - **S1 合并两个 `AsyncNextTask<SM>` / `<SM,T>` builder**：`IStateMachineRunnerPromise.Task` 与 `<T>.Task` 的返回类型不同，而 builder 的 `Task` 属性被 async 方法返回类型绑定 —— 合并要么改公开 API，要么双接口显式实现（热路径加 vtable 槽）。三个 builder 逐字重复的 `AwaitOnCompleted`/`AwaitUnsafeOnCompleted`/`Start` 的差异点正是「调哪个 runner」，抽不干净。
 - **S2 合并 `LoopPromise` / `AutoResetNextTaskCompletionSource<T>` 的 pending 不回池守卫**（`NextTaskSource.cs:701`、`:851`）：需要共同基类，等于在热路径上加虚调用。
-- **自建重复块探测**（剥注释、数字归一、最大重复区段）：发布面 ≥20 行的重复只有 6 组、冗余 ≈176 行；最大一对是 `NextTask.Threading.cs:234` `TaskBridge` 与 `:312` `TaskBridge<T>`（47 行，差异只有 `TrySetResult(AsyncUnit.Default)` vs `TrySetResult(t.Result)`）。**因此 §0 的「发布面 −18~−25%」在本轮不可达**，上限就是这 176 行。
+- **自建重复块探测**（剥注释、数字归一、最大重复区段）：发布面 ≥20 行的重复只有 6 组、冗余 ≈176 行；最大一对是合并前 `NextTask.Threading.cs:234` 的 `TaskBridge` 与 `:312` 的 `TaskBridge<T>`（47 行，差异只有 `TrySetResult(AsyncUnit.Default)` vs `TrySetResult(t.Result)`；`f178626` 之后只剩 `TaskBridge<TResult>`）。**因此 §0 的「发布面 −18~−25%」在本轮不可达**，上限就是这 176 行。
 
 ### 9.3 仍然阻塞的（需要一台空闲机器）
+
+> **已过时**：2026-12-09 15:35 机器空闲后 `./scripts/bench.sh compare` **PASSED**（§9.13），
+> P1–P6 与 S1/S2 也都处理完了（§9.7–§9.11、§9.14）。本节保留为「当时为什么卡住」的记录。
 
 `./scripts/bench.sh compare` 在本会话的每一次尝试都是 `BLOCKED`：墙钟偏差 14–30%，改用进程 CPU 时间后仍偏 20–45%，load1 依次 15.1 / 19.7 / 25.6 / 129.97 → 85.3 → 37.75（8 核 Apple M2）。常驻占用与本次改动无关：`airportd` 87%、`WindowServer` 53%、`猫猫云` 45%、`mDNSResponder` 26%、`ControlCenter` 23%，另有其它会话的 `Server.Host` / `Tests` / 多个 `pi`。**P1–P6 全部未动**，因为 §4.3 要求每片都有前后对照，而对照现在没有判定力。
 
@@ -277,10 +290,12 @@ vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 
 
 - **A 自测**：`./scripts/verify.sh il2cpp` 三次（基线一次、候选两次），全部 exit 0 / 2363 PASS / 5×`ALL TESTS PASSED` / 0 FAIL。基线首次跑出现过一次 `FAIL pool return race: no pooled source is pushed twice`（`Tests.Lifecycle.cs:131`），同趟连跑 5 次全 0 → 罕见交错，非本次引入。
 - **B 验收**（独立 worktree `verify-4f239a0`，非作者）：5/5 PASS。基线与候选逐行 `diff` PASS 集合，差异只有 sampler 采样数与线程编号等非确定性值。反向检查选「反向搜索」（假设漏了一处序言或删掉了仍需要的分支）。
-- **C 审查**（另一个非作者，不看 B 的结论）：结论 `OK with notes`，**无 P0/P1/P2**，3×P3：两处注释已改，一处（基类寄居在 `Combine.Array.cs`）仅记录。残余风险：C 未跑测试、只能逐段比对；`SubscribeChild` 是否被内联未实测（只影响指令数，不影响 B/op）。
+- **C 审查**（另一个非作者，不看 B 的结论）：结论 `OK with notes`，**无 P0/P1/P2**，3×P3：两处注释已改，一处（基类寄居在 `NextTask.Combine.Array.cs`）仅记录。残余风险：C 未跑测试、只能逐段比对；`SubscribeChild` 是否被内联未实测（只影响指令数，不影响 B/op）。
 - **D 报告**：即本节。缺口：B/C 都只有声明级独立性（无宿主 trace）；候选 SHA 之后的两处注释改动未重跑 B，仅由作者复跑同一命令。
 
 ### 9.5 下一步（按收益排序，都等空闲机器）
+
+> **已过时**：第 1 条见 §9.13，第 2 条见 §9.7–§9.11 与 §9.14，第 3 条已完成（`f178626` + `7a94178`）。
 
 1. `./scripts/bench.sh compare` 复跑，让 P0 的判据第一次真正给出 PASS/BLOCKED 之外的判决。
 2. P1 + P3（§4 表格里收益最大的两项），一片一提交，每片带前后对照。
@@ -545,20 +560,21 @@ C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧�
 
 ### 9.12 终稿：交付、否决、待办
 
-**一句话**：热路径的两条主线真的兑现在了数字上（派发与续体），八个优化方向里五个被自己的测量判死，
+**一句话**：热路径的两条主线真的兑现在了数字上（派发与续体），八个方向里五个没有落地——三个被自己的测量判死（P3、P4、P5），两个结构上不划算（S1、S2，见 §9.2 的推断），
 精简只能做到「去重」，做不到「功能不变砍一半」。空闲机器上的第一次真判决在 §9.13。
 
-#### 交付（基线 `1fdc312` → 代码末提交 `819865a`，之上是本文件与 Agent Note 的文档提交；`src/` 505 增 / 385 删，净 +120 行）
+#### 交付（基线 `1fdc312` → 代码末提交 `f01352a`，其上还有测试提交 `6df91b8`；`src/` 551 增 / 389 删，净 **+162 行**）
 
 性能数字的基线是 `30d022a` 而不是 `1fdc312`——后者早于 `BENCHROW` 标记，`bench vs` 读不到它的任何一行（§9.13）。
 
 | 切片 | 提交 | 收益 | 证据 |
 | --- | --- | --- | --- |
 | P0 测量装置 | `30d022a` | 空转标尺行、9 轮采样取最小值、load/CPU 时间列、与任意基线对比 | 本身不优化，但后面每个数字都靠它 |
-| S3 组合器序言 | `4f239a0` `d5020ba` | 十处订阅序言合一，净 −61 行 | verify/il2cpp 2 363 PASS |
-| 桥合并 | `f178626` `7a94178` | `TaskBridge` 两态合一，净 −71 行 | 2 375 PASS；B 5/5；C 无 P0/P1 |
+| S3 组合器序言 | `4f239a0` `d5020ba` | 十处订阅序言合一，首提交净 −61 行，含复审 −57 | verify/il2cpp 2 363 PASS |
+| 桥合并 | `f178626` `7a94178` | `TaskBridge` 两态合一，首提交净 −71 行，含复审 −57 | 2 375 PASS；B 5/5；C 无 P0/P1 |
 | P1 派发去锁 | `c0e1b76` `4f41231` `0a90ea8` | 一把 gate 取代两把：`pump-only` −41%、`delayframe(1)` −30%、`yield` −24% | bench vs + B 5/5 + C OK |
 | P2 续体槽位 | `804120b` `819865a` `9103fd0` | 续体不进池：`runner` −49%、`yield` −36%、`nextframe` −26%，分配 21.51→0 B/op | bench vs + B（1 项有偶发）+ C OK |
+| P6 主线程判定 | `f01352a` `6df91b8` | 每线程缓存 `IsMainThread`，`Delay` 路径重复读合一：实测 0.3 ns/次，bench 不可见 | 探针 + 变异检查 + §9.14 |
 
 每片的数字都是对**自己的父提交**跑 `bench vs` 得到的，两次都以 `no regression across 25 rows` 收尾：
 
@@ -570,15 +586,15 @@ C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧�
 | `runner`（50k continuations） | 37.3 ns | 33.1 ns | 33.1 → 16.8 ns |
 
 两次 `bench vs` 的 25 行里没有任何一行被判定变慢超过 10% 门槛；唯一的悬案是 §9.11 记的
-`whenany`/`whenall` +5~+10% 那 10 行。别把这张表横着加：每一列的分母与机器状态都不同。
+`whenany`/`whenall` +5~+10% 那 10 行——已按待办 2 降级（安静机器上同一行 +0.2%，§9.13）。别把这张表横着加：每一列的分母与机器状态都不同。
 
 #### 否决（做了、测了、判死，每条都有留档）
 
 | 方向 | 判死的依据 | 留档 |
 | --- | --- | --- |
-| P3 线程本地池缓存 | 同二进制 A/B 慢 20~40%，跨二进制收益是漂移 | `rejected/architecture/2026-12-09-thread-local-pool-cache.md` |
-| P5 异常惰性捕获 | 那一行 23.8 µs 里 22 µs 是 `throw` 地板价，库份额 1.8 µs，能动 0.14~0.25 µs | `rejected/architecture/2026-12-09-lazy-exception-capture.md` |
-| P4 取消路径 | 两轮探针份额 +12% / −5%，就是 throw 地板价；唯一杠杆重置异常栈 | `rejected/architecture/2026-12-09-cancel-path-throw-floor.md` |
+| P3 线程本地池缓存 | 同二进制 A/B 慢 20~40%，跨二进制收益是漂移 | `docs/mozi/agent-notes/rejected/architecture/2026-12-09-thread-local-pool-cache.md` |
+| P5 异常惰性捕获 | 那一行 23.8 µs 里 22 µs 是 `throw` 地板价，库份额 1.8 µs，能动 0.14~0.25 µs | `docs/mozi/agent-notes/rejected/architecture/2026-12-09-lazy-exception-capture.md` |
+| P4 取消路径 | 两轮探针份额 +12% / −5%，就是 throw 地板价；唯一杠杆重置异常栈 | `docs/mozi/agent-notes/rejected/architecture/2026-12-09-cancel-path-throw-floor.md` |
 | P1-lite `SpinLock` | `pump-only` +308% | 报告 §9.8 + LESSONS |
 | S1/S2 合并 | 要在热路径加 vtable 槽或改公开 API | 报告 §9.2 |
 
@@ -599,7 +615,9 @@ C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧�
 ./scripts/verify.sh                  # 行为判据（含 tracking 定义那趟）
 ./scripts/verify.sh il2cpp           # AOT/IL2CPP 判据
 ./scripts/server-tests.sh full       # 57 checks
-./scripts/bench.sh vs 1fdc312        # 与本次基线逐行对照（25 行 / 10% 门槛 / 分配不得增长）
+./scripts/bench.sh compare           # 同一二进制两趟，判装置本身稳不稳（PASSED / BLOCKED）
+./scripts/bench.sh vs 30d022a        # 与本次基线逐行对照（25 行 / 10% 门槛 / 分配不得增长）
+# 不要用 vs 1fdc312：那个提交的 Bench.cs 里没有 BENCHROW，装置读不到它任何一行（§9.13）
 ```
 
 ### 9.13 空闲机器上第一次拿到真判决（2026-12-09 15:35，load 3.2）
@@ -674,7 +692,7 @@ dotnet msbuild src/NextTask.NetCoreTests/NextTask.NetCoreTests.csproj -getProper
 （`grep -n 'Delay(' Bench.cs` 无命中），所以 `DelayPromise.Create` 的去重只有行为判据，没有计时判据。
 
 **Unity 构建里真正的读点**（`实测`，grep）：`NextTask.Delay.cs:254`（`NextFramePromise.Create`）、
-`:290` 与 `:292`（`DelayPromise.Create`，同一答案问了两遍）、`:332`（`DelayFramePromise.Create`）、
+`:290`/`:292`（`DelayPromise.Create`，同一答案问了两遍——本次已去重，HEAD 只剩 `:292` 一处）、`:332`（`DelayFramePromise.Create`）、
 `NextTask.Cancellation.cs:175`（`WithTimeout`）。
 
 **改法**（两步，都很小）：
@@ -698,9 +716,40 @@ icall」（`推断`），而不是「bench 上快了」。bench 上它就是不�
 
 **新的行为判据**（`Tests.cs` 第 22 块）：主线程连续两次 `true`（第二次走缓存）、工作线程两次都 `false`、
 之后主线程仍 `true`。变异检查（验收角色独立做的，与我一致）——把 `[ThreadStatic]` 去掉、改成共享
-`static` 字段，`verify.sh` 立刻 `FAIL  a worker thread is not the main thread`（`Tests.cs:741`），
+`static` 字段，`verify.sh` 立刻 `FAIL  a worker thread is not the main thread`（`Tests.cs:742`），
 证明断言有牙。该变异只触发第一条断言；第三条守的是另一个不变量（工作线程的解析不会覆盖主线程的答案），
 不由这个变异覆盖。
 
 **结果**：`verify.sh` 3×+4× `ALL TESTS PASSED`（1443 passes）、`verify.sh il2cpp` 3×+1×
 `ALL TESTS PASSED`、`server-tests.sh full` 57 checks。收档，不再列为待办。
+
+### 9.15 分支全账：31 个提交，一个不漏（2026-12-09 16:30，终稿验收后补）
+
+`git log --oneline --reverse 1fdc312..HEAD` 的 31 条，按性质分组；报告正文里凡是按 sha 引用过的都能在这里对回原位。
+
+| 类 | 提交 | 一句话 |
+| --- | --- | --- |
+| 装置 | `30d022a` | 把 bench 修成测量装置：空转行、9 轮取最小值、load/CPU 列 |
+| 装置 | `567cbc7` | `bench vs <ref>`：与任意提交逐行对照 |
+| 装置 | `c417c20` | ref 早于 `BENCHROW` 时报出来，而不是怪 25 行 |
+| 装置 | `162c5c3` | 打印 `temperature:` 行，让整表倾斜可见 |
+| S3 | `4f239a0` `d5020ba` | 十处订阅序言合一 + 两处注释 |
+| 桥 | `f178626` `7a94178` | `TaskBridge<T>` 合一 + `TaskBridge<AsyncUnit>` 覆盖 |
+| P1 | `c0e1b76` `4f41231` `0a90ea8` | 一把 gate 取代两把 + 两处文档 |
+| P2 | `804120b` `819865a` | 续体直接进队列槽位 + 注释/失败路径钉死 |
+| P6 | `f01352a` `6df91b8` | `IsMainThread` 每线程缓存 + 行为判据 |
+| 测试修复 | `0782136` | 中止帧的 promise 改成消费而不是轮询（P3 挖出的既有脆弱点） |
+| 文档 | `0ec8f2a` `95e8aea` `2cfbe7f` `27b0705` `a934f41` `4e31e76` `c5a43a2` `c588517` `9103fd0` `3a811b2` `49cb821` `48ef2c2` `7a91d90` `22c9239` `6ce7b6f` | 逐轮的交付/否决记录、三条 rejected note、报告终稿与两次更正、LESSONS |
+
+### 9.16 仍然开着的（写给下一个会话，不是待办）
+
+这些都不属于本次任务范围，但都是「读到这里的人可能会以为已经解决」的东西：
+
+1. **`NextTask.Delay` 没有 bench 行**：`DelayPromise.Create` 里那次重复读的去重只有行为判据，没有计时判据。
+2. **`whenany`/`whenall` 的槽位拷贝成本没被隔离**：`LoopSlot` 从 8 B 变 16 B，安静机器上同一行 +0.2%，即
+   在本机分辨率之下；要量化得把队列改成两条等长数组，判为不值（§9.13 结尾）。
+3. **`[ThreadStatic]` 缓存在 Mono/IL2CPP 上的收益是推断**：本仓库只能测 .NET Core 的 0.3 ns 与 IL2CPP 的
+   行为正确性，测不到那台运行时的 internal call 代价（§9.14）。
+4. **`Tests.Lifecycle.cs:131` 的 `pool return race` 偶发没有根因**：基线 `1fdc312` 也撞到过（§9.3/§9.9），
+   本轮的处置是「证据 = 失败代码逐字相同 + 基线已见过」，不是「修好了」。
+5. **§5.4 的互斥仍在**：要更小就得删公开能力，已被否决；因此「发布面 −18~−25%」永久留在此轮之外。
