@@ -1,7 +1,7 @@
-# 方案：提速 100× 与代码减半（未改代码）
+# 提速 100× 与代码减半：方案与实施记录
 
-日期：2026-12-08 ｜ 状态：方案，不含验收结论
-本文件是方案，不是验收证据。所有 `PASS` 只认独立角色实跑的命令输出。
+日期：2026-12-08 起 ｜ 状态：§0–§8 是方案，§9 是逐轮实施记录，**§9.12 是终稿**（先读它）
+本文件的 `PASS` 只认实跑的命令输出；每轮由谁跑的、缺口是什么，都写在各轮小节里。
 
 ---
 
@@ -14,6 +14,10 @@
 | 可达的诚实目标 | 热路径 **1.5–4×**；发布面代码 **−18% ~ −25%** | 见第 4、5 节 |
 
 这不是拒绝任务。下面给出：为什么现在的数字不能用（第 2 节，实测）、把测量修成可判定的一步（第 3 节）、以及拆开后的真实收益路径（第 4、5 节）。
+
+**做完之后的实际结果见 §9.12**：热路径真正兑现在派发与续体两条线上（`runner` −49%、`yield` −36%、
+`pump-only` −41%），八个方向里五个被测量证否；`src/` 净 **+120 行**（505 增 / 385 删，性能改造的净增来自
+槽位结构与注释），离 §0 说的 −18~−25% 很远——重复块实测上限只有 176 行，见 9.2。
 
 ---
 
@@ -119,12 +123,12 @@ pump-only: 100k empty frames
 
 | 优化动作 | 目标位置 | 机制 | 预期 | 置信 |
 | --- | --- | --- | --- | --- |
-| P1 派发去锁 | `PlayerLoopRunner.AddAction` / `RunCore`（`PlayerLoopHelper.cs:149,205`） | 现在每次入队 2 把锁、每帧 2 把锁。改单生产者环形队列（`Interlocked` 取位 + `Volatile` 写），跨线程与满载回退到现有 `waitQueue` | 派发 2–6× | 推断 |
+| P1 派发去锁 | `PlayerLoopRunner.AddAction` / `RunCore`（`PlayerLoopHelper.cs:149,205`） | 现在每次入队 2 把锁、每帧 2 把锁。改单生产者环形队列（`Interlocked` 取位 + `Volatile` 写），跨线程与满载回退到现有 `waitQueue` | 派发 2–6× | 推断 → **已交付：单 gate，`pump-only` −41%（§9.8）** |
 | P2 续体不进池 | `ContinuationAction.Create` / `MoveNext`（`PlayerLoopHelper.cs:54-92`） | 每次 await 一次 rent+push（2 次 CAS + 2 次字段写 + 一层间接跳）。runner 内改用续体槽位直存 | 单次 await −15~30% | 推断 → **已测：池往返 27~32 ns，转正（§9.10）** |
-| P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 |
+| P3 池改线程本地 | `TaskPool<T>.TryPop/TryPush`（`NextTaskSource.cs:977,999`） | 每次租/还一个全局 CAS 门；单线程下比不复用还贵。改 `[ThreadStatic]` 自由表 + 批量搬运 | 租/还 2–4× | 推断 → **已测：净负，证否（§9.7）** |
 | P4 取消改注册 | `LoopPromise.MoveNext`（`NextTaskSource.cs:599`） | 每个挂起 promise 每 tick 查一次 token；8000 个挂起就是 8000 次/帧。改 `Register` 回调置脏位，保留一 tick 延迟门以守住"下一 tick 才观察到取消" | 大量挂起时数倍；微基准无感 | 推断 → **已测：该行即 throw 地板价，证否（§9.10）** |
-| P5 异常路径 | `ExceptionHolder` / `TrySetException`（`NextTaskSource.cs:67,431`） | `ExceptionDispatchInfo.Capture` 在 *set* 时就抓栈。改为 holder 存 `Exception`，在 `GetResult` 重抛时再 capture | 故障路径 1.5–3× | 推断 |
-| P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:337`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（两处）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 |
+| P5 异常路径 | `ExceptionHolder` / `TrySetException`（`NextTaskSource.cs:67,431`） | `ExceptionDispatchInfo.Capture` 在 *set* 时就抓栈。改为 holder 存 `Exception`，在 `GetResult` 重抛时再 capture | 故障路径 1.5–3× | 推断 → **已测：那一行是 throw 地板价，证否（§9.9）** |
+| P6 主线程判定缓存 | `PlayerLoopHelper.IsMainThread`（`:337`） | 每次 `Delay`/`NextFrame` 创建都读 `Thread.CurrentThread.ManagedThreadId`（两处）。缓存到 `[ThreadStatic]` | 小，但零风险 | 推断 → 未做（§9.12 的待办） |
 
 ### 4.2 为什么 100× 不在上表里
 
@@ -169,6 +173,9 @@ pump-only: 100k empty frames
 | S5 | 注释压缩（13 个主文件 961 行注释） | 大量注释记录的是"为什么不是看起来那样"，**是本仓库最贵的资产** | −400 ~ −600，但会毁掉复审依据 |
 
 S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（都是同构合并，不引入数组/装箱）。
+
+**实际结论**：S3 与桥合并已交付（净 −61 与 −71 行，§9.1）；**S1、S2 都判定不可交付**（§9.2：合并要在热路径加
+vtable 槽或改公开 API）；S4 未做（行数持平，纯可读性）；S5 不做（注释是本仓库最贵的资产）。
 
 ### 5.3 有代价收益：删功能菜单（每项都要连带删测试）
 
@@ -234,7 +241,13 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 
 ---
 
-## 9. 实施记录（2026-12-08 会话）
+## 9. 实施记录
+
+### 9.0 怎么读这一节
+
+9.1–9.5 是**第一轮快照**（当时只有 P0/S3/桥合并三片，性能方向全部阻塞），9.6–9.11 是其后四轮：
+桥合并复审、P3 证否、P1 交付、P5 证否、P4 证否与 P2 交付。**当前状态以 §9.12 为准**；
+各轮小节保持原样不改，因为里面记的是当时拿到的证据与当时的判断，改它等于伪造记录。
 
 ### 9.1 已交付
 
@@ -525,3 +538,56 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
 C 声明的残余不确定性：无 shell，未执行 `git show 804120b`，旧形态靠 Agent Note 与报告重建；IL2CPP/AOT 对
 16 字节结构在 `Queue<T>`/`Array.Copy`/`in` 参数上的代码生成只能靠 `verify.sh il2cpp` 这道门（本轮已跑过 3 次）；
 `Clear()` 与编辑器 drain 在续体抛异常时没有 try/catch（旧形态同样暴露，非本次引入）。
+
+### 9.12 终稿：交付、否决、待办
+
+**一句话**：热路径的两条主线真的兑现在了数字上（派发与续体），八个优化方向里五个被自己的测量判死，
+精简只能做到「去重」，做不到「功能不变砍一半」。
+
+#### 交付（基线 `1fdc312` → 代码末提交 `819865a`（之上是本文件与 Agent Note 的文档提交），22 个提交；`src/` 505 增 / 385 删，净 +120 行）
+
+| 切片 | 提交 | 收益 | 证据 |
+| --- | --- | --- | --- |
+| P0 测量装置 | `30d022a` | 空转标尺行、9 轮采样取最小值、load/CPU 时间列、与任意基线对比 | 本身不优化，但后面每个数字都靠它 |
+| S3 组合器序言 | `4f239a0` `d5020ba` | 十处订阅序言合一，净 −61 行 | verify/il2cpp 2 363 PASS |
+| 桥合并 | `f178626` `7a94178` | `TaskBridge` 两态合一，净 −71 行 | 2 375 PASS；B 5/5；C 无 P0/P1 |
+| P1 派发去锁 | `c0e1b76` `4f41231` `0a90ea8` | 一把 gate 取代两把：`pump-only` −41%、`delayframe(1)` −30%、`yield` −24% | bench vs + B 5/5 + C OK |
+| P2 续体槽位 | `804120b` `819865a` `9103fd0` | 续体不进池：`runner` −49%、`yield` −36%、`nextframe` −26%，分配 21.51→0 B/op | bench vs + B（1 项有偶发）+ C OK |
+
+每片的数字都是对**自己的父提交**跑 `bench vs` 得到的，两次都以 `no regression across 25 rows` 收尾：
+
+| 行 | 基线 `567cbc7` | P1 后（`27b0705` vs） | P2 后（`9103fd0` vs `c588517`） |
+| --- | --- | --- | --- |
+| `pump-only` | 137.8 ns | 81.1 ns | 82.1 → 86.1（`same`，噪声内） |
+| `yield` | 213 ns | 163 ns | 166.1 → 106.7 ns |
+| `nextframe` | 232 ns | 187 ns | 198.0 → 146.6 ns |
+| `runner`（50k continuations） | 37.3 ns | 33.1 ns | 33.1 → 16.8 ns |
+
+两次 `bench vs` 的 25 行里没有任何一行被判定变慢超过 10% 门槛；唯一的悬案是 §9.11 记的
+`whenany`/`whenall` +5~+10% 那 10 行。别把这张表横着加：每一列的分母与机器状态都不同。
+
+#### 否决（做了、测了、判死，每条都有留档）
+
+| 方向 | 判死的依据 | 留档 |
+| --- | --- | --- |
+| P3 线程本地池缓存 | 同二进制 A/B 慢 20~40%，跨二进制收益是漂移 | `rejected/architecture/2026-12-09-thread-local-pool-cache.md` |
+| P5 异常惰性捕获 | 那一行 23.8 µs 里 22 µs 是 `throw` 地板价，库份额 1.8 µs，能动 0.14~0.25 µs | `rejected/architecture/2026-12-09-lazy-exception-capture.md` |
+| P4 取消路径 | 两轮探针份额 +12% / −5%，就是 throw 地板价；唯一杠杆重置异常栈 | `rejected/architecture/2026-12-09-cancel-path-throw-floor.md` |
+| P1-lite `SpinLock` | `pump-only` +308% | 报告 §9.8 + LESSONS |
+| S1/S2 合并 | 要在热路径加 vtable 槽或改公开 API | 报告 §9.2 |
+
+#### 待办（都需要一台空闲机器，按收益排序）
+
+1. `./scripts/bench.sh compare` 复跑（P0 的判据至今没给出过 PASS/BLOCKED 之外的判决）。
+2. `whenany`/`whenall` 那 10 行的 **+5~+10%** 到底是槽位拷贝还是漂移（§9.11 唯一的未决测量）。
+3. P6 主线程判定缓存（唯一还没被测量判过的方向，预期小、风险零）。
+4. §5.3 的删功能菜单——**需要你逐项拍板**，因为会砍公开 API；§5.4 的两个目标在这里仍然互斥。
+
+#### 复跑一切的命令
+
+```bash
+./scripts/verify.sh                  # 行为判据（含 tracking 定义那趟）
+./scripts/verify.sh il2cpp           # AOT/IL2CPP 判据
+./scripts/server-tests.sh full       # 57 checks
+./scripts/bench.sh vs 1fdc312        # 与本次基线逐行对照（25 行 / 10% 门槛 / 分配不得增长）
+```
