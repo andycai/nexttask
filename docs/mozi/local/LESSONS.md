@@ -66,3 +66,4 @@
 - 对单次几十纳秒的操作，用环境变量开关做同二进制 A/B 不可用：开关本身（`GetEnvironmentVariable`）+ 旧分支的分配，前提开销与被测量同量级或更大，结果不可解释；这类改动只能靠两个二进制各自跑、并用分配计数作旁证。——`doc`（2026-12-09，P2 续体槽位）
 - 判「是不是本次改动引入的回归」前，先确认同一条断言在基线树上也出现过：`pool return race`（`Tests.Lifecycle.cs:131`）是本仓库已知偶发，报告 §9.3 基线整跑就撞到过；证据应是「失败代码逐字相同 + 基线已见过 + 本轮采样」，不是「我这轮过了」。——`doc`（2026-12-09，P2 验收）
 - 跨二进制 `bench vs` 里用 `sync` 行当温度计：它不碰 player loop，它的偏移就是整张表的倾斜度；|x| > 5% 时表里所有个位数行都当漂移读。装置已强制打印 `temperature:` 行（`scripts/bench.sh`），不要再靠人记得。——`check`（2026-12-09，空闲机器首跑）
+- 判断某个 `#if` 分支是否被 bench/测试覆盖时，先查 `DefineConstants` 属于哪个 csproj，不要凭宏名推断：`NEXTTASK_NETCORE` 只定义在发布用的 `src/NextTask.NetCore/NextTask.NetCore.csproj:10`，而 `src/NextTask.NetCoreTests` 直接编 Runtime 源码（`DefineConstants=TRACE;DEBUG`），所以 bench 跑的是 Unity 分支。验证方式不是读代码，而是往该分支注入一次 `throw` 看谁崩。——`doc`（2026-12-09，P6 机制被独立验收推翻）
