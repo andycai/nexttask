@@ -454,3 +454,38 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
 地板行也随之抬高——所以这里只用**同一轮内**的比值，跨轮绝对值不作结论（LESSONS 已有这条）。
 
 **下一步**：先做 §5.2 的 S1–S3 去重（不依赖机器空闲、零功能损失），再把 P2 当独立切片做。
+
+### 9.11 第五轮：P2 落地——续体直接进队列槽位（`804120b`）
+
+按 §9.10 的测量动手：`AddContinuation` 不再把续体包进 `ContinuationAction` 再从池里租还，
+队列元素改成一个小结构 `LoopSlot`（要么 `IPlayerLoopItem`，要么裸 `Action`）。
+**仍是一条队列、一把 gate、同一帧内顺序**——P1 的形状没变；`ContinuationAction` 整个类删掉（−44 行），
+`PlayerLoopRunner` 的公开面从 `AddAction` 变成 `AddAction` + `AddContinuation` 两个入口。
+
+净变化 `130 +-`：59 行新增、79 行删除（含删掉的池注册与类）。
+
+**同一父提交的 `bench vs c588517`（min-of-2-runs / 10% 门槛 / 25 行）：**
+
+| 行 | 前 | 后 | 变化 |
+| --- | --- | --- | --- |
+| `runner`: 50k continuations in one Update | 33.1 ns | **16.8 ns** | **−49.2%** |
+| `pool overflow`: 200k continuations over the cap | 32.7 ns / 21.51 B/op | **16.7 ns / 0.00 B/op** | **−49.0%** |
+| `yield`: 100k awaits | 166.1 ns | **106.7 ns** | **−35.8%** |
+| `nextframe`: 10k awaits | 198.0 ns | **146.6 ns** | **−25.9%** |
+| `delayframe(1)`: 10k awaits | 280.1 ns | **227.8 ns** | **−18.7%** |
+
+末行 `bench vs: no regression across 25 rows`。`pool overflow` 的分配从 21.51 B/op 掉到 0，
+正好印证「每次续体不再分配一个包装对象」——这条分配证据比时间数字更难被噪声伪造。
+
+**行为面**：一个被丢弃的续体仍然会执行（原来靠 `ContinuationAction.OnLoopDropped` → `MoveNext`），
+现在由 `Drop(in LoopSlot)` 直接调用；抛出异常的条目照旧记进 `LoopItemFailureCount`，
+名字对续体是 `"continuation"`（原来会是包装类型的全名）。
+
+**诚实缺口（都等着空闲机器一起结）：**
+- `whenany` / `whenall` 有 10 行落在 **+5~+10%**，低于 10% 门槛所以记 `same`，但在 load 7.5 的机器上分不清。
+  物理上可能的解释是槽位 16 字节、引用 8 字节，append 时拷贝量翻倍；也可能只是漂移。
+- 我试过同二进制 A/B（`NEXTTASK_AB_WRAPPER` 开关 + 一个包装类），**这次方法本身是错的**：
+  开关里每次续体都要一次环境变量查找，包装分支还要分配一个对象——前提成本比被测量本身还大。
+  A/B 结果显示 `runner` 只 −10~−14%，并伴随 ±50% 的行间噪声（同一行两轮 −14.5% 与 +47.5%），
+  不能作为结论，只能作为「跨二进制 −49% 不是纯噪声」的弱旁证。开关与包装类已删除（不在任何提交里）。
+- 进入 LESSONS：对单次几十纳秒的操作，环境变量开关式的同二进制 A/B 不可用，前提开销会淹没效应。
