@@ -310,3 +310,33 @@ S1–S3 合计约 **−220 ~ −240 行**，无功能损失、无分配回归（
 **顺带修掉的一个真实缺陷（保留，`0782136`）**：本轮测试在 `loop abort` 场景报 `nothing stayed tracked (leaked 1)`。诊断结论是**既有测试对 GC 时机的依赖**，不是 P3 的语义回归——把 `TaskPool` 换回 HEAD 算法并只留诊断补丁，同样 FAIL，泄漏条目稳定是 `NextFramePromise`，来自 `Tests.PlayerLoop.cs:574` 的 `var after = NextTask.NextFrame();`：该 promise 只被轮询 `Status`、从未被消费，归还池（进而 `TaskTracker.RemoveTracking`）只能等实例被回收。改成 `RunUntilComplete(after).GetAwaiter().GetResult()` 消费它，连续 3 次 `verify.sh il2cpp` 全绿（2375 PASS / 5×`ALL TESTS PASSED` / 0 FAIL）。
 
 **回退后的对照**：`git checkout` 掉 P3 后 `./scripts/bench.sh vs 567cbc7` → **25 行全部 `same`（|Δ| ≤ 2.0%）**，verify exit 0 / 2375 PASS。P3 的完整实现与测量已记进 [rejected note](../../../docs/mozi/agent-notes/rejected/architecture/2026-12-09-thread-local-pool-cache.md)，将来谁再提「用 TLS 自由表减少池争用」不必重走这两小时。
+
+### 9.8 P1 派发去锁：一把 monitor 取代两把（已交付 `c0e1b76`）
+
+P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocked` 取位」，但先量了一个更小的前提：那把锁到底值多少钱。
+
+**两次否定的尝试**（都不提交，数字留在下面）：
+
+- 把两把 `lock` 换成一把 `SpinLock`：`pump-only` 137.6 → 561.4 ns（**+308%**），`nextframe` +217%、`delayframe` +251%、
+  `whenany/whenall 3 pending` 各 +210%。即在本运行时上，无争用 `Monitor.Enter` 比 `SpinLock.Enter` 便宜得多，
+  `SpinLock` 只在真的自旋时才划算。
+- 结论：P1 的正确定义是「**减少锁的数量**」，不是「换掉锁的类型」。环形队列（零锁）留待有争用证据时再谈。
+
+**实际交付**：`PlayerLoopRunner` 的 `runningAndQueueLock` + `arrayLock` 合成一个 `gate`，把「取走 pending 数组」与
+「置 `running`」放进同一个临界区（顺带关掉原实现里"置标志与交换数组之间生产者可插入"的窗口），`Clear()`、`EndRun`
+重排队、异常路径全部走同一个 gate，用户代码仍然一行都不在锁内。
+
+`./scripts/bench.sh vs 567cbc7` 跑两次，数字稳定、17 行不变、无任何行变慢、分配零增长：
+
+| 行 | 基线 | 交付 | Δ |
+| --- | --- | --- | --- |
+| `pump-only: 100k empty frames` | 137.8 ns | 81.1 ns | **−41%** |
+| `delayframe(1): 10k awaits` | 368.4 ns | 258.7 ns | −30% |
+| `whenall/whenany: 10k x 3 pending (nodes)` | 898 / 905 ns | 658 / 661 ns | −27% |
+| `yield: 100k awaits` | 212.8 ns | 163.1 ns | −23% |
+| `nextframe: 10k awaits` | 231.8 ns | 187.0 ns | −19% |
+| `pool overflow: 200k continuations over the cap` | 36.3 ns | 31.8 ns | −12% |
+| `runner: 50k continuations in one Update` | 37.3 ns | 33.1 ns | −11% |
+
+`./scripts/verify.sh`（3×`ALL TESTS PASSED`）、`./scripts/verify.sh il2cpp`（2375 PASS / 5×）、
+`./scripts/server-tests.sh full`（57 checks）全绿。每帧固定开销从 137 ns 降到 81 ns，是本轮第一处真正兑现的收益。

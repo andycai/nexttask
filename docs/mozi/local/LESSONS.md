@@ -42,6 +42,14 @@
   零分配断言的热身必须与测量同规模，且 `GC.Collect()` 后再空跑几 tick 把 finalizer 里的发布排空 ｜ 执行者: test
 - [2026-10-25｜缺陷] **命名空间别用 `Next.Task`：** 它让 `namespace Next.Tasks` 里的 `Task` 解析成同级命名空间而不是 BCL 类型（样例的 `Next.Task.Samples` 触发） -> 样例改为 `Next.Tasks.Samples`，新文件可写全限定名兜底 ｜ 执行者: type
 
+- [2026-12-09｜更优做法] **`SpinLock` 在本运行时比 `Monitor` 慢好几倍：** 为去掉一把无争用锁，把 `PlayerLoopRunner` 的两把
+  monitor 换成一把 `SpinLock`，`pump-only` 137 -> 561 ns（+308%），`nextframe`/`delayframe` 各 +200% 以上；改成「一把 monitor」
+  同一处是 137 -> 81 ns（−41%）。.NET 的 thin lock 无争用时比 `SpinLock.Enter` 便宜，`SpinLock` 只在真正自旋时才划算 ->
+  短临界区先减锁的数量，别换锁的类型；换类型必须有 `./scripts/bench.sh vs <ref>` 的前后对照 ｜ 执行者: check
+- [2026-12-09｜更优做法] **跨二进制 bench 差异不能当优化收益：** 线程本地池缓存与 `567cbc7` 比时 typed 组合器「快 −19%」，
+  同一二进制内用环境开关做 A/B（`off on on off`）却是「慢 +14%」——差值来自两棵树的代码布局与内联决策，不是改动本身 ->
+  要判一个改动赚不赚，先做同一二进制开关 A/B；跨提交比较只用来发现「有没有变慢」，不用来记账 ｜ 执行者: doc
+
 ## 什么时候写
 
 - 同一类错误在本项目出现第二次；一次性笔误与 3 个月内不会再遇到的事件不写，当场改正即可。
