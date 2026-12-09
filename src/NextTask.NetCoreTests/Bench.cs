@@ -660,6 +660,13 @@ static class Bench
             }, maxBytesPerOp: 0);
         }
 
+        // Fault floor: this row is dominated by the runtime, not by us. Measured on the host with a
+        // standalone probe (2026-12-09, net8 Release, 10k iterations, median of 5): a bare
+        // `try { throw new InvalidOperationException(); } catch { }` costs ~22 us/op, and reusing the
+        // same exception instance costs the same — so the price is dispatch, not allocation. The
+        // library's own share is ~1 us: `NextTask.FromException` alone is 0.14-0.25 us, and the whole
+        // row is 23.8 us against that 22 us floor. Read this row as "how expensive is a throw here",
+        // and do not chase it as library overhead (see .mozi/reports/2026-12-08-perf-and-slim.md §9.9).
         {
             int count = 10_000;
             Measure("exception: 10k faulted awaits", count, () =>

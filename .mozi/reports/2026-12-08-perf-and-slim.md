@@ -357,3 +357,38 @@ P3 被证否后换到 P1。原计划是「单生产者环形队列 + `Interlocke
   C 同时声明了残余风险：没有 git 工具，未执行 `git show c0e1b76`，改前版本取自 `probe-p3` worktree 对照；
   `Clear()` 与进行中的 run 的交互只能按单世界线程契约论证，无法从代码证明；`failedAt` 作为「None」哨兵依赖
   `AddAction` 的 `count + 1` 上界。
+
+### 9.9 P5（异常路径）经测量否决：那一行量的是运行时，不是库
+
+报告 §4 的 P5 写的是「`ExceptionDispatchInfo.Capture` 在 set 时就做，改成重抛时再 Capture」。先测量再动手，
+测量在独立 worktree `.worktrees/probe-exc`（HEAD `0a90ea8`）里用一个一次性探针完成（`ExcProbe.cs`，net8 Release，
+每格 10k 次、5 次取中位数、跑两轮），两轮数字一致：
+
+| 探针 | 每操作成本 |
+| --- | --- |
+| `throw new InvalidOperationException(); catch {}`，普通方法 | **21.96 / 21.99 µs** |
+| 同上，但复用同一个异常实例 | 22.82 / 23.01 µs |
+| `throw+catch` 放在 `async NextTaskVoid` 里 | 22.86 / 23.49 µs |
+| `NextTask.FromException(e)` 创建后**不 await** | **0.245 / 0.140 µs** |
+| 直接 `await` 一个 faulted promise 并消费异常 | 24.32 / 23.97 µs |
+| `catch` 后 `await FromException(e)`（一次循环里抛两次） | **46.16 / 46.39 µs** |
+| bench 那一行的本体（`FaultAwaitAsync().Forget()` ×10k） | 23.84 / 23.78 µs |
+| 同上 + `HostLoop.Pump(4)` | 23.77 / 24.18 µs |
+
+结论（**实测**）：
+
+1. 这一行 23.8 µs 里约 **22 µs 是平台抛异常本身的成本**，与库无关。复用异常实例并不更快，所以贵的是分发
+   （栈回溯 + 栈帧物化），不是分配。
+2. 库自己的份额约 **1 µs（≈4%）**：`FromException` + `ExceptionDispatchInfo.Capture` 只有 0.14~0.25 µs，
+   剩下的是状态机里第二次 `Capture`/`Throw`。
+3. 「一次循环抛两次」的探针正好是 2×（46 µs），进一步印证每一跳都是同价的 `throw`，而不是某个一次性开销。
+
+因此 **P5 被否决**：把 `Capture` 从 set 时挪到重抛时，能动的最多是这 1 µs 的一小半，代价是改变调用方看到的栈
+（异常会在重抛点捕获帧。这对排查问题的人是负收益），并且要重新论证「多消费者各拿一次 EDI」的语义。
+留档：`docs/mozi/agent-notes/rejected/architecture/2026-12-09-lazy-exception-capture.md`；
+`Bench.cs` 那一行上方补了「读作 throw 的地板价，不要当库开销追」的注释。
+
+**这一行的正确读法**：它现在的意义是「本机一次 throw 的地板价 ≈ 22 µs」，和 `pump-only` 一样属于标尺行。
+真正的库开销要看 `cancel`（23.0 µs；**推断**它与本行同源——每循环也抛一次 `OperationCanceledException`，
+但我没有单独测它）、`yield`（163 ns）、
+`nextframe`（187 ns）这些没有异常参与的行。
