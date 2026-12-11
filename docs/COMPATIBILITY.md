@@ -162,7 +162,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 可证伪：把 `RemoveTracking` 改成空操作，该趟立刻 4 条红（含正向对照）；改回来全绿。
 
-`实测`（截至 2026-10-25）：`./scripts/verify.sh il2cpp` 全绿——默认构建、tracker 构建与 `ENABLE_IL2CPP` 构建三趟各自 `ALL TESTS PASSED`，外加两个独立进程探针（未初始化、loop 修复）。条目数随测试增删而变，**比较基线时请重跑该命令，不要引用本行的数字**。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ PlayMode 25 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照、`await` 后固定相位断言，以及 worker→main / pool→main 两个线程 hop）。
+`实测`（截至 2026-10-25）：`./scripts/verify.sh il2cpp` 全绿——默认构建、tracker 构建与 `ENABLE_IL2CPP` 构建三趟各自 `ALL TESTS PASSED`，外加两个独立进程探针（未初始化、loop 修复）。条目数随测试增删而变，**比较基线时请重跑该命令，不要引用本行的数字**。Unity EditMode 13 项（含“被放弃的源必须从 tracker 排空”）+ 当时 PlayMode 25 项（含真实 `Resources.LoadAsync`、真实迭代器 `finally`、真实 `Destroy` + fake-null、与 Unity 自身协程的逐帧对比、`WaitForFixedUpdate` 固定步长对照、`await` 后固定相位断言，以及 worker→main / pool→main 两个线程 hop）；当前计数以 README 的功能对照表为准（2026-12-11 为 EditMode 13、PlayMode 32）。
 
 ### 池化生命周期（租约、代际、重入）
 
