@@ -398,7 +398,141 @@ static partial class Tests
         return failures;
     }
 
-    // ---- D4: SuppressCancellationThrow ----
+    // ---- engine-clock timers: CancelAfterSlim / TimeoutController ----
+
+    static int RunCancelAfterSlim()
+    {
+        // 31f. The deadline runs on the engine clock: it has not fired after two 16ms frames, and it
+        //      has fired after the fifth. No BCL timer and no thread-pool callback is involved.
+        {
+            using var cts = new CancellationTokenSource();
+            using var handle = cts.CancelAfterSlim(TimeSpan.FromSeconds(0.05));
+
+            HostLoop.Pump(2);
+            Check(!cts.IsCancellationRequested, "a 50ms schedule has not fired after 32ms");
+
+            HostLoop.Pump(3);
+            Check(cts.IsCancellationRequested, "a 50ms schedule fires once the engine clock passes it");
+        }
+
+        // 31g. Disposing before the deadline keeps the source alive, and the timer leaves the loop.
+        {
+            using var cts = new CancellationTokenSource();
+            var handle = cts.CancelAfterSlim(TimeSpan.FromSeconds(0.05));
+            handle.Dispose();
+            handle.Dispose(); // idempotent
+
+            HostLoop.Pump(10);
+            Check(!cts.IsCancellationRequested, "a disposed schedule never cancels");
+        }
+
+        // 31h. A handle disposed after its timer fired must not disarm a later schedule that re-rented
+        //      the same pooled instance. This is the aliasing bug a naive pooled handle would have.
+        {
+            using var first = new CancellationTokenSource();
+            var stale = first.CancelAfterSlim(TimeSpan.FromSeconds(0.01));
+            HostLoop.Pump(2);
+            Check(first.IsCancellationRequested, "the short schedule fired");
+
+            using var second = new CancellationTokenSource();
+            using var live = second.CancelAfterSlim(TimeSpan.FromSeconds(0.05));
+            stale.Dispose();
+
+            HostLoop.Pump(5);
+            Check(second.IsCancellationRequested, "a stale handle does not disarm a re-rented timer");
+        }
+
+        // 31i. The int overload and an already-past deadline both cancel on the next tick, and a
+        //      source disposed by its owner turns the pending deadline into a no-op instead of a throw.
+        {
+            using var cts = new CancellationTokenSource();
+            using var handle = cts.CancelAfterSlim(0);
+            HostLoop.Pump(1);
+            Check(cts.IsCancellationRequested, "a zero delay cancels on the next tick");
+
+            var disposedSource = new CancellationTokenSource();
+            disposedSource.CancelAfterSlim(TimeSpan.FromSeconds(0.01));
+            disposedSource.Dispose();
+
+            var threw = false;
+            try { HostLoop.Pump(2); }
+            catch (Exception ex) { threw = true; Console.WriteLine($"       threw {ex.GetType().Name}: {ex.Message}"); }
+            Check(!threw, "a deadline whose source was disposed does not throw into the loop");
+        }
+
+        return failures;
+    }
+
+    static int RunTimeoutController()
+    {
+        // 31j. A controller created without a timeout never fires, and Reset restarts one token.
+        {
+            using var controller = TimeoutController.CreateWithoutTimeout();
+            var token = controller.Token;
+
+            HostLoop.Pump(20);
+            Check(!token.IsCancellationRequested, "CreateWithoutTimeout never times out");
+
+            controller.Reset(TimeSpan.FromSeconds(0.05));
+            Check(controller.Token == token, "Reset keeps the token valid");
+
+            HostLoop.Pump(2);
+            Check(!token.IsCancellationRequested, "a reset budget is not spent by two frames");
+
+            // Reset before the deadline extends it: the first deadline must not survive.
+            controller.Reset(TimeSpan.FromSeconds(0.05));
+            HostLoop.Pump(2);
+            Check(!token.IsCancellationRequested, "a reset restarts the countdown instead of keeping the old one");
+
+            HostLoop.Pump(2);
+            Check(token.IsCancellationRequested, "the restarted countdown fires");
+        }
+
+        // 31k. Dispose cancels the token and stops the timer; a disposed controller is not reusable.
+        {
+            var controller = TimeoutController.CreateWithoutTimeout();
+            var token = controller.Token;
+            controller.Dispose();
+
+            Check(token.IsCancellationRequested, "Dispose cancels the controller token");
+
+            var threw = false;
+            try { controller.Reset(TimeSpan.FromSeconds(1)); }
+            catch (ObjectDisposedException) { threw = true; }
+            Check(threw, "Reset after Dispose throws ObjectDisposedException");
+        }
+
+        // 31l. The hot loop is allocation-free: one controller, many reset/disarm cycles, 0 B/op.
+        //      A reset and a tick belong together — a timer disarmed mid-frame returns to the pool on
+        //      the next tick, which is the cadence a request loop actually has. Resetting hundreds of
+        //      times without ever pumping would keep every disarmed timer queued; that burst is not
+        //      the steady state this measures.
+        {
+            using var controller = TimeoutController.CreateWithoutTimeout();
+            const int Iterations = 200;
+
+            // Warm the pool and the JIT before measuring.
+            for (var i = 0; i < 10; i++)
+            {
+                controller.Reset(TimeSpan.FromSeconds(10));
+                HostLoop.Pump(1);
+            }
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < Iterations; i++)
+            {
+                controller.Reset(TimeSpan.FromSeconds(10));
+                HostLoop.Pump(1);
+            }
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check(allocated == 0, $"TimeoutController.Reset is allocation-free (got {allocated} B for {Iterations} resets)");
+
+            HostLoop.Pump(700); // let the last deadline expire so the pooled timer is released
+        }
+
+        return failures;
+    }
+
 
     static int RunSuppressCancellationThrow()
     {
