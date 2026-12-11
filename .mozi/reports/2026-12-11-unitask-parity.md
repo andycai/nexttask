@@ -89,18 +89,23 @@
 | #7 `Never` / `Forget(Action<Exception>)` / `ToCoroutine()` | `6199708` | `NeverPromise`；`ForgetState` 增加 handler 路由；`NextTask.Coroutine.cs` + PlayMode `InteropTests` |
 | 文档一致性（#2/#3/#4/#7） | `98e4c0d` | README / USAGE / MIGRATION / CHANGELOG 同步；PlayMode 计数当时 31/31，审查修复后 32/32 |
 
-收尾验证（全部 `实测`，exit=0）：
+收尾验证（全部 `实测`，exit=0；候选 `94262ba`，基线 `8497667`）：
 
-- `./scripts/verify.sh full`：宿主 + uninit/looprepair/raceuninit 探针 + tracking 趟（含正向对照）+ `NEXTTASK_TESTING` + `ENABLE_IL2CPP` 两趟，`ALL TESTS PASSED`。
-- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 3 例、销毁 token 的未激活路径）。
-- `./scripts/bench.sh`：`verified=True`，零分配预算未回归。
-- `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit + 3 个审查修复 commit（`b98b733`、`c49b6a2`、`d8b6028`）。
+- `./scripts/verify.sh full`：5× `ALL TESTS PASSED`，含 `uninit: failed scheduling returns its rent (tracker 0/0)`。
+- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32；`InteropTests` 的 3 个 `[UnityTest]` 全过。
+- `./scripts/bench.sh`：`verified=True runtime=8.0.16 gc=False`。
+- 提交序列：7 个实现/文档 commit（`b807448`…`98e4c0d`、`8cd5304`）+ 6 个审查修复 commit（`b98b733`、`c49b6a2`、`d8b6028`、`bb86a47`、`69feccb`、`add9ee6`、`94262ba`）。
 
-审查轮修复（`b98b733`/`c49b6a2`/`d8b6028`，均有独立 B/C 复核）：
+审查轮修复（每轮都有独立 B/C 复核，`b98b733` 起）：
 
-- 五处 `Create` 与 `Yield`/`NextFrame`/`Delay`/`DelayFrame`/协程/`AsyncOperation` 的 `Rent()` 在 `PlayerLoopHelper.AddAction` 抛错时回滚，`uninit` 探针断言 tracker 与池都复原。
-- `WaitUntilCanceled(None)` 路由到 `Never`，不再每帧空转。
-- `ToCoroutine` 在 `StopCoroutine` 之后到达的故障发布到 `UnobservedTaskException`，不再静默丢弃；文档不再建议对已注册续体的实例调用 `Forget`。
-- `TimeoutController.Dispose` 在 `Cancel()` 抛错时仍释放；`AwakeMonitor.Release` 幂等。
+- 所有 `Rent()` 后 `PlayerLoopHelper.AddAction` 的点（`NextTask.Delay.cs` 的 Yield/NextFrame/Delay/DelayFrame/Never/WaitUntil×2/WaitUntilCanceled/WaitUntilValueChanged、`UnityAwaiters.cs` 的协程与 AsyncOperation、`CancellationTokenSourceExtensions.cs` 的 LoopTimer、`CancellationTokenExtensions.cs` 的 AwakeMonitor）都在失败时归还池项；`uninit` 探针断言 tracker 与池复原。
+- `WaitUntilCanceled(None)` 路由到 `Never`；`Never(None)` 零排程。
+- `ToCoroutine`：`StopCoroutine` 之后到达的故障发布到 `UnobservedTaskException`；续体槽用 CAS/Exchange 单一交付，停止与故障竞争时由任一方取回并报告；文档不再建议对已注册续体的实例调用 `Forget`。
+- `TimeoutController.Dispose` 在 `Cancel()` 抛错时仍释放；`AwakeMonitor.Release` 幂等，fake-null 取消回调抛错进 sink；`LoopTimer`/`AwakeMonitor` 支持 runner Clear 的 `OnLoopDropped`。
+- `scripts/unity-tests.sh` 在脏树上打印 WARN：Unity 计数不得被当作某个 SHA 的证据（`docs/mozi/local/LESSONS.md` 已记）。
 
-已知缺口（`推断`）：`ToCoroutine` 提前 `StopCoroutine` 不取消任务，文档已写明；IL2CPP/真机仍未验证（沿用 `docs/COMPATIBILITY.md`）。
+已知缺口（`推断`）：
+
+- `ToCoroutine` 提前 `StopCoroutine` 不取消任务（文档已写明）；IL2CPP/真机未验证（沿用 `docs/COMPATIBILITY.md`）。
+- `ToCoroutine` 停止与故障竞争的窗口已用 CAS 收口，但该时序没有测试能稳定钉住，证据是审查推演 + 代码结构（`推断`）。
+- #1 的 fake-null 监视依赖每帧一次 `== null`，只在“从未激活就取 token”的对象上多这一项开销（实测只出现在该路径）。
