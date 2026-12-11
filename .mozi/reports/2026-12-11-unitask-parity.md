@@ -110,7 +110,9 @@
 - `ToCoroutine` 提前 `StopCoroutine` 不取消任务（文档已写明）；IL2CPP/真机未验证（沿用 `docs/COMPATIBILITY.md`）。
   - 2026-12-11 后续：新增 `scripts/il2cpp-smoke.sh` + `PlayerSmoke`，macOS arm64 IL2CPP Player 实跑 12/12（提交 `d6174e9`，`dbe4114` 复审收紧）。这条缺口收窄为「macOS Player 之外的真机未验证」。第二/三轮复审（`0d14339`、`5bd3387`、`30bda93`）后，`30bda93` 上独立角色复跑仍 exit=0、12/12，`verify.sh full` 5× `ALL TESTS PASSED`，运行前后工作树干净；断言边界（GC/延迟归还无独立断言）已写进 COMPATIBILITY；见 [`docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md`](docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md)。
 - `ToCoroutine` 停止与故障竞争的窗口已用 CAS 收口，但该时序没有测试能稳定钉住，证据是审查推演 + 代码结构（`推断`）。
-  - 2026-12-11 后续：`NextTaskCoroutineSeam`（`NEXTTASK_TESTING`）+ `Tests.CoroutineRace.cs` 把三个窗口变成确定性用例，17 条断言全过，负向对照 2 条变红（提交 `a06532f`，`实测`）。这条缺口关闭。
+  - 2026-12-11 后续：`NextTaskCoroutineSeam`（`NEXTTASK_TESTING`）+ `Tests.CoroutineRace.cs` 把四个窗口（含
+    跨线程的取回分支）变成确定性用例，34 条 `ToCoroutine` 断言全过；分支级负向对照：删取回分支 → 2 条红，
+    再删 claim 前发布 → 共 4 条红（提交 `a06532f`，`实测`）。这条缺口关闭。
 - #1 的 fake-null 监视依赖每帧一次 `== null`；该钩子只在 `awakeCalled == false` 的路径安装（`CancellationTokenExtensions.cs` 的 `if (!awakeCalled && !monitorStarted)` 门控，`推断`），因而“从未激活就取 token”的对象才多这一项开销。
 ## 追加：C/D（2026-12-11，main）
 
@@ -123,8 +125,11 @@
   `BeforeDelivery`，`Runtime/NextTask.Coroutine.cs`）；交付条件本身是原有逻辑，只是提成具名局部变量，
   发布版行为不变（`实测`：`verify.sh full` 的普通编译与 `NEXTTASK_TESTING` 编译都过）。
 - 新用例 `src/NextTask.NetCoreTests/Tests.CoroutineRace.cs`：基线重抛、停止落在 claim 前/后/交付判定后、
-  完成后未恢复即停止、取消不发布、抛异常的 hook、双 Dispose，共 17 条断言（`实测`）。
-- 负向对照：删掉 claim 前分支的取回发布 → 2 条断言变红，随后还原（`实测`）。
+  完成后未恢复即停止、取消不进入 claim 路径、抛异常的 hook 被计数、双 Dispose、泛型 `ToCoroutine`，以及
+  「停止卡在写 abandoned 与取槽之间」的跨线程取回分支（`InStopBeforeExchange` 接缝 + 辅助线程），
+  共 34 条断言（`实测`）。
+- 分支级负向对照（逐条删，随后还原）：只删取回分支 → 2 条断言红；再删 claim 前发布 → 4 条红（说明两个
+  分支各有断言盯着，第一轮的「2 条红」其实只证明了 claim 前分支）。
 - 提交 `a06532f`；`./scripts/ci.sh` 全绿（5× `ALL TESTS PASSED`、server 53/57 checks）。
 
 ### D：整条链 100 万 task 的 parity
@@ -138,14 +143,31 @@ Unity 真 loop 内、与真 UniTask 同场对比（`./scripts/parity-bench.sh`�
 
 | 轮次 | NextTask CPU ms/200k | UniTask CPU ms/200k | NextTask B/task | UniTask B/task |
 | --- | --- | --- | --- | --- |
-| 首跑（load 57–84） | 中位 909.0 | 中位 664.9 | 中位 313.0 | 中位 52.0 |
+| 首跑（load 57–84） | 中位 909.0 | 中位 664.9 | 中位 313.0（live-heap 增量） | 中位 52.0 |
 | 复跑（load 31–68） | 中位 1441.5 | 中位 809.2 | 后 4 轮 124–163 | 后 4 轮 0–2.7 |
 
 - 耗时：两次运行的 CPU 中位比 1.37× 与 1.78×，均 <2×（`实测`，机器 load 均值 31–84，wall clock 不可用，
   表里只比 CPU 列）。
+- 口径：CPU 列是 `Process.TotalProcessorTime` 的全线程增量（Editor 的后台线程也在内），所以是上界；表中
+  已丢弃脚本输出的 wall/frames 列，不做解读。分配列是 `GC.GetTotalMemory(false)` 差分，不是分配总量。
 - 分配：NextTask 稳态约 125 B/task，UniTask 稳态 0 B/task——**不满足「分配同量级」的严格读法**（`实测`）。
   原因是保留上限：`TaskPool.MaxPoolSize = 65536`（`NextTaskSource.cs:874`），200k 并发里约 134k 个
   source 每轮重新分配；UniTask 的池在几轮后饱和，故为 0。把上限提到 ≥并发数即可归零，代价是常驻内存
   （`推断`，未改）。
 - 限制：`GC.GetTotalMemory(false)` 差分只统计「分配后尚未回收」，批内若发生 GC 会偏低；所以分配列读方向，
   不读绝对值。宿主 1M 行用的是精确的 `GetAllocatedBytesForCurrentThread`（`实测`）。
+
+### 第二轮复审（C）后的修复
+
+独立审查（`0f91fea0`）指出四个实质问题，均已修并锁进 `verify.sh`（提交 `3c7a181`）：
+
+1. 取消用例假绿：`BeforeClaim` 在 `catch (OperationCanceledException)` 之后，`TrySetCanceled` 永远走不到，
+   原来的 `published.Count == 0` 断言恒真。改为「停止先于取消投递」+ 断言 hook 从未进入 claim 路径。
+2. 取回分支（`NextTask.Coroutine.cs:94-99`）单线程不可达：三个插点都在重读之前，停在 hook 里做一次完整
+   `Stop` 只能被 claim 前分支或 finally 接住。新增 `InStopBeforeExchange`（finally 里置 abandoned 之后、
+   取槽之前）+ 辅助线程用例，分支第一次被执行；只删该分支 → 2 条断言红（`实测`）。
+3. 队列隔离：用例入口断言 `PendingUnobservedCount == 0`，出口断言归零；`published` 断言前先 `Pump`，
+   之前「取回后为 1」的断言其实读到的是排空后的队列。
+4. 接缝泄漏与假绿：`verify.sh` 在普通构建上 `strings` 断言 dll 不含 `NextTaskCoroutineSeam`（正向对照：
+   define 构建里存在该串，`实测` 1 处），并在 `NEXTTASK_TESTING` pass 上按标记行确认 race 用例真的编译进来；
+   hook 抛异常现在记 `NextTaskCoroutineSeam.Failures`，用例断言它等于 1。

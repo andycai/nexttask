@@ -118,6 +118,9 @@ namespace Next.Tasks
                 // The host disposes the enumerator on StopCoroutine. From here on the fault has no
                 // rethrow target, so whichever side loses the race publishes it instead of dropping it.
                 Volatile.Write(ref abandoned, 1);
+#if NEXTTASK_TESTING
+                NextTaskCoroutineSeam.Run(NextTaskCoroutineSeam.InStopBeforeExchange);
+#endif
                 var pending = Interlocked.Exchange(ref error, null);
                 if (pending != null) NextTaskScheduler.PublishUnobservedTaskException(pending.SourceException);
             }
@@ -143,14 +146,27 @@ namespace Next.Tasks
         /// <summary>Runs after the delivery decision, before the completion flag is written.</summary>
         internal static Action BeforeDelivery;
 
+        /// <summary>
+        /// Runs in the stop path after the abandoned flag is set, before the fault slot is taken. A
+        /// stop parked here lets the continuation take its fault back, which is the only way into that
+        /// branch: a single-threaded stop always completes before the continuation re-checks.
+        /// </summary>
+        internal static Action InStopBeforeExchange;
+
+        /// <summary>How many hooks threw. A hook that throws is swallowed, so without this a broken
+        /// hook would silently stop observing the window it was installed for.</summary>
+        internal static int Failures;
+
         internal static void Run(Action hook)
         {
+            if (hook == null) return;
             try
             {
-                hook?.Invoke();
+                hook.Invoke();
             }
             catch (Exception)
             {
+                Failures++;
             }
         }
     }

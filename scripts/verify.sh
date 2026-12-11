@@ -32,6 +32,17 @@ echo
 echo "==> host tests (dotnet run -c Release --project $HOST_PROJECT)"
 dotnet run -c Release --project "$HOST_PROJECT"
 
+# The seam must not exist in a shipping build: this run built without NEXTTASK_TESTING, so a
+# metadata hit in its assembly means the #if leaked. This must run before the define pass, which
+# rebuilds the same assembly with the seam compiled in.
+SEAM_ASSEMBLY="$HOST_PROJECT/bin/Release/net8.0/NextTask.NetCoreTests.dll"
+if [[ -f "$SEAM_ASSEMBLY" ]] && command -v strings >/dev/null; then
+  if strings "$SEAM_ASSEMBLY" | grep -q "NextTaskCoroutineSeam"; then
+    echo "FAIL  the plain build contains the NEXTTASK_TESTING seam ($SEAM_ASSEMBLY)" >&2
+    exit 1
+  fi
+fi
+
 echo
 echo "==> uninitialized player-loop probe (separate process)"
 dotnet run -c Release --project "$HOST_PROJECT" -- uninit
@@ -63,7 +74,18 @@ done
 
 echo
 echo "==> host tests with NEXTTASK_TESTING defined (deterministic publish-ordering seam)"
-dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TESTING
+SEAM_LOG="$WORK/nexttask-testing.log"
+dotnet run -c Release --project "$HOST_PROJECT" -p:DefineConstants=NEXTTASK_TESTING | tee "$SEAM_LOG"
+
+# Same trap as the tracking pass: if the define silently did not take effect, the seam tests are not
+# compiled at all and this pass prints ALL TESTS PASSED while proving nothing about the race.
+for marker in "PASS  ToCoroutine: a stalled stop lets the continuation take its fault back" \
+              "PASS  ToCoroutine: a throwing hook is counted, not silently ignored"; do
+  if ! grep -q "$marker" "$SEAM_LOG"; then
+    echo "FAIL  the NEXTTASK_TESTING pass did not compile the race seam in (missing: $marker)" >&2
+    exit 1
+  fi
+done
 
 if [[ "${1:-}" == "il2cpp" || "${1:-}" == "full" ]]; then
   echo
