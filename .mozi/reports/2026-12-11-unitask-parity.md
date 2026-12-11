@@ -89,6 +89,13 @@
 - `./scripts/verify.sh full`：宿主 + uninit/looprepair/raceuninit 探针 + tracking 趟（含正向对照）+ `NEXTTASK_TESTING` + `ENABLE_IL2CPP` 两趟，`ALL TESTS PASSED`。
 - `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 4 例、销毁 token 的未激活路径）。
 - `./scripts/bench.sh`：`verified=True`，零分配预算未回归。
-- `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit。
+- `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit + 3 个审查修复 commit（`b98b733`、`c49b6a2`、`d8b6028`）。
+
+审查轮修复（`b98b733`/`c49b6a2`/`d8b6028`，均有独立 B/C 复核）：
+
+- 五处 `Create` 与 `Yield`/`NextFrame`/`Delay`/`DelayFrame`/协程/`AsyncOperation` 的 `Rent()` 在 `PlayerLoopHelper.AddAction` 抛错时回滚，`uninit` 探针断言 tracker 与池都复原。
+- `WaitUntilCanceled(None)` 路由到 `Never`，不再每帧空转。
+- `ToCoroutine` 在 `StopCoroutine` 之后到达的故障发布到 `UnobservedTaskException`，不再静默丢弃；文档不再建议对已注册续体的实例调用 `Forget`。
+- `TimeoutController.Dispose` 在 `Cancel()` 抛错时仍释放；`AwakeMonitor.Release` 幂等。
 
 已知缺口（`推断`）：`ToCoroutine` 提前 `StopCoroutine` 不取消任务，文档已写明；IL2CPP/真机仍未验证（沿用 `docs/COMPATIBILITY.md`）。
