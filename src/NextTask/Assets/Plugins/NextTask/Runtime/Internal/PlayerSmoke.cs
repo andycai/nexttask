@@ -53,7 +53,7 @@ namespace Next.Tasks
 
                 if (winner != 0)
                 {
-                    Debug.LogError($"{Tag} FAIL watchdog: checks did not finish within {WatchdogSeconds}s");
+                    Debug.LogError($"{Tag} SUMMARY watchdog: checks did not finish within {WatchdogSeconds}s");
                     Quit(1);
                     return;
                 }
@@ -65,13 +65,13 @@ namespace Next.Tasks
                 }
                 else
                 {
-                    Debug.LogError($"{Tag} FAIL ({failed} of {passed + failed} checks failed)");
+                    Debug.LogError($"{Tag} SUMMARY ({failed} of {passed + failed} checks failed)");
                     Quit(1);
                 }
             }
             catch (Exception ex)
             {
-                Debug.LogError($"{Tag} FAIL exception: {ex}");
+                Debug.LogError($"{Tag} SUMMARY exception: {ex}");
                 Quit(1);
             }
         }
@@ -116,10 +116,10 @@ namespace Next.Tasks
                 // fires once every many frames. The properties worth asserting are that the fixed runner
                 // delivers the continuation at all (a missing injection would hang until the watchdog)
                 // and that it runs inside the fixed timestep phase, not in Update.
-                var resumed = false;
+                // Reaching the next line at all is the "it resumed" evidence; a missing runner would hang
+                // until the watchdog. The assertion below is the part a frame count could not provide.
                 await NextTask.Yield(PlayerLoopTiming.FixedUpdate);
-                resumed = true;
-                Check("Yield(FixedUpdate) resumes inside the fixed timestep", resumed && Time.inFixedTimeStep);
+                Check("Yield(FixedUpdate) resumes inside the fixed timestep", Time.inFixedTimeStep);
             }
 
             // Timeout as data: both branches, and the abandoned inner task must not fault the gate.

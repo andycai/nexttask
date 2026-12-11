@@ -38,8 +38,8 @@ fi
 # tracked settings first and put them back afterwards, so running the gate never dirties the tree.
 SETTINGS_BACKUP="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-settings.XXXXXX")"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-il2cpp.XXXXXX")"
-# Presence of this file proves the copy completed; the trap refuses to restore from a partial one.
-BACKUP_MARKER="$SETTINGS_BACKUP/ProjectSettings/ProjectVersion.txt"
+# Written only after the copy returns; the trap refuses to restore from a partial snapshot.
+BACKUP_MARKER="$SETTINGS_BACKUP/.complete"
 UNITY_PID=""
 trap - EXIT
 
@@ -63,6 +63,7 @@ restore() {
 }
 
 cp -R "$PROJECT/ProjectSettings" "$SETTINGS_BACKUP/ProjectSettings"
+: > "$BACKUP_MARKER"
 trap restore EXIT
 
 echo "==> macOS IL2CPP Player build (PlayerBuildGate.BuildMacOSIL2CPP)"
@@ -95,10 +96,19 @@ if [[ -f "$APP/Contents/Info.plist" ]]; then
   [[ -n "$exe_name" ]] && binary="$APP/Contents/MacOS/$exe_name"
 fi
 if [[ ! -x "$binary" ]]; then
-  binary="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -1)"
+  binary="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 -print -quit)"
 fi
 if [[ -z "$binary" || ! -x "$binary" ]]; then
   echo "no Player binary found under $APP/Contents/MacOS" >&2
+  exit 1
+fi
+
+# The bundle is universal; assert the host-arch slice exists so "runs on arm64" is checked, not assumed.
+host_arch="$(uname -m)"
+binary_arch="$(/usr/bin/file -b "$binary")"
+echo "player arch: host=$host_arch binary=$binary_arch"
+if [[ "$host_arch" == "arm64" ]] && ! grep -q "arm64" <<< "$binary_arch"; then
+  echo "IL2CPP smoke FAILED: host is arm64 but $binary has no arm64 slice" >&2
   exit 1
 fi
 
@@ -135,9 +145,10 @@ if [[ $player_status -ne 0 ]]; then
 fi
 
 pass_count=$(grep -c "PLAYER SMOKE PASS" "$player_log" || true)
-fail_count=$(grep -c "PLAYER SMOKE FAIL" "$player_log" || true)
+# Trailing space: only individual checks count; the summary line says "SUMMARY", not "FAIL".
+fail_count=$(grep -c "PLAYER SMOKE FAIL " "$player_log" || true)
 echo "player checks: pass=$pass_count fail=$fail_count expected=$EXPECTED_CHECKS"
-grep "PLAYER SMOKE \(PASS\|FAIL\|INFO\|OK\)" "$player_log" || true
+grep "PLAYER SMOKE \(PASS\|FAIL\|INFO\|OK\|SUMMARY\)" "$player_log" || true
 
 if ! grep -q "PLAYER SMOKE INFO backend IL2CPP" "$player_log"; then
   # A Mono Player would run every check and still prove nothing about the AOT backend.
