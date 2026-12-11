@@ -65,7 +65,8 @@
 ## 未知
 
 - 真机 Mono/IL2CPP/WebGL 行为：沿用 `docs/COMPATIBILITY.md` 的待验证状态。
-- 与 UniTask 同 workload 的耗时与分配对比：未跑。
+- ~~与 UniTask 同 workload 的耗时与分配对比：未跑。~~ 2026-12-11 已跑（见「追加：C/D」）：
+  耗时 1.4–1.8×，分配在 200k 并发下 NextTask 约 125 B/task、UniTask 稳态 0 B/task（池上限所致）。
 
 状态：全部已执行并交付（见「执行记录」与「收尾验证」）。
 
@@ -109,4 +110,42 @@
 - `ToCoroutine` 提前 `StopCoroutine` 不取消任务（文档已写明）；IL2CPP/真机未验证（沿用 `docs/COMPATIBILITY.md`）。
   - 2026-12-11 后续：新增 `scripts/il2cpp-smoke.sh` + `PlayerSmoke`，macOS arm64 IL2CPP Player 实跑 12/12（提交 `d6174e9`，`dbe4114` 复审收紧）。这条缺口收窄为「macOS Player 之外的真机未验证」。第二/三轮复审（`0d14339`、`5bd3387`、`30bda93`）后，`30bda93` 上独立角色复跑仍 exit=0、12/12，`verify.sh full` 5× `ALL TESTS PASSED`，运行前后工作树干净；断言边界（GC/延迟归还无独立断言）已写进 COMPATIBILITY；见 [`docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md`](docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md)。
 - `ToCoroutine` 停止与故障竞争的窗口已用 CAS 收口，但该时序没有测试能稳定钉住，证据是审查推演 + 代码结构（`推断`）。
+  - 2026-12-11 后续：`NextTaskCoroutineSeam`（`NEXTTASK_TESTING`）+ `Tests.CoroutineRace.cs` 把三个窗口变成确定性用例，17 条断言全过，负向对照 2 条变红（提交 `a06532f`，`实测`）。这条缺口关闭。
 - #1 的 fake-null 监视依赖每帧一次 `== null`；该钩子只在 `awakeCalled == false` 的路径安装（`CancellationTokenExtensions.cs` 的 `if (!awakeCalled && !monitorStarted)` 门控，`推断`），因而“从未激活就取 token”的对象才多这一项开销。
+## 追加：C/D（2026-12-11，main）
+
+用户指令（`m03604`）：先合并回 main、清理分支、发布 0.3.0（E），然后在 main 上把 `ToCoroutine`
+停止/故障竞争变可测（C）并做性能 parity bench（D），做完停下再讨论 Mono/x86_64（A）与文档口径（B）。
+
+### C：`ToCoroutine` 停止/故障竞争可测
+
+- 运行时只在 `NEXTTASK_TESTING` 下新增接缝 `NextTaskCoroutineSeam`（`BeforeClaim` / `AfterClaim` /
+  `BeforeDelivery`，`Runtime/NextTask.Coroutine.cs`）；交付条件本身是原有逻辑，只是提成具名局部变量，
+  发布版行为不变（`实测`：`verify.sh full` 的普通编译与 `NEXTTASK_TESTING` 编译都过）。
+- 新用例 `src/NextTask.NetCoreTests/Tests.CoroutineRace.cs`：基线重抛、停止落在 claim 前/后/交付判定后、
+  完成后未恢复即停止、取消不发布、抛异常的 hook、双 Dispose，共 17 条断言（`实测`）。
+- 负向对照：删掉 claim 前分支的取回发布 → 2 条断言变红，随后还原（`实测`）。
+- 提交 `a06532f`；`./scripts/ci.sh` 全绿（5× `ALL TESTS PASSED`、server 53/57 checks）。
+
+### D：整条链 100 万 task 的 parity
+
+宿主（`Bench.cs` 新增行，`./scripts/bench.sh` 可复跑）——1M 个任务同时挂起、各 `await DelayFrame(1)`：
+4 轮后 `verified=True`，中位 1551.2 ns/task（min 1085.3，max 2254.6，spread 75%），最差 216.80 B/task
+（宿主 `GC.GetAllocatedBytesForCurrentThread`，`实测`）。
+
+Unity 真 loop 内、与真 UniTask 同场对比（`./scripts/parity-bench.sh`，200k/轮 ×7 轮 + 预热 = 每库 1.4M
+个任务；两库交替先后；UniTask 以 `Packages/com.cysharp.unitask` 临时嵌入，跑完由 trap 删除）：
+
+| 轮次 | NextTask CPU ms/200k | UniTask CPU ms/200k | NextTask B/task | UniTask B/task |
+| --- | --- | --- | --- | --- |
+| 首跑（load 57–84） | 中位 909.0 | 中位 664.9 | 中位 313.0 | 中位 52.0 |
+| 复跑（load 31–68） | 中位 1441.5 | 中位 809.2 | 后 4 轮 124–163 | 后 4 轮 0–2.7 |
+
+- 耗时：两次运行的 CPU 中位比 1.37× 与 1.78×，均 <2×（`实测`，机器 load 均值 31–84，wall clock 不可用，
+  表里只比 CPU 列）。
+- 分配：NextTask 稳态约 125 B/task，UniTask 稳态 0 B/task——**不满足「分配同量级」的严格读法**（`实测`）。
+  原因是保留上限：`TaskPool.MaxPoolSize = 65536`（`NextTaskSource.cs:874`），200k 并发里约 134k 个
+  source 每轮重新分配；UniTask 的池在几轮后饱和，故为 0。把上限提到 ≥并发数即可归零，代价是常驻内存
+  （`推断`，未改）。
+- 限制：`GC.GetTotalMemory(false)` 差分只统计「分配后尚未回收」，批内若发生 GC 会偏低；所以分配列读方向，
+  不读绝对值。宿主 1M 行用的是精确的 `GetAllocatedBytesForCurrentThread`（`实测`）。

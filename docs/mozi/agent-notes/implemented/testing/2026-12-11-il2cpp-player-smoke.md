@@ -51,6 +51,9 @@ Mach-O universal（`file` 显示 x86_64 + arm64），本机 `uname -m` 为 arm64
 `fail_count` 只数单项失败、主机 arm64 时断言二进制有 arm64 切片、`find -print -quit`（pipefail 下不再
 SIGPIPE）、快照改用 `.complete` 哨兵、删掉死变量 `resumed`。
 
+第三轮独立复审（`0d14339` + `5bd3387` + `30bda93`）在 `30bda93` 上再跑一遍：exit=0、12/12、
+`verify.sh full` 5× `ALL TESTS PASSED`，运行前后 `git status` 干净（`实测`）。
+
 注意断言边界：GC 与延迟归还没有独立断言（`TaskTracker` 的断言在 Player 构建里被编掉），
 「它们真的执行了」只有「12/12 + 200 次池化 await 通过」的间接证据，`docs/COMPATIBILITY.md` 按此措辞。
 
@@ -60,5 +63,7 @@ SIGPIPE）、快照改用 `.complete` 哨兵、删掉死变量 `resumed`。
   （IL2CPP 缓存命中时更短），所以不进默认 verify 序列，靠复审与发布前检查触发。
 - 已验证的是 **macOS arm64 IL2CPP Player**（universal 产物，本机 arm64 切片）。iOS/Android/WebGL Player、ARM64 真机、HybridCLR 仍未验证，
   `docs/COMPATIBILITY.md` 的平台矩阵按此分栏，不得把「macOS Player 通过」写成「IL2CPP 已验证」。
+- `ToCoroutine` 的停止/故障竞争另有确定性接缝 `NextTaskCoroutineSeam`（只在 `NEXTTASK_TESTING` 下编译，
+  `Tests.CoroutineRace.cs` 三个窗口逐个走到）；它不进 Player 构建，所以与 smoke 是两条证据。
 - 12 项检查是 smoke 不是穷举：它钉住的是「启动、帧/时间等待、超时两分支、协程桥、取消、池化复用、
   `AsTask` 映射」这条主路径在新后端上仍然成立。

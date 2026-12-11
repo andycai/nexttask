@@ -293,6 +293,14 @@ static class Bench
         for (int i = 0; i < count; i++) await NextTask.DelayFrame(1);
     }
 
+    // One task per element of the batch: the whole chain (builder state machine, promise, pool,
+    // runner resume) is entered once per task instead of once per loop iteration.
+    static async NextTaskVoid DelayFrameChainAsync(int[] done)
+    {
+        await NextTask.DelayFrame(1);
+        done[0]++;
+    }
+
     static async NextTaskVoid NextFrameLoopAsync(int count)
     {
         for (int i = 0; i < count; i++) await NextTask.NextFrame();
@@ -456,6 +464,22 @@ static class Bench
             {
                 DelayFrameLoopAsync(count).Forget();
                 HostLoop.Pump(count * 2 + 8);
+            });
+        }
+
+        // The report's target N, measured instead of assumed: 1M tasks alive at the same time, each
+        // awaiting one frame. This is not a zero-allocation row and does not budget as one: the
+        // instance pool has a retention cap, so most of 1M simultaneously-pending tasks allocate.
+        // Read ns/task, B/task and the spread, not "is it zero".
+        {
+            int count = 1_000_000;
+            var done = new int[1];
+            Measure("whole chain: 1M concurrent DelayFrame(1)+await", count, () =>
+            {
+                done[0] = 0;
+                for (int i = 0; i < count; i++) DelayFrameChainAsync(done).Forget();
+                HostLoop.Pump(4);
+                yieldSink = done[0] == count;
             });
         }
 
