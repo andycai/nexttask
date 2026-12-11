@@ -11,14 +11,14 @@
 | Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 32 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP（宿主条件编译） | ✅ 条件编译 | ✅ 宿主运行时 | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **已实测**（宿主，非 Player） |
-| macOS IL2CPP Player（本机） | ✅ | ✅ | `./scripts/il2cpp-smoke.sh` → 构建并实跑 Player，12/12 smoke 通过，日志 `backend IL2CPP` | **已实测**（x86_64 可执行文件在本机运行；非 ARM64 真机） |
+| macOS IL2CPP Player（本机 arm64） | ✅ | ✅ | `./scripts/il2cpp-smoke.sh` → 构建并实跑 Player，12/12 smoke 通过，日志 `backend IL2CPP` | **已实测**（Mach-O universal：x86_64 + arm64；本机 `uname -m` = arm64，跑的是 arm64 切片） |
 | WebGL IL2CPP | ⬜ | ⬜ | `./scripts/unity-build.sh WebGL`（Managed Stripping High） | **构建门已接入**；本机缺 WebGL 模块，未跑通 |
-| IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
+| IL2CPP ARM64（iOS/Android 真机） | ⬜ | ⬜ | 需真机 | 待验证（macOS arm64 Player 已实跑，见上一行） |
 | HybridCLR 热更 | ⬜ | ⬜ | 需热更工程 | 待验证 |
 
 「宿主条件编译」与「macOS IL2CPP Player」的区别：前者只证明 `ENABLE_IL2CPP` 宏开启时
 `AsyncNextTaskMethodBuilder` 的延迟归还路径能编译、且宿主运行时的行为与默认分支一致。后者把同一份
-runtime 打进 IL2CPP Player 实跑——AOT 泛型实例化、Boehm GC 与 `ENABLE_IL2CPP` 分支都真的执行了，
+runtime 打进 IL2CPP Player 实跑（本机为 arm64）——AOT 泛型实例化、Boehm GC 与 `ENABLE_IL2CPP` 分支都真的执行了，
 日志里由 `#if ENABLE_IL2CPP` 打出的 `backend IL2CPP` 标记确认没有跑错后端。仍未覆盖：iOS/Android/
 WebGL Player、ARM64 真机、HybridCLR 热更。PlayerBuildGate 刻意用 `ManagedStrippingLevel.Low`，
 所以裁剪风险仍属 WebGL 那道门（High stripping）。

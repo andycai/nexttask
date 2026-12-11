@@ -6,16 +6,18 @@
 # This is the only gate that exercises the plugin on the AOT backend: the host suite and the Unity
 # EditMode/PlayMode tests all run on Mono. The Player starts PlayerSmoke (compiled in only through
 # extraScriptingDefines = NEXTTASK_PLAYER_SMOKE), prints one `PLAYER SMOKE PASS <name>` line per
-# check, then `PLAYER SMOKE OK` and exits 0 — or prints `PLAYER SMOKE FAIL` and exits 1.
+# check plus a `PLAYER SMOKE INFO backend IL2CPP` marker, then `PLAYER SMOKE OK` and exits 0 — or
+# prints `PLAYER SMOKE FAIL` and exits 1.
 #
 # What this does NOT prove: iOS/Android/WebGL, Mono Player, or that stripping keeps the plugin alive
 # (the smoke build uses Managed Stripping Level Low on purpose; WebGL's High is a separate gate).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+REPO="$PWD"
 
 UNITY="${UNITY:-/Applications/Unity/Unity.app/Contents/MacOS/Unity}"
-PROJECT="$PWD/src/NextTask"
+PROJECT="$REPO/src/NextTask"
 APP="$PROJECT/Builds/macOS/NextTask.app"
 EXPECTED_CHECKS=12
 PLAYER_TIMEOUT="${PLAYER_TIMEOUT:-180}"
@@ -26,37 +28,70 @@ if [[ ! -x "$UNITY" ]]; then
   exit 1
 fi
 
+# The 12/12 count is only meaningful for a commit; a dirty tree also means the restore step below would
+# overwrite uncommitted ProjectSettings edits.
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "WARNING: working tree is dirty — 12/12 describes this tree, not a commit." >&2
+fi
+
 # Switching the active build target and the scripting backend rewrites ProjectSettings. Snapshot the
 # tracked settings first and put them back afterwards, so running the gate never dirties the tree.
 SETTINGS_BACKUP="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-settings.XXXXXX")"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-il2cpp.XXXXXX")"
-restore_settings() {
-  if [[ -d "$SETTINGS_BACKUP/ProjectSettings" ]]; then
+# Presence of this file proves the copy completed; the trap refuses to restore from a partial one.
+BACKUP_MARKER="$SETTINGS_BACKUP/ProjectSettings/ProjectVersion.txt"
+UNITY_PID=""
+trap - EXIT
+
+restore() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$UNITY_PID" ]] && kill -0 "$UNITY_PID" 2>/dev/null; then
+    kill "$UNITY_PID" 2>/dev/null || true
+    wait "$UNITY_PID" 2>/dev/null || true
+  fi
+  if [[ -f "$BACKUP_MARKER" ]]; then
     rm -rf "$PROJECT/ProjectSettings"
     cp -R "$SETTINGS_BACKUP/ProjectSettings" "$PROJECT/ProjectSettings"
+    rm -rf "$SETTINGS_BACKUP"
+    [[ $status -eq 0 ]] || echo "ProjectSettings restored from the run-start snapshot." >&2
+  else
+    echo "restore SKIPPED: the ProjectSettings snapshot is incomplete; inspect $SETTINGS_BACKUP" >&2
   fi
-  rm -rf "$SETTINGS_BACKUP" "$WORK"
+  rm -rf "$WORK"
+  exit "$status"
 }
-trap restore_settings EXIT
+
 cp -R "$PROJECT/ProjectSettings" "$SETTINGS_BACKUP/ProjectSettings"
+trap restore EXIT
 
 echo "==> macOS IL2CPP Player build (PlayerBuildGate.BuildMacOSIL2CPP)"
 build_log="$WORK/build.log"
-if ! "$UNITY" -batchmode -nographics -quit \
+set +e
+"$UNITY" -batchmode -nographics -quit \
   -projectPath "$PROJECT" \
   -executeMethod Next.Tasks.Editor.PlayerBuildGate.BuildMacOSIL2CPP \
-  -logFile "$build_log"; then
+  -logFile "$build_log" &
+UNITY_PID=$!
+wait "$UNITY_PID"
+build_status=$?
+UNITY_PID=""
+set -e
+if [[ $build_status -ne 0 ]]; then
   echo "macOS IL2CPP Player build failed. Recent diagnostics:" >&2
   grep -E 'error CS|error IL2CPP|Exception:|Build failed' "$build_log" | tail -20 >&2 || true
   echo "full log: $build_log" >&2
-  cp "$build_log" "${TMPDIR:-/tmp}/nexttask-il2cpp-build.log" || true
+  cp "$build_log" "${TMPDIR:-/tmp}/nexttask-il2cpp-build.log" 2>/dev/null || true
+  echo "copy kept at: ${TMPDIR:-/tmp}/nexttask-il2cpp-build.log" >&2
   exit 1
 fi
-grep -F "Player gate built" "$build_log" | tail -1
+grep -F "Player gate built" "$build_log" | tail -1 || echo "WARNING: build marker 'Player gate built' missing from $build_log" >&2
 
-binary="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -1)"
-if [[ -z "$binary" ]]; then
-  echo "no Player binary found under $APP/Contents/MacOS" >&2
+# The executable is named after the .app bundle (UnityProject), not hardcoded: a renamed bundle would
+# otherwise make this gate fail with "no binary found" instead of running.
+binary="$APP/Contents/MacOS/$(basename "$APP" .app)"
+if [[ ! -x "$binary" ]]; then
+  echo "no Player binary at $binary" >&2
   exit 1
 fi
 
@@ -72,15 +107,23 @@ while kill -0 "$player_pid" 2>/dev/null; do
   if (( elapsed >= PLAYER_TIMEOUT )); then
     echo "Player did not exit within ${PLAYER_TIMEOUT}s; killing it. Log tail:" >&2
     kill -9 "$player_pid" 2>/dev/null || true
+    wait "$player_pid" 2>/dev/null || true
     tail -20 "$player_log" >&2 || true
+    cp "$player_log" "${TMPDIR:-/tmp}/nexttask-il2cpp-player.log" 2>/dev/null || true
     exit 1
   fi
   sleep 1
   elapsed=$((elapsed + 1))
 done
-if ! wait "$player_pid"; then
+set +e
+wait "$player_pid"
+player_status=$?
+set -e
+if [[ $player_status -ne 0 ]]; then
   echo "Player exited non-zero. Log tail:" >&2
   tail -40 "$player_log" >&2 || true
+  cp "$player_log" "${TMPDIR:-/tmp}/nexttask-il2cpp-player.log" 2>/dev/null || true
+  echo "copy kept at: ${TMPDIR:-/tmp}/nexttask-il2cpp-player.log" >&2
   exit 1
 fi
 
@@ -89,6 +132,11 @@ fail_count=$(grep -c "PLAYER SMOKE FAIL" "$player_log" || true)
 echo "player checks: pass=$pass_count fail=$fail_count expected=$EXPECTED_CHECKS"
 grep "PLAYER SMOKE \(PASS\|FAIL\|INFO\|OK\)" "$player_log" || true
 
+if ! grep -q "PLAYER SMOKE INFO backend IL2CPP" "$player_log"; then
+  # A Mono Player would run every check and still prove nothing about the AOT backend.
+  echo "IL2CPP smoke FAILED: the Player log does not report 'backend IL2CPP'" >&2
+  exit 1
+fi
 if (( fail_count != 0 )); then
   echo "IL2CPP smoke FAILED: $fail_count check(s) failed" >&2
   exit 1

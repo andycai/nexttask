@@ -112,11 +112,14 @@ namespace Next.Tasks
             }
 
             {
-                var fixedTicks = 0;
-                var before = Time.frameCount;
+                // No frame-count bound: a headless Player runs far above 60 fps, so the fixed timestep
+                // fires once every many frames. The properties worth asserting are that the fixed runner
+                // delivers the continuation at all (a missing injection would hang until the watchdog)
+                // and that it runs inside the fixed timestep phase, not in Update.
+                var resumed = false;
                 await NextTask.Yield(PlayerLoopTiming.FixedUpdate);
-                fixedTicks = Time.frameCount - before;
-                Check("Yield(FixedUpdate) resumes", fixedTicks >= 0);
+                resumed = true;
+                Check("Yield(FixedUpdate) resumes inside the fixed timestep", resumed && Time.inFixedTimeStep);
             }
 
             // Timeout as data: both branches, and the abandoned inner task must not fault the gate.
@@ -124,7 +127,9 @@ namespace Next.Tasks
                 var fast = await NextTask.FromResult(42).TimeoutWithoutException(TimeSpan.FromSeconds(10));
                 Check("TimeoutWithoutException completes with IsTimeout == false", !fast.IsTimeout && fast.Result == 42);
 
-                var slow = await NextTask.WhenAny(NextTask.DelayFrame(600)).TimeoutWithoutException(TimeSpan.FromSeconds(0.05));
+                // Never(), not a long frame count: at headless frame rates a fixed number of frames can
+                // finish well inside the 0.05s deadline, which would turn a correct library red.
+                var slow = await NextTask.WhenAny(NextTask.Never()).TimeoutWithoutException(TimeSpan.FromSeconds(0.05));
                 Check("TimeoutWithoutException reports IsTimeout == true", slow.IsTimeout && slow.Result == 0);
             }
 
@@ -173,7 +178,9 @@ namespace Next.Tasks
                 Check("destroy token of a never-activated object is canceled", token.IsCancellationRequested);
             }
 
-            // Pool reuse over many iterations: a leak or a stale field shows up as a fault or a hang.
+            // Pool reuse over many iterations. Only "does not fault and does not deadlock" is asserted:
+            // TaskTracker's assertions compile only under UNITY_EDITOR / NEXTTASK_TASK_TRACKING, and this
+            // build defines neither, so a leak would not be caught here.
             {
                 var completed = 0;
                 for (var i = 0; i < 200; i++)

@@ -4,7 +4,7 @@
 
 ### Added
 
-- `scripts/il2cpp-smoke.sh`: builds a macOS IL2CPP Player and **runs** it. `PlayerSmoke` (compiled in
+- `scripts/il2cpp-smoke.sh`: builds a macOS IL2CPP Player (arm64 slice on an arm64 host) and **runs** it. `PlayerSmoke` (compiled in
   only through `extraScriptingDefines = NEXTTASK_PLAYER_SMOKE`) drives twelve checks on the real
   PlayerLoop — frame/time delays, `TimeoutWithoutException` both branches, `ToCoroutine`, `CancelAfterSlim`,
   `Never`, the never-activated destroy token, 200 pooled awaits and `AsTask` mapping — then quits with

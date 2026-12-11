@@ -78,7 +78,7 @@
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） | `host` — pending `GetResult` 回归 |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 | `host` — 完成未 await 的 `Status` 用例 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） | `./scripts/verify.sh il2cpp`（含 `ENABLE_IL2CPP+NEXTTASK_TASK_TRACKING` 趟、`il2cppdefer` 探针） |
-| macOS IL2CPP Player 实跑（AOT + Boehm GC + 延迟归还分支） | ✅ 12 项 smoke 全过，日志自带 `backend IL2CPP`（`#if ENABLE_IL2CPP` 输出的标记） | `./scripts/il2cpp-smoke.sh`（构建 + 启动 Player + grep 判定） |
+| macOS arm64 IL2CPP Player 实跑（AOT + Boehm GC + 延迟归还分支） | ✅ 12 项 smoke 全过，日志自带 `backend IL2CPP`（`#if ENABLE_IL2CPP` 输出的标记）；产物为 x86_64+arm64 universal，本机执行 arm64 切片 | `./scripts/il2cpp-smoke.sh`（构建 + 启动 Player + grep 判定，含 backend/计数/OK 三重判定） |
 | 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 32/32（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 32/32 |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` | `unity` — PlayMode 协程逐帧差分 |
 | 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 | `unity` — PlayMode 真实 `Resources.LoadAsync` |

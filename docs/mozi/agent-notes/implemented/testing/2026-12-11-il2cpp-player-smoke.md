@@ -11,7 +11,7 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
 
 ## 决策
 
-1. **用 `extraScriptingDefines`，不加快照 define。** `PlayerBuildOptions.extraScriptingDefines =
+1. **用 `extraScriptingDefines`，不加快照 define。** `BuildPlayerOptions.extraScriptingDefines =
    { "NEXTTASK_PLAYER_SMOKE" }` 只作用于这一次构建；`PlayerSmoke.cs` 整文件包在该宏里，靠
    `[RuntimeInitializeOnLoadMethod(AfterSceneLoad)]` 自启动。`PlayerBuildGate` 因此不需要在编译期
    引用 smoke 类型，`ProjectSettings.asset` 也不会被永久污染（脚本额外快照/还原 `ProjectSettings/`，
@@ -27,7 +27,7 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
 5. **等待按真实时钟。** headless Player 帧率远高于 60 fps，`DelayFrame(60)` 可能早于 0.05s 的真实期限
    跑完。凡是等真实期限的检查按 `Time.realtimeSinceStartupAsDouble` 轮询，帧数只用于帧序断言。
 
-## 放弃了什么
+## 曾考虑的替代方案
 
 - **常驻 smoke define + 专用场景**：需要在 `ProjectSettings` 里长期维护一个开关和一份场景资产，
   而 `extraScriptingDefines` 每次构建自带，零残留。
@@ -40,13 +40,16 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
 
 `./scripts/il2cpp-smoke.sh`（实测，2026-12-11）：构建 `Builds/macOS/NextTask.app`（IL2CPP，Low
 stripping），`-batchmode -nographics` 启动，12/12 PASS，日志含 `PLAYER SMOKE INFO backend IL2CPP`
-（由 `#if ENABLE_IL2CPP` 输出）与 `PLAYER SMOKE OK (12 checks)`，脚本 exit=0。提交 `d6174e9`。
+（由 `#if ENABLE_IL2CPP` 输出）与 `PLAYER SMOKE OK (12 checks)`，脚本 exit=0。产物是 Mach-O
+universal（`file` 显示 x86_64 + arm64），本机 `uname -m` 为 arm64，因此实跑的是 **arm64 IL2CPP
+Player**。提交 `d6174e9`；脚本的判定在 `65bdf1b..f37eef1` 复审后收紧（backend 标记、脏树警告、
+还原快照完整性、失败日志留存）。
 
 ## 后果
 
 - 改了 runtime 行为后，除 `verify.sh` / `unity-tests.sh` 外应补跑 `il2cpp-smoke.sh`；一次约 10 分钟
   （IL2CPP 缓存命中时更短），所以不进默认 verify 序列，靠复审与发布前检查触发。
-- 已验证的是 **macOS x86_64 IL2CPP Player**。iOS/Android/WebGL Player、ARM64 真机、HybridCLR 仍未验证，
+- 已验证的是 **macOS arm64 IL2CPP Player**（universal 产物，本机 arm64 切片）。iOS/Android/WebGL Player、ARM64 真机、HybridCLR 仍未验证，
   `docs/COMPATIBILITY.md` 的平台矩阵按此分栏，不得把「macOS Player 通过」写成「IL2CPP 已验证」。
 - 12 项检查是 smoke 不是穷举：它钉住的是「启动、帧/时间等待、超时两分支、协程桥、取消、池化复用、
   `AsTask` 映射」这条主路径在新后端上仍然成立。
