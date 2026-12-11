@@ -108,4 +108,4 @@
 
 - `ToCoroutine` 提前 `StopCoroutine` 不取消任务（文档已写明）；IL2CPP/真机未验证（沿用 `docs/COMPATIBILITY.md`）。
 - `ToCoroutine` 停止与故障竞争的窗口已用 CAS 收口，但该时序没有测试能稳定钉住，证据是审查推演 + 代码结构（`推断`）。
-- #1 的 fake-null 监视依赖每帧一次 `== null`，只在“从未激活就取 token”的对象上多这一项开销（实测只出现在该路径）。
+- #1 的 fake-null 监视依赖每帧一次 `== null`；该钩子只在 `awakeCalled == false` 的路径安装（`CancellationTokenExtensions.cs` 的 `if (!awakeCalled && !monitorStarted)` 门控，`推断`），因而“从未激活就取 token”的对象才多这一项开销。
