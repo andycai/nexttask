@@ -69,3 +69,26 @@
 用户确认「按全部执行做」：执行 #1–#7 全部七项，含可选组的 `CancelAfterSlim`、`TimeoutController`、`Never`、`Forget(Action<Exception>)`、`ToCoroutine`。
 
 执行顺序：#1 → #3 → #4 → #5 → #6（含 #2）→ #7。每片一个 commit，逐片通过 `scripts/verify.sh`；收尾跑 `scripts/unity-tests.sh` 与 `bench.sh`，并派独立验收（B）与冷眼审查（C）。
+
+## 执行记录（2026-12-11，worktree `unitask-parity`）
+
+七项全部执行；每片一个 commit，逐片 `./scripts/verify.sh` 通过。证据等级：`实测`。
+
+| 项 | commit | 交付 |
+| --- | --- | --- |
+| #1 未激活对象的销毁 token | `b807448` | `GameObjectDestroyCanceller` 记 `awakeCalled`，未 Awake 时挂 `AwakeMonitor` player-loop 项；宿主 stub + PlayMode 用例 |
+| #3 `CancelAfterSlim` / `TimeoutController` | `0d1a0bb` | 池化 `LoopTimer`，`CancelAfterSlimHandle`（struct），三种 `DelayType`；宿主用例覆盖到期/Dispose/时钟 |
+| #4 `NextTask.AsTask` | `329edaa` | 成功/异常/取消三映射，源消费一次；文档注明每次一个 TCS |
+| #5 `TimeoutWithoutException` | `d1defb9` | `RacePromise` 第四种配置；返回 `Succeeded` 的 `(IsTimeout, T)` / `bool` |
+| #6 `WaitWhile` / `WaitUntilCanceled` / `WaitUntilValueChanged`（含 #2 文档纠偏） | `5769f5e` | `WaitWhile` 复用取反标志；两个新 promise；README/ MIGRATION 与实现一致 |
+| #7 `Never` / `Forget(Action<Exception>)` / `ToCoroutine()` | `6199708` | `NeverPromise`；`ForgetState` 增加 handler 路由；`NextTask.Coroutine.cs` + PlayMode `InteropTests` |
+| 文档一致性（#2/#3/#4/#7） | `98e4c0d` | README / USAGE / MIGRATION / CHANGELOG 同步；PlayMode 计数 31/31 |
+
+收尾验证（全部 `实测`，exit=0）：
+
+- `./scripts/verify.sh full`：宿主 + uninit/looprepair/raceuninit 探针 + tracking 趟（含正向对照）+ `NEXTTASK_TESTING` + `ENABLE_IL2CPP` 两趟，`ALL TESTS PASSED`。
+- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 31/31（新增 `InteropTests` 2 例、销毁 token 的未激活路径）。
+- `./scripts/bench.sh`：`verified=True`，零分配预算未回归。
+- `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit。
+
+已知缺口（`推断`）：`ToCoroutine` 提前 `StopCoroutine` 不取消任务，文档已写明；IL2CPP/真机仍未验证（沿用 `docs/COMPATIBILITY.md`）。
