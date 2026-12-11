@@ -766,6 +766,7 @@ static partial class Tests
         RunUnobservedQueueBound();
         RunPooledDelegateOwnership();
         RunThreading();
+        RunAsTask();
         RunCompletionSource();
         RunCancellationAlias();
         RunTokenWidth();

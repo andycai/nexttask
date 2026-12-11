@@ -231,4 +231,84 @@ static partial class Tests
 
         return failures;
     }
+
+    static int RunAsTask()
+    {
+        // T20. A completed task is consumed at the call and maps onto an already-completed Task.
+        {
+            var voidTask = NextTask.CompletedTask.AsTask();
+            Check(voidTask.IsCompletedSuccessfully, "AsTask: a default task maps to a completed Task");
+
+            var completed = NextTask.FromResult(42).AsTask();
+            Check(completed.IsCompletedSuccessfully, "AsTask: a completed task maps to a completed Task");
+            Check(completed.Result == 42, $"AsTask: the value survives (got {completed.Result})");
+        }
+
+        // T21. A pending task completes when the loop does; the awaited result is available.
+        {
+            var pending = NextTask.DelayFrame(3).AsTask();
+            Check(!pending.IsCompleted, "AsTask: a pending task is not completed at conversion time");
+            HostLoop.Pump(4);
+            Check(pending.Status == System.Threading.Tasks.TaskStatus.RanToCompletion,
+                $"AsTask: the player loop completes the Task (got {pending.Status})");
+        }
+        {
+            var pending = AsTaskValueFlow().AsTask();
+            HostLoop.Pump(4);
+            Check(pending.Result == 7, $"AsTask: the generic value survives (got {pending.Result})");
+        }
+
+        // T22. Faults and cancellation keep their identity: no AggregateException wrapper, and a
+        //      canceled task is Canceled rather than Faulted.
+        {
+            var faultedNow = NextTask.FromException<int>(new ApplicationException("now"))
+                .AsTask();
+            Check(faultedNow.IsFaulted, "AsTask: an already-faulted task is Faulted");
+            Check(faultedNow.Exception?.InnerException is ApplicationException,
+                $"AsTask: the fault is unwrapped (got {faultedNow.Exception?.InnerException?.GetType().Name})");
+
+            var faultedLater = AsTaskFaultFlow().AsTask();
+            HostLoop.Pump(4);
+            Check(faultedLater.IsFaulted, "AsTask: a task that faults later becomes Faulted");
+            Check(faultedLater.Exception?.InnerException is ApplicationException,
+                $"AsTask: the later fault is unwrapped (got {faultedLater.Exception?.InnerException?.GetType().Name})");
+
+            using var cts = new CancellationTokenSource();
+            var canceled = AsTaskCancelFlow(cts.Token).AsTask();
+            cts.Cancel();
+            HostLoop.Pump(3);
+            Check(canceled.IsCanceled, $"AsTask: cancellation becomes TaskStatus.Canceled (got {canceled.Status})");
+        }
+
+        // T23. The conversion is a consumption, not a second subscription: the tracker drains.
+        {
+            var pending = NextTask.DelayFrame(2).AsTask();
+            HostLoop.Pump(3);
+            CheckTrackerDrained("AsTask: the source is consumed by the conversion");
+
+            var completed = NextTask.FromResult(1).AsTask();
+            completed.Wait();
+            CheckTrackerDrained("AsTask: a completed source is consumed at the call");
+        }
+
+        return failures;
+    }
+
+    static async NextTask<int> AsTaskValueFlow()
+    {
+        await NextTask.DelayFrame(2);
+        return 7;
+    }
+
+    static async NextTask<int> AsTaskFaultFlow()
+    {
+        await NextTask.DelayFrame(2);
+        throw new ApplicationException("later");
+    }
+
+    static async NextTask<int> AsTaskCancelFlow(CancellationToken cancellationToken)
+    {
+        await NextTask.DelayFrame(10, PlayerLoopTiming.Update, cancellationToken);
+        return 1;
+    }
 }

@@ -203,6 +203,113 @@ namespace Next.Tasks
             bridge.Subscribe();
             return new NextTask<T>(source, source.Version);
         }
+
+        /// <summary>
+        /// Bridge a NextTask into a BCL Task. The returned Task is completed by the player loop, so it
+        /// resumes on the main thread. As with awaiting the NextTask directly, the source is consumed
+        /// exactly once: do not await the NextTask after calling this.
+        /// </summary>
+        public static Task AsTask(this NextTask task)
+        {
+            if (task.Status.IsCompleted()) return CompletedAsTask(task);
+
+            var completion = new TaskCompletionSource<bool>();
+            var captured = task;
+            captured.GetAwaiter().UnsafeOnCompleted(() =>
+            {
+                try
+                {
+                    captured.GetAwaiter().GetResult();
+                    completion.TrySetResult(true);
+                }
+                catch (OperationCanceledException canceled)
+                {
+                    SetCanceled(completion, canceled);
+                }
+                catch (Exception ex)
+                {
+                    completion.TrySetException(ex);
+                }
+            });
+            return completion.Task;
+        }
+
+        public static Task<T> AsTask<T>(this NextTask<T> task)
+        {
+            if (task.Status.IsCompleted()) return CompletedAsTask(task);
+
+            var completion = new TaskCompletionSource<T>();
+            var captured = task;
+            captured.GetAwaiter().UnsafeOnCompleted(() =>
+            {
+                try
+                {
+                    completion.TrySetResult(captured.GetAwaiter().GetResult());
+                }
+                catch (OperationCanceledException canceled)
+                {
+                    SetCanceled(completion, canceled);
+                }
+                catch (Exception ex)
+                {
+                    completion.TrySetException(ex);
+                }
+            });
+            return completion.Task;
+        }
+
+        static Task CompletedAsTask(NextTask task)
+        {
+            try
+            {
+                task.GetAwaiter().GetResult();
+                return Task.CompletedTask;
+            }
+            catch (OperationCanceledException canceled)
+            {
+                return CanceledTask(canceled.CancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return Task.FromException(ex);
+            }
+        }
+
+        static Task<T> CompletedAsTask<T>(NextTask<T> task)
+        {
+            try
+            {
+                return Task.FromResult(task.GetAwaiter().GetResult());
+            }
+            catch (OperationCanceledException canceled)
+            {
+                return CanceledTask<T>(canceled.CancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return Task.FromException<T>(ex);
+            }
+        }
+
+        // Task.FromCanceled rejects a token that is not actually canceled; a NextTask can be canceled
+        // with a default token, so substitute an equivalent canceled one instead of throwing here.
+        static Task CanceledTask(CancellationToken token)
+            => Task.FromCanceled(token.IsCancellationRequested ? token : new CancellationToken(canceled: true));
+
+        static Task<T> CanceledTask<T>(CancellationToken token)
+            => Task.FromCanceled<T>(token.IsCancellationRequested ? token : new CancellationToken(canceled: true));
+
+        static void SetCanceled(TaskCompletionSource<bool> completion, OperationCanceledException canceled)
+        {
+            if (canceled.CancellationToken.IsCancellationRequested) completion.TrySetCanceled(canceled.CancellationToken);
+            else completion.TrySetCanceled();
+        }
+
+        static void SetCanceled<T>(TaskCompletionSource<T> completion, OperationCanceledException canceled)
+        {
+            if (canceled.CancellationToken.IsCancellationRequested) completion.TrySetCanceled(canceled.CancellationToken);
+            else completion.TrySetCanceled();
+        }
     }
 
     // One bridge for both Task and Task<T>: the two bodies were identical line for line except for what
