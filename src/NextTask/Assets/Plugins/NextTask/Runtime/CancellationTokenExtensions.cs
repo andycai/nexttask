@@ -56,6 +56,8 @@ namespace Next.Tasks
         CancellationTokenSource cancellationTokenSource;
         CancellationToken token;
         bool destroyed;
+        internal bool awakeCalled;
+        bool monitorStarted;
 
         internal CancellationToken Token
         {
@@ -70,18 +72,107 @@ namespace Next.Tasks
                     cancellationTokenSource = new CancellationTokenSource();
                     token = cancellationTokenSource.Token;
                 }
+
+                // Unity calls Awake and OnDestroy only for objects that were active at least once.
+                // A token taken on a never-activated object would therefore wait forever: no Awake,
+                // and no OnDestroy when it is destroyed. Watch for the fake-null transition instead.
+                if (!awakeCalled && !monitorStarted)
+                {
+                    monitorStarted = true;
+                    try
+                    {
+                        AwakeMonitor.Start(this);
+                    }
+                    catch
+                    {
+                        // No player loop yet (or a manual one not initialized): keep the token usable.
+                        // The monitor is best-effort — OnDestroy still covers every activated object.
+                        monitorStarted = false;
+                    }
+                }
+
                 return token;
             }
         }
 
-        void OnDestroy()
+        void Awake()
         {
+            awakeCalled = true;
+        }
+
+        void OnDestroy() => Cancel();
+
+        internal void Cancel()
+        {
+            if (destroyed) return;
             destroyed = true;
             var cts = cancellationTokenSource ?? new CancellationTokenSource();
             cancellationTokenSource = null;
             token = cts.Token; // the token outlives its source and stays canceled
             cts.Cancel();
             cts.Dispose();
+        }
+    }
+
+    // Unity calls OnDestroy only for objects that were active at least once (Unity calls Awake first).
+    // For a token taken on a never-activated object there is no destroy callback at all — the object
+    // simply turns into a fake null. This loop item polls for that transition and cancels through the
+    // same path OnDestroy uses, so both cases produce one canceled token and one disposed source.
+    internal sealed class AwakeMonitor : IPlayerLoopItem, ITaskPoolNode<AwakeMonitor>
+    {
+        static TaskPool<AwakeMonitor> pool;
+
+        static AwakeMonitor()
+        {
+            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
+        }
+
+        AwakeMonitor nextNode;
+        public ref AwakeMonitor NextNode => ref nextNode;
+
+        GameObjectDestroyCanceller canceller;
+
+        internal static void Start(GameObjectDestroyCanceller target)
+        {
+            if (!pool.TryPop(out var monitor)) monitor = new AwakeMonitor();
+            monitor.canceller = target;
+            PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, monitor);
+        }
+
+        public bool MoveNext()
+        {
+            var target = canceller;
+
+            // A real null reference: nothing left to watch.
+            if ((object)target == null)
+            {
+                Release();
+                return false;
+            }
+
+            // Fake null: the object was destroyed without an OnDestroy callback. Cancel now, before
+            // returning the monitor to the pool (the canceller must not be reset first).
+            if (target == null)
+            {
+                Release();
+                target.Cancel();
+                return false;
+            }
+
+            // Awake ran, so OnDestroy is guaranteed when the object is destroyed.
+            if (target.awakeCalled)
+            {
+                Release();
+                return false;
+            }
+
+            return true;
+        }
+
+        void Release()
+        {
+            canceller = null;
+            pool.TryPush(this);
         }
     }
 }

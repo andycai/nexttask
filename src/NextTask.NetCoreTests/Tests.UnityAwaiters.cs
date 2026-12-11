@@ -482,6 +482,29 @@ static partial class Tests
             catch (ArgumentNullException) { componentThrew = true; }
             Check(componentThrew, "a null Component still throws ArgumentNullException");
         }
+
+        // 56. Unity never calls Awake or OnDestroy on an object that was never activated. A token taken
+        //     on such an object used to stay uncanceled forever: the destroy it waits for produces no
+        //     callback. The loop must notice the fake-null transition and cancel through the same path.
+        {
+            var go = new GameObject();
+            go.SetActive(false); // never activated: AddComponent will not call Awake
+            var token = go.GetCancellationTokenOnDestroy();
+            Check(!token.IsCancellationRequested, "a never-activated object's token starts active");
+
+            go.SimulateDestroy();
+            Check(!token.IsCancellationRequested,
+                "destroy without OnDestroy does not cancel synchronously");
+
+            HostLoop.Pump(1);
+            Check(token.IsCancellationRequested,
+                "the loop cancels the token after observing the fake null");
+
+            var task = NextTask.DelayFrame(3, PlayerLoopTiming.Update, token);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Canceled,
+                $"a task started with the monitored token is canceled (got {task.Status})");
+        }
     }
 
     // ---- bodies under test ----

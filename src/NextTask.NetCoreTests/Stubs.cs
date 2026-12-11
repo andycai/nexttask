@@ -62,10 +62,31 @@ namespace UnityEngine
     {
         readonly System.Collections.Generic.List<Component> components = new System.Collections.Generic.List<Component>();
 
+        // Unity's Awake/OnDestroy pairing: a component added to an active object is awakened at once; a
+        // component on an object that never activated is neither awakened nor told about its destroy.
+        public bool activeSelf = true;
+        bool everActivated;
+
+        public void SetActive(bool value)
+        {
+            activeSelf = value;
+            if (!value) return;
+            everActivated = true;
+            foreach (var c in components)
+            {
+                c.GetType().GetMethod("Awake", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(c, null);
+            }
+        }
+
         public T AddComponent<T>() where T : Component, new()
         {
             var c = new T { gameObject = this };
             components.Add(c);
+            if (activeSelf)
+            {
+                everActivated = true;
+                c.GetType().GetMethod("Awake", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(c, null);
+            }
             return c;
         }
 
@@ -84,13 +105,17 @@ namespace UnityEngine
             return component != null;
         }
 
-        // test-only: simulate engine destroy (calls OnDestroy via reflection, then makes the object —
-        // and its components — compare equal to null the way Unity does).
+        // test-only: simulate engine destroy (calls OnDestroy via reflection on objects that were
+        // active at least once, then makes the object — and its components — compare equal to null the
+        // way Unity does). A never-activated object is destroyed without OnDestroy, exactly like Unity.
         public void SimulateDestroy()
         {
-            foreach (var c in components)
+            if (everActivated)
             {
-                c.GetType().GetMethod("OnDestroy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(c, null);
+                foreach (var c in components)
+                {
+                    c.GetType().GetMethod("OnDestroy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.Invoke(c, null);
+                }
             }
             destroyedByStub = true;
             foreach (var c in components) c.destroyedByStub = true;
