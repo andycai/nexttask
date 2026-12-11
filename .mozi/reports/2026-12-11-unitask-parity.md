@@ -1,0 +1,65 @@
+# 对标 UniTask：runtime 缺失功能与健壮性体检（体检模式，待确认）
+
+- 目标：列出本库相对 UniTask runtime 的缺失能力与健壮性缺陷，给出移植方案；本次不改代码。
+- 完成判据：每条候选带位置、证据等级、方案、验证命令；用户逐项确认后才执行。
+- 本库基线：`8497667`（main，clean）；`./scripts/verify.sh` 三趟 `ALL TESTS PASSED`，exit=0（实测，2026-12-11）。
+- 主参照：Cysharp/UniTask `a77a1b4`（2.5.11-17），MIT；只做行为对照，不复制代码。
+- 不可比范围：README「不做（唯一权威清单）」中的 async LINQ、Channel、Triggers、AsyncLazy/ReactiveProperty、uGUI/DOTween/Addressables、16 个 PlayerLoopTiming、cancelImmediately、ContinueWith、5 元以上强类型组合器。性能 parity 未同 workload 实测，记为 `未知`。
+
+## 建议执行
+
+**#1 销毁 token 对从未激活的 GameObject 永不取消**｜缺陷｜P1
+- 位置：`Runtime/CancellationTokenExtensions.cs` 中的 `GameObjectDestroyCanceller`，只靠 `OnDestroy`。
+- 证据：本库没有 `Awake` 或任何监视逻辑（实测，grep 结果为 none）。UniTask 的 `Triggers/AsyncDestroyTrigger.cs:24-85` 用 `awakeCalled` 加 `AwakeMonitor`（Update 轮询 `trigger == null`）补这个洞（实测）。Unity 只对激活过的对象调用 `OnDestroy`（推断，依据引擎文档语义）。
+- 后果：在 inactive 对象上取 token，之后对象被 Destroy，挂在 token 上的任务永久 pending 并泄漏。
+- 方案：canceller 记 `awakeCalled`；首次发 token 时若未 Awake，就挂一个池化的 `IPlayerLoopItem`，见到 fake-null 时走与 `OnDestroy` 同一条取消路径。Awake 或已取消时退出。
+- 验证：PlayMode 新增 inactive 对象 → 取 token → `Destroy` → 2 帧内 `IsCancellationRequested`；宿主 stub 加同形用例；跑 `./scripts/verify.sh il2cpp` 和 `./scripts/unity-tests.sh`。
+- 规模：约 40 行加 2 个测试。风险：监视项每帧多一次 `== null`，只在未激活对象上存在。
+
+**#2 README 自相矛盾：声称已有 `WaitUntilValueChanged`**｜缺陷｜P2
+- 证据：`README.md:48` 写「已有 `WaitUntil`/`WaitUntilValueChanged`」，runtime 里 grep 不到该符号；`docs/MIGRATION.md:18` 写「没有」（实测）。
+- 方案：把 README:48 改为与 MIGRATION 一致。如果选做 #6，就以实现后的状态为准一起改。
+- 验证：`grep -rn WaitUntilValueChanged README.md USAGE.md docs/ src/` 的结果与实现一致。
+
+## 可选（都会新增公开 API，执行前按停下条件 2 再确认一次）
+
+**#3 player-loop 驱动的 CTS 超时：`CancelAfterSlim` / `TimeoutController`**｜能力缺失｜P2
+- 差距：本库只有任务级的 `Timeout`，没有「按游戏时钟让 CTS 到期」的办法。BCL `CancelAfter` 依赖 `System.Threading.Timer`，在 WebGL 无线程时不可用（推断），也不认 `timeScale`。UniTask 的对应实现见 `CancellationTokenSourceExtensions.cs:22` 和 `TimeoutController.cs`。
+- 方案：做一个池化 `LoopPromise` 风格的定时项，复用 `NextTaskClock` 的 deadline，返回 `IDisposable`。`TimeoutController` 复用同一个定时项实现可重复使用、零分配的超时 token。
+- 验证：宿主用例覆盖到期取消、Dispose 后不取消、`DelayType` 三种时钟；`bench.sh` 给出 0 B/op 预算。
+
+**#4 `NextTask → Task`（`AsTask`）**｜能力缺失｜P2
+- 差距：目前只有 `Task.AsNextTask` 单向桥，服务端构建和 BCL API（`Task.WhenAll`、xUnit）无法消费 NextTask。UniTask 的对应实现见 `UniTaskExtensions.cs:74/128`。
+- 方案：`TaskCompletionSource` 加 `SourceOnCompleted`，按 GetResult 结果映射为 faulted/canceled。每次调用分配一个 TCS，在文档中注明不属于零分配路径。
+- 验证：宿主用例覆盖成功、异常、取消三种映射，以及源被消费一次后回池。
+
+**#5 `TimeoutWithoutException`**｜能力缺失｜P3
+- 差距：`Timeout` 以 `TimeoutException` 结束（`NextTask.Cancellation.cs:217`），`SuppressCancellationThrow` 只吞 OCE，因此没有不抛异常的超时写法。
+- 方案：在 `RacePromise` 上再加一种配置（超时时 `TrySetResult(true)`），与现有三种共享 `MoveNextCore`，语义不会分叉。
+- 验证：复用 Timeout 现有用例，改为断言返回值。
+
+**#6 `WaitWhile` / `WaitUntilCanceled` / `WaitUntilValueChanged`**｜能力缺失｜P3
+- 方案：`WaitWhile` 给 `WaitUntilPromise` 加一个取反标志，不新增类型；另两个各需一个新 promise。README 当前把前者列为「本轮不做」，执行即同时修改该清单。
+- 验证：宿主帧数用例；跑 `bench.sh` 确认不分配。
+
+**#7 小件**｜能力缺失｜P3：`Never(ct)`、`Forget(Action<Exception>)`、`ToCoroutine()`（供 `[UnityTest]` 和遗留 `StartCoroutine` 调用方使用）。每件约 20–40 行，可按需挑。
+
+## 不建议
+
+- 16 个 PlayerLoopTiming、`InjectPlayerLoopTimings`：属于 README 的范围决策；`IsTimingInstalled` 已覆盖诊断需求。
+- `cancelImmediately` 与基于 token 注册的取消：当前取消靠轮询，因此不存在注册泄漏，这是刻意取舍（README 已写明）。
+- `WhenAny(UniTask<T>, UniTask)` 双路版本、`Unwrap`、`ContinueWith`：可用顺序 `await` 表达，增加的是重载矩阵而非能力。
+
+## 已核通过（不进清单）
+
+- runner 单项异常隔离加日志：`PlayerLoopHelper.cs:233`、`:411`（实测）。
+- `LoopPromise` 基类兜底终态：`NextTaskSource.cs` 中的 `MoveNext` catch（实测）。
+- 未观察异常：处理器逐个隔离、队列上限、重装 loop 后 `RetryPendingUnobserved`（`PlayerLoopHelper.cs:740`、`.Manual.cs:39`，实测）。
+- 空数组 `WhenAny` 抛 `ArgumentException`，与 UniTask `WhenAny.cs:186` 一致；订阅失败时节点归还池（`NextTask.Combine.cs`，实测）。
+
+## 未知
+
+- 真机 Mono/IL2CPP/WebGL 行为：沿用 `docs/COMPATIBILITY.md` 的待验证状态。
+- 与 UniTask 同 workload 的耗时与分配对比：未跑。
+
+状态：全部 `待确认`。
