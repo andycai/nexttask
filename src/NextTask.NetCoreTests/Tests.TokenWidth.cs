@@ -32,16 +32,20 @@ static partial class Tests
                 "token width: GetResult takes an int token");
         }
 
-        // 2. The source's own version counter is 32-bit, checked on the type rather than through a
-        //    behavioural probe: forcing 65 536 reuses of one instance in a test would be slow and would
-        //    measure the pool, not the width.
+        // 2. The source's own version counter is 31 bits packed above the return claim in one int,
+        //    checked on the type rather than through a behavioural probe: forcing 65 536 reuses of one
+        //    instance in a test would be slow and would measure the pool, not the width. One packed
+        //    word is what makes "this token is current and nobody claimed the return" a single CAS;
+        //    a separate claim field is a double-push bug (see Tests.Lifecycle pool return race).
         {
             var core = typeof(NextTask).Assembly.GetType("Next.Tasks.NextTaskCompletionSourceCore`1");
             Check(core != null, "token width: the promise core type is reachable");
-            var version = core.GetField("version", BindingFlags.Instance | BindingFlags.NonPublic);
-            Check(version != null, "token width: the core keeps a version field");
-            Check(version.FieldType == typeof(int),
-                $"token width: the core version is int (got {version.FieldType.Name})");
+            var packed = core.GetField("claimAndVersion", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check(packed != null, "token width: the core keeps its claim and version in one word");
+            Check(packed != null && packed.FieldType == typeof(int),
+                $"token width: the packed word is int (got {packed?.FieldType.Name})");
+            Check(core.GetField("returnClaim", BindingFlags.Instance | BindingFlags.NonPublic) == null,
+                "token width: the claim is not a separate field again");
         }
 
         // 3. Wrap-around behaviour itself: the lease skips 0 both when it would land there and when it

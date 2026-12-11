@@ -354,10 +354,13 @@ namespace Next.Tasks
     {
         TResult result;
         object error; // ExceptionHolder or OperationCanceledException
-        int version;
+        // Bit 0 is the return claim, the rest is the version token. One word, so "my token is
+        // still current and nobody has claimed the return" is a single compare-and-swap: with a
+        // separate claim flag a consumer could read the old version, lose the race to Reset(), and
+        // still win the claim on the cleared flag, which pushed the same instance twice.
+        int claimAndVersion;
         bool hasUnhandledError;
         int completedCount; // 0 == not completed
-        int returnClaim;    // 0 == no consumer has taken ownership of the return; 1 == claimed
         Action<object> continuation;
         object continuationState;
 
@@ -365,15 +368,15 @@ namespace Next.Tasks
         public void Reset()
         {
             ReportUnhandledError();
-            unchecked { version += 1; }
             completedCount = 0;
             result = default;
             error = null;
             hasUnhandledError = false;
             continuation = null;
             continuationState = null;
-            // Handed to the next tenant: the new completion starts unclaimed.
-            Volatile.Write(ref returnClaim, 0);
+            // Handed to the next tenant: the new completion starts unclaimed, and the version moves
+            // in the same store so a stale token can never win a claim against the new word.
+            Volatile.Write(ref claimAndVersion, unchecked((Version + 1) << 1));
         }
 
         /// <summary>
@@ -387,13 +390,25 @@ namespace Next.Tasks
         [DebuggerHidden]
         public bool TryClaimReturn(int token)
         {
-            if (token != version) return false;
-            return Interlocked.CompareExchange(ref returnClaim, 1, 0) == 0;
+            while (true)
+            {
+                var observed = Volatile.Read(ref claimAndVersion);
+                if ((observed >> 1) != token) return false;
+                if ((observed & 1) != 0) return false;
+                if (Interlocked.CompareExchange(ref claimAndVersion, observed | 1, observed) == observed) return true;
+            }
         }
 
         /// <summary>Gives the claim back when the return cannot be completed after claiming it.</summary>
         [DebuggerHidden]
-        public void ReleaseReturnClaim() => Volatile.Write(ref returnClaim, 0);
+        public void ReleaseReturnClaim()
+        {
+            while (true)
+            {
+                var observed = Volatile.Read(ref claimAndVersion);
+                if (Interlocked.CompareExchange(ref claimAndVersion, observed & ~1, observed) == observed) return;
+            }
+        }
 
         [DebuggerHidden]
         void ReportUnhandledError()
@@ -463,7 +478,7 @@ namespace Next.Tasks
             }
         }
 
-        public int Version => version;
+        public int Version => Volatile.Read(ref claimAndVersion) >> 1;
 
         // Completion state that does not require a token: used by callers that decide whether
         // consuming a source is even legal before they touch the pool.
@@ -546,7 +561,7 @@ namespace Next.Tasks
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         void ValidateToken(int token)
         {
-            if (token != version)
+            if (token != Version)
             {
                 throw new InvalidOperationException("Token version mismatch, can not await twice or use after completion.");
             }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pooled promises could be returned to the pool twice. The return claim compared the version token and
+  then set a separate claim flag, so a consumer that read the old version could still win the claim
+  after the winner's `Reset()` cleared it; the pool then held one instance twice and handed it to two
+  tenants. Claim and version now live in one word and are taken with a single compare-and-swap.
+  Reproduced before the fix by `Tests.Lifecycle`'s pool-return race (about 1 run in 8, `NEXTTASK_TESTING`
+  build, `double pushes: 1`); 10/10 runs green after it.
+
 ## 0.3.0 — 2026-12-11
 
 ### Added

@@ -171,3 +171,19 @@ Unity 真 loop 内、与真 UniTask 同场对比（`./scripts/parity-bench.sh`�
 4. 接缝泄漏与假绿：`verify.sh` 在普通构建上 `strings` 断言 dll 不含 `NextTaskCoroutineSeam`（正向对照：
    define 构建里存在该串，`实测` 1 处），并在 `NEXTTASK_TESTING` pass 上按标记行确认 race 用例真的编译进来；
    hook 抛异常现在记 `NextTaskCoroutineSeam.Failures`，用例断言它等于 1。
+
+### 独立验收（B）顺带发现的基线缺陷：池重复入池（已修，见 `fix: make the pool return claim a single atomic step`）
+
+B 在 `191b6ef` 上重跑 `NEXTTASK_TESTING` 全量时 2/10 次判红：
+`FAIL  pool return race: no pooled source is pushed twice (double pushes: 1)`，并伴随
+`duplicate rent at round 108: same-object=True`——池真的把同一实例租给两个租户。我自己复跑 8 次也中 1 次。
+与该批交付无关（`ToCoroutine` 用例 10/10 绿），是基线上一直存在的竞争：
+
+- 机制：`NextTaskCompletionSourceCore.TryClaimReturn` 先 `if (token != version)` 再 CAS `returnClaim`；
+  `Reset()` 会把 `version += 1` 并把 `returnClaim` 清 0。输家读到旧 token 后、CAS 之前，赢家已重置，
+  于是输家在被清空的认领位上 CAS 成功，再 `Reset()` 并二次 `pool.TryPush`。
+- 修法：版本号放高位、认领位放 bit 0，合成一个 `int claimAndVersion`；`TryClaimReturn` 是单次 CAS，
+  `Reset` 一次写入 `(Version+1) << 1`。版本因此降到 31 位（`Version => claimAndVersion >> 1`）。
+  否决了「认领后再校验版本、不匹配就释放」的备选：它仍留一个「已认领待校验」的状态要与后续 `Reset` 竞争。
+- 证据（`实测`）：修复前 1/8 次红，修复后 10/10 次绿；`./scripts/ci.sh` CI PASSED；
+  `./scripts/unity-tests.sh` EditMode 13/13、PlayMode 32/32；`./scripts/il2cpp-smoke.sh` 12 checks on AOT backend。
