@@ -394,6 +394,32 @@ namespace Next.Tasks
         protected override void OnTokenCanceled() => core.TrySetResult(true);
     }
 
+    internal sealed class TimeoutWithoutExceptionPromise<T>
+        : RacePromise<TimeoutWithoutExceptionPromise<T>, (bool IsTimeout, T Result)>
+    {
+        protected override (bool, T) FromInner(INextTaskSource source, int token)
+        {
+            if (source is INextTaskSource<T> typed) return (false, typed.GetResult(token));
+            source.GetResult(token); // defensive: shape unknown, still consume
+            return (false, default);
+        }
+
+        // A timeout is a result, not a fault; the source is still abandoned by StepRace.
+        protected override void OnTimedOut() => core.TrySetResult((true, default));
+    }
+
+    internal sealed class TimeoutWithoutExceptionPromise
+        : RacePromise<TimeoutWithoutExceptionPromise, bool>
+    {
+        protected override bool FromInner(INextTaskSource source, int token)
+        {
+            source.GetResult(token);
+            return false;
+        }
+
+        protected override void OnTimedOut() => core.TrySetResult(true);
+    }
+
     // ---- public surface (D2/D3/D4) ----
 
     public readonly partial struct NextTask
@@ -466,6 +492,34 @@ namespace Next.Tasks
             => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
 
         /// <summary>
+        /// Like <see cref="Timeout(TimeSpan, PlayerLoopTiming)"/>, but a spent budget is data: the task
+        /// succeeds with <c>true</c> instead of faulting with <see cref="TimeoutException"/>. The
+        /// abandoned source is still drained. Faults and cancellation are not suppressed.
+        /// </summary>
+        public NextTask<bool> TimeoutWithoutException(TimeSpan timeout,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(timeout, DelayType.Realtime, timing);
+
+        public NextTask<bool> TimeoutWithoutException(TimeSpan timeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
+            if (source == null) return new NextTask<bool>(false);
+
+            var promise = RacePromise<TimeoutWithoutExceptionPromise, bool>.Create(
+                source, token, default, (float)timeout.TotalSeconds, delayType, timing, out var newToken);
+            return new NextTask<bool>(promise, newToken);
+        }
+
+        public NextTask<bool> TimeoutWithoutException(int millisecondsTimeout,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(TimeSpan.FromMilliseconds(millisecondsTimeout), DelayType.Realtime, timing);
+
+        public NextTask<bool> TimeoutWithoutException(int millisecondsTimeout, DelayType delayType,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
+
+        /// <summary>
         /// Turns cancellation into a bool result (<c>true</c> == canceled) instead of an exception.
         /// Faults are not suppressed.
         /// </summary>
@@ -529,6 +583,33 @@ namespace Next.Tasks
         public NextTask<T> Timeout(int millisecondsTimeout, DelayType delayType,
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
             => Timeout(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
+
+        /// <summary>
+        /// Like <see cref="Timeout(TimeSpan, PlayerLoopTiming)"/>, but a spent budget is data:
+        /// <c>IsTimeout == true</c> with a default result, instead of a <see cref="TimeoutException"/>.
+        /// </summary>
+        public NextTask<(bool IsTimeout, T Result)> TimeoutWithoutException(TimeSpan timeout,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(timeout, DelayType.Realtime, timing);
+
+        public NextTask<(bool IsTimeout, T Result)> TimeoutWithoutException(TimeSpan timeout,
+            DelayType delayType, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (timeout.TotalSeconds < 0) throw new ArgumentOutOfRangeException(nameof(timeout));
+            if (source == null) return new NextTask<(bool, T)>((false, result));
+
+            var promise = RacePromise<TimeoutWithoutExceptionPromise<T>, (bool, T)>.Create(
+                source, token, default, (float)timeout.TotalSeconds, delayType, timing, out var newToken);
+            return new NextTask<(bool, T)>(promise, newToken);
+        }
+
+        public NextTask<(bool IsTimeout, T Result)> TimeoutWithoutException(int millisecondsTimeout,
+            PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(TimeSpan.FromMilliseconds(millisecondsTimeout), DelayType.Realtime, timing);
+
+        public NextTask<(bool IsTimeout, T Result)> TimeoutWithoutException(int millisecondsTimeout,
+            DelayType delayType, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+            => TimeoutWithoutException(TimeSpan.FromMilliseconds(millisecondsTimeout), delayType, timing);
 
         /// <summary>
         /// Turns cancellation into <c>(IsCanceled, Result)</c> instead of an exception.

@@ -398,6 +398,63 @@ static partial class Tests
         return failures;
     }
 
+    // ---- TimeoutWithoutException ----
+
+    static int RunTimeoutWithoutException()
+    {
+#if NEXTTASK_TASK_TRACKING
+        // RunWithCancellation/RunTimeout leave abandoned long delays in flight (and RunTimeout has no
+        // final drain check), so adopt the current count as the baseline: this scenario is judged on
+        // the promises it creates, not on that backlog.
+        trackerBaseline = TaskTracker.Snapshot().Count;
+#endif
+        // 31m. A spent budget is a successful bool, not a fault, and the abandoned source is drained.
+        {
+            var task = NextTask.DelayFrame(50).TimeoutWithoutException(TimeSpan.FromSeconds(0.05));
+            HostLoop.Pump(5);
+
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"TimeoutWithoutException succeeds on a spent budget (got {task.Status})");
+            Check(task.GetAwaiter().GetResult(), "TimeoutWithoutException reports IsTimeout == true");
+
+            HostLoop.Pump(60); // drain the abandoned source
+            CheckTrackerDrained("TimeoutWithoutException: the abandoned source drains");
+        }
+
+        // 31n. Finishing inside the budget reports false; a fault is not turned into a timeout result.
+        {
+            var fast = NextTask.DelayFrame(2).TimeoutWithoutException(TimeSpan.FromSeconds(1));
+            HostLoop.Pump(3);
+            Check(fast.Status == NextTaskStatus.Succeeded, $"a fast source succeeds (got {fast.Status})");
+            Check(!fast.GetAwaiter().GetResult(), "a fast source reports IsTimeout == false");
+
+            var completed = NextTask.FromResult(7).TimeoutWithoutException(TimeSpan.FromSeconds(1));
+            var (timedOut, value) = completed.GetAwaiter().GetResult();
+            Check(!timedOut && value == 7, $"an already-completed source passes through (got {timedOut}, {value})");
+
+            var faulted = NextTask.FromException<int>(new ApplicationException("boom"))
+                .TimeoutWithoutException(TimeSpan.FromSeconds(1));
+            Exception caught = null;
+            try { faulted.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException, $"a fault is not suppressed (got {caught?.GetType().Name})");
+        }
+
+        // 31o. The generic timeout result carries a default value and the tuple shape.
+        {
+            var task = TypedDelay(50).TimeoutWithoutException(TimeSpan.FromSeconds(0.05));
+            HostLoop.Pump(5);
+
+            var (timedOut, value) = task.GetAwaiter().GetResult();
+            Check(timedOut, "the generic overload reports IsTimeout == true");
+            Check(value == 0, $"the timed-out result is default (got {value})");
+
+            HostLoop.Pump(60);
+            CheckTrackerDrained("TimeoutWithoutException<T>: the abandoned source drains");
+        }
+
+        return failures;
+    }
+
     // ---- engine-clock timers: CancelAfterSlim / TimeoutController ----
 
     static int RunCancelAfterSlim()
