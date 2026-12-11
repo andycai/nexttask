@@ -70,3 +70,4 @@
 - 跨二进制 `bench vs` 里用 `sync` 行当温度计：它不碰 player loop，它的偏移就是整张表的倾斜度；|x| > 5% 时表里所有个位数行都当漂移读。装置已强制打印 `temperature:` 行（`scripts/bench.sh`），不要再靠人记得。——`check`（2026-12-09，空闲机器首跑）
 - 判断某个 `#if` 分支是否被 bench/测试覆盖时，先查 `DefineConstants` 属于哪个 csproj，不要凭宏名推断：`NEXTTASK_NETCORE` 只定义在发布用的 `src/NextTask.NetCore/NextTask.NetCore.csproj:10`，而 `src/NextTask.NetCoreTests` 直接编 Runtime 源码（`DefineConstants=TRACE;DEBUG`），所以 bench 跑的是 Unity 分支。验证方式不是读代码，而是往该分支注入一次 `throw` 看谁崩。——`doc`（2026-12-09，P6 机制被独立验收推翻）
 - 别用帧数当真实时钟的替代：headless Player（`-batchmode -nographics`）帧率远高于 60 fps，`DelayFrame(60)` 会在 0.05s 的 realtime 期限之前跑完，`CancelAfterSlim` 这类断言就假红。要等真实期限时按 `Time.realtimeSinceStartupAsDouble` 轮询，帧数只用于「帧序」类断言。——`doc`（2026-12-11，macOS IL2CPP smoke）
+- Unity 类型混进共享代码路径时，`verify.sh` 的宿主测试永远看不见（它编译时带 `NEXTTASK_NETCORE`），只有 server 构建会报 CS0246；发布前跑 `ci.sh` 时才发现已经晚了。 -> `verify.sh` 现已包含 `dotnet build src/NextTask.NetCore` 这条 Unity-free 编译；改共享文件后跑它，别只跑宿主测试。 ｜ 执行者: check

@@ -278,12 +278,23 @@ namespace Next.Tasks
             if (monitorFunction == null) throw new ArgumentNullException(nameof(monitorFunction));
 
             // A destroyed Unity object cannot be monitored: the sampler would run against a dead object.
-            if (target is UnityEngine.Object unityTarget && unityTarget == null)
+            if (IsDestroyedUnityObject(target))
                 return NextTask.FromCanceled<U>(default);
 
             var initialValue = monitorFunction(target);
             return new NextTask<U>(WaitUntilValueChangedPromise<T, U>.Create(
                 target, monitorFunction, initialValue, equalityComparer, monitorTiming, cancellationToken, out var token), token);
+        }
+
+        // The server build has no UnityEngine, so the dead-object guard is a Unity-only seam rather
+        // than a Unity reference planted in the middle of a shared code path.
+        static bool IsDestroyedUnityObject(object target)
+        {
+#if NEXTTASK_NETCORE
+            return false;
+#else
+            return target is UnityEngine.Object unityObject && unityObject == null;
+#endif
         }
 
         sealed class YieldPromise : LoopPromise<YieldPromise, AsyncUnit>
@@ -648,7 +659,6 @@ namespace Next.Tasks
             Func<T, U> monitorFunction;
             U initialValue;
             IEqualityComparer<U> equalityComparer;
-            bool isUnityObject;
 
             public static INextTaskSource<U> Create(T target, Func<T, U> monitorFunction, U initialValue,
                 IEqualityComparer<U> equalityComparer, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
@@ -658,7 +668,6 @@ namespace Next.Tasks
                 result.monitorFunction = monitorFunction;
                 result.initialValue = initialValue;
                 result.equalityComparer = equalityComparer;
-                result.isUnityObject = target is UnityEngine.Object;
                 result.cancellationToken = cancellationToken;
                 token = result.core.Version;
                 try
@@ -679,7 +688,7 @@ namespace Next.Tasks
                 {
                     // A destroyed Unity object cannot change values any more; ending as canceled keeps the
                     // caller from waiting forever on a dead target.
-                    if (isUnityObject && (UnityEngine.Object)(object)target == null)
+                    if (IsDestroyedUnityObject(target))
                     {
                         core.TrySetCanceled();
                         return false;
@@ -707,7 +716,6 @@ namespace Next.Tasks
                 monitorFunction = default;
                 initialValue = default;
                 equalityComparer = default;
-                isUnityObject = false;
                 cancellationToken = default;
             }
         }

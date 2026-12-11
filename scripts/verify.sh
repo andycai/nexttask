@@ -22,6 +22,13 @@ HOST_PROJECT=src/NextTask.NetCoreTests
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nexttask-verify.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+# The host tests compile with NEXTTASK_NETCORE, so they can never see a UnityEngine reference that
+# leaked into a shared code path — server-tests.sh full can. Build that target here as well, or a
+# Unity-only type planted in NextTask.Delay.cs passes this script and only fails in ci.sh step 3.
+echo "==> Unity-free library target (NEXTTASK_NETCORE must compile without UnityEngine)"
+dotnet build -c Release src/NextTask.NetCore
+
+echo
 echo "==> host tests (dotnet run -c Release --project $HOST_PROJECT)"
 dotnet run -c Release --project "$HOST_PROJECT"
 
