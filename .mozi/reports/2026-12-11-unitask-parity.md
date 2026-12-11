@@ -67,7 +67,7 @@
 - 真机 Mono/IL2CPP/WebGL 行为：沿用 `docs/COMPATIBILITY.md` 的待验证状态。
 - 与 UniTask 同 workload 的耗时与分配对比：未跑。
 
-状态：全部 `待确认`。
+状态：全部已执行并交付（见「执行记录」与「收尾验证」）。
 
 ## 已确认范围（2026-12-11）
 
@@ -89,12 +89,12 @@
 | #7 `Never` / `Forget(Action<Exception>)` / `ToCoroutine()` | `6199708` | `NeverPromise`；`ForgetState` 增加 handler 路由；`NextTask.Coroutine.cs` + PlayMode `InteropTests` |
 | 文档一致性（#2/#3/#4/#7） | `98e4c0d` | README / USAGE / MIGRATION / CHANGELOG 同步；PlayMode 计数当时 31/31，审查修复后 32/32 |
 
-收尾验证（全部 `实测`，exit=0；候选 `94262ba`，基线 `8497667`）：
+收尾验证（全部 `实测`，exit=0；运行时代码候选 `94262ba`，文档收尾 `0c09a9f`，基线 `8497667`）：
 
 - `./scripts/verify.sh full`：5× `ALL TESTS PASSED`，含 `uninit: failed scheduling returns its rent (tracker 0/0)`。
 - `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32；`InteropTests` 的 3 个 `[UnityTest]` 全过。
 - `./scripts/bench.sh`：`verified=True runtime=8.0.16 gc=False`。
-- 提交序列：7 个实现/文档 commit（`b807448`…`98e4c0d`、`8cd5304`）+ 6 个审查修复 commit（`b98b733`、`c49b6a2`、`d8b6028`、`bb86a47`、`69feccb`、`add9ee6`、`94262ba`）。
+- 提交序列：8 个实现/文档 commit（`b807448`…`98e4c0d`，加报告记录 `8cd5304`）+ 7 个审查修复/收尾 commit（`b98b733`、`c49b6a2`、`d8b6028`、`bb86a47`、`69feccb`、`add9ee6`、`94262ba`）+ 文档收尾 `0c09a9f`。
 
 审查轮修复（每轮都有独立 B/C 复核，`b98b733` 起）：
 

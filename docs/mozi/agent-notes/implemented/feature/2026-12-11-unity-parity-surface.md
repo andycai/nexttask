@@ -25,10 +25,11 @@ Status: implemented
    `cancellationToken` 字段，那会让 `MoveNext` 走取消分支。
 5. **未激活对象的销毁 token 用监视器补。** canceller 记录 `awakeCalled`；若 Awake 不会来，装一个
    `AwakeMonitor` player-loop 项轮询 fake-null。对象一旦 Awake，监视器自行停止。
-6. **协程桥不接管生命周期。** `ToCoroutine()` 返回的迭代器只负责把任务完成/故障搬进协程；提前
-   `StopCoroutine` 不取消任务（文档写明）。故障用 `ExceptionDispatchInfo` 原栈从 `MoveNext` 重抛；
-   已完成的故障任务在第一次 `MoveNext` 就抛，因此 `NextTask<T>.ToCoroutine()` 在迭代器内部执行
-   `AsNextTask()`，非泛型则直接 `GetResult()`。
+6. **协程桥不接管生命周期，也不吞故障。** `ToCoroutine()` 返回的迭代器只负责把任务完成/故障搬进
+   协程；提前 `StopCoroutine` 不取消任务（文档写明）。故障用 `ExceptionDispatchInfo` 原栈从
+   `MoveNext` 重抛；停止之后才到达的故障没有重抛目标，发布到 `UnobservedTaskException`（续体槽用
+   CAS/Exchange 单一交付，停止与故障竞争时由任一方取回）。已完成的故障任务在第一次 `MoveNext` 就抛，
+   因此 `NextTask<T>.ToCoroutine()` 在迭代器内部执行 `AsNextTask()`，非泛型则直接 `GetResult()`。
 7. **`AsTask()` 是明确的分配路径。** 每次调用建一个 `TaskCompletionSource`，不复用池化 promise；
    取消映射为 `TaskStatus.Canceled`，源只消费一次。文档不把它算进零分配预算。
 8. **`Forget(Action<Exception>)` 把故障路由给调用方。** 取消不是故障、不回调；handler 自己抛出的异常
@@ -55,6 +56,9 @@ Status: implemented
   `CancellationTokenExtensions.cs` 增加 `AwakeMonitor`。
 - `README` / `USAGE` / `MIGRATION` / `CHANGELOG` 同步；MIGRATION 里“UniTask 有、这里不存在”的条目改为
   指向新 API。
+- 所有池化 promise 在 `PlayerLoopHelper.AddAction` 抛错时归还租用（`ReturnToPool`），`uninit` 探针
+  断言 tracker 与池复原；`TimeoutController.Dispose` 在 `Cancel()` 抛错时仍释放，`AwakeMonitor` 幂等
+  且支持 runner Clear 的 `OnLoopDropped`。
 - 回归执行者：宿主 `Tests.Cancellation.cs`（等待族、`TimeoutWithoutException`、`Forget`、销毁 token）、
   新 `Tests.Interop.cs`（`Never` / `ToCoroutine`）、PlayMode `InteropTests.cs` 与销毁 token 用例，
   以及 `scripts/verify.sh full` 的 tracking 趟（池化 promise 的 `ResetState` 覆盖新字段）。
@@ -72,4 +76,4 @@ Status: implemented
 - C-5：`ToCoroutine()` 在宿主与 PlayMode 都能驱动完成，故障从 `MoveNext` 重抛，提前停止不取消任务。
 - C-6：未激活对象的销毁 token 在 `Destroy` 后取消（宿主 stub + PlayMode），已激活对象行为不变。
 - C-7：`AsTask()` 成功/异常/取消三态映射正确且源只消费一次。
-- C-8：`verify.sh full`、`bench.sh`、EditMode 13/13、PlayMode 31/31 全绿。
+- C-8：`verify.sh full`、`bench.sh`、EditMode 13/13、PlayMode 32/32 全绿。
