@@ -27,6 +27,7 @@ UNITASK_PACKAGE="${UNITASK_PACKAGE:-$HOME/Workspace/github/unity/UniTask/src/Uni
 PACKAGE_COPY="$PROJECT/Packages/com.cysharp.unitask"
 BENCH_DIR="$PROJECT/Assets/ParityBench"
 RESULTS_DIR="${RESULTS_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/nexttask-parity.XXXXXX")}"
+LOCKFILE="$PROJECT/Packages/packages-lock.json"
 
 if [[ ! -d "$UNITASK_PACKAGE" ]]; then
   echo "UniTask package not found at: $UNITASK_PACKAGE" >&2
@@ -47,8 +48,18 @@ fi
 
 cleanup() {
   rm -rf "$PACKAGE_COPY" "$BENCH_DIR" "$BENCH_DIR.meta"
+  # Resolving the embedded package makes Unity rewrite the lock file. Put the committed one back so
+  # a run does not leave a dirty tree behind; an editor failure must not skip this either.
+  if [[ -n "${LOCK_BACKUP:-}" && -f "$LOCK_BACKUP" ]]; then
+    cp "$LOCK_BACKUP" "$LOCKFILE"
+  fi
 }
 trap cleanup EXIT
+
+if [[ -f "$LOCKFILE" ]]; then
+  LOCK_BACKUP="$RESULTS_DIR/packages-lock.json.orig"
+  cp "$LOCKFILE" "$LOCK_BACKUP"
+fi
 
 cp -R "$UNITASK_PACKAGE" "$PACKAGE_COPY"
 mkdir -p "$BENCH_DIR"
