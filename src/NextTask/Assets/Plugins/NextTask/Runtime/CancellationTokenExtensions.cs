@@ -109,8 +109,14 @@ namespace Next.Tasks
             var cts = cancellationTokenSource ?? new CancellationTokenSource();
             cancellationTokenSource = null;
             token = cts.Token; // the token outlives its source and stays canceled
-            cts.Cancel();
-            cts.Dispose();
+            try
+            {
+                cts.Cancel();
+            }
+            finally
+            {
+                cts.Dispose();
+            }
         }
     }
 
@@ -118,7 +124,7 @@ namespace Next.Tasks
     // For a token taken on a never-activated object there is no destroy callback at all — the object
     // simply turns into a fake null. This loop item polls for that transition and cancels through the
     // same path OnDestroy uses, so both cases produce one canceled token and one disposed source.
-    internal sealed class AwakeMonitor : IPlayerLoopItem, ITaskPoolNode<AwakeMonitor>
+    internal sealed class AwakeMonitor : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<AwakeMonitor>
     {
         static TaskPool<AwakeMonitor> pool;
 
@@ -167,7 +173,16 @@ namespace Next.Tasks
             if (target == null)
             {
                 Release();
-                target.Cancel();
+                try
+                {
+                    target.Cancel();
+                }
+                catch (Exception ex)
+                {
+                    // A cancellation callback threw. The object is gone either way; report the
+                    // callback failure instead of aborting the player loop run.
+                    NextTaskScheduler.PublishUnobservedTaskException(ex);
+                }
                 return false;
             }
 
@@ -183,13 +198,17 @@ namespace Next.Tasks
 
         void Release()
         {
-            // Release runs from three MoveNext exits and from the Start failure path; a second push
-            // would put one instance behind two pool entries.
+            // Release runs from three MoveNext exits, the Start failure path and a loop teardown; a
+            // second push would put one instance behind two pool entries.
             if (released) return;
             released = true;
             canceller = null;
             pool.TryPush(this);
         }
+
+        // A runner Clear drops items without calling MoveNext: return the pooled monitor (and release
+        // the canceller) so a teardown cannot strand it.
+        void IPlayerLoopItemDropped.OnLoopDropped() => Release();
     }
 }
 #endif

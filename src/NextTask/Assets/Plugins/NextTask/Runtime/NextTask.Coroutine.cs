@@ -53,8 +53,9 @@ namespace Next.Tasks
         {
             var awaiter = task.GetAwaiter();
             ExceptionDispatchInfo error = null;
-            var completed = false;
-            var abandoned = false;
+            var completed = 0;   // written only by the continuation, read by the coroutine
+            var abandoned = 0;   // written by Dispose (or the coroutine ending), read by both
+
             awaiter.UnsafeOnCompleted(() =>
             {
                 try
@@ -67,41 +68,31 @@ namespace Next.Tasks
                 }
                 catch (Exception ex)
                 {
-                    if (Volatile.Read(ref abandoned))
+                    // Claim the single delivery slot. A stop may already have taken it (abandoned, or
+                    // the finally ran first), in which case no host is left to rethrow to.
+                    if (Volatile.Read(ref abandoned) != 0 ||
+                        Interlocked.CompareExchange(ref error, ExceptionDispatchInfo.Capture(ex), null) != null)
                     {
-                        // StepCoroutine's StopCoroutine disposes the enumerator, so there is no host left
-                        // to rethrow to. Dropping the exception here is the one outcome a caller cannot
-                        // detect; route it to the same sink an unawaited task would use.
                         NextTaskScheduler.PublishUnobservedTaskException(ex);
                     }
-                    else
-                    {
-                        error = ExceptionDispatchInfo.Capture(ex);
-                    }
                 }
-                completed = true;
+
+                Volatile.Write(ref completed, 1);
             });
 
             try
             {
-                while (!completed) yield return null;
-                if (error != null)
-                {
-                    // Take it before throwing so the finally below does not also publish it.
-                    var pending = error;
-                    error = null;
-                    pending.Throw();
-                }
+                while (Volatile.Read(ref completed) == 0) yield return null;
+                var pending = Interlocked.Exchange(ref error, null);
+                pending?.Throw();
             }
             finally
             {
-                Volatile.Write(ref abandoned, true);
-                if (error != null)
-                {
-                    // Stopped after the fault arrived but before the coroutine resumed: the host that
-                    // would have rethrown is gone, so report it instead of dropping it.
-                    NextTaskScheduler.PublishUnobservedTaskException(error.SourceException);
-                }
+                // The host disposes the enumerator on StopCoroutine. From here on the fault has no
+                // rethrow target, so whichever side loses the race publishes it instead of dropping it.
+                Volatile.Write(ref abandoned, 1);
+                var pending = Interlocked.Exchange(ref error, null);
+                if (pending != null) NextTaskScheduler.PublishUnobservedTaskException(pending.SourceException);
             }
         }
     }

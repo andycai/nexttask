@@ -120,7 +120,7 @@ namespace Next.Tasks
     // One-shot engine-clock timer behind CancelAfterSlim and TimeoutController. It is a pooled loop
     // item rather than a BCL timer: the BCL timer runs on a thread-pool thread, cannot read Time.time,
     // and allocates a Timer plus a callback registration per call.
-    internal sealed class LoopTimer : IPlayerLoopItem, ITaskPoolNode<LoopTimer>
+    internal sealed class LoopTimer : IPlayerLoopItem, IPlayerLoopItemDropped, ITaskPoolNode<LoopTimer>
     {
         static TaskPool<LoopTimer> pool;
 
@@ -173,6 +173,10 @@ namespace Next.Tasks
             disposed = true;
             target = null;
         }
+
+        // A runner Clear drops items without calling MoveNext: return the pooled timer so a teardown
+        // cannot strand it.
+        void IPlayerLoopItemDropped.OnLoopDropped() => Release();
 
         public bool MoveNext()
         {

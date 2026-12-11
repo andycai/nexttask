@@ -82,12 +82,12 @@
 | #5 `TimeoutWithoutException` | `d1defb9` | `RacePromise` 第四种配置；返回 `Succeeded` 的 `(IsTimeout, T)` / `bool` |
 | #6 `WaitWhile` / `WaitUntilCanceled` / `WaitUntilValueChanged`（含 #2 文档纠偏） | `5769f5e` | `WaitWhile` 复用取反标志；两个新 promise；README/ MIGRATION 与实现一致 |
 | #7 `Never` / `Forget(Action<Exception>)` / `ToCoroutine()` | `6199708` | `NeverPromise`；`ForgetState` 增加 handler 路由；`NextTask.Coroutine.cs` + PlayMode `InteropTests` |
-| 文档一致性（#2/#3/#4/#7） | `98e4c0d` | README / USAGE / MIGRATION / CHANGELOG 同步；PlayMode 计数 31/31 |
+| 文档一致性（#2/#3/#4/#7） | `98e4c0d` | README / USAGE / MIGRATION / CHANGELOG 同步；PlayMode 计数当时 31/31，审查修复后 32/32 |
 
 收尾验证（全部 `实测`，exit=0）：
 
 - `./scripts/verify.sh full`：宿主 + uninit/looprepair/raceuninit 探针 + tracking 趟（含正向对照）+ `NEXTTASK_TESTING` + `ENABLE_IL2CPP` 两趟，`ALL TESTS PASSED`。
-- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 4 例、销毁 token 的未激活路径）。
+- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 3 例、销毁 token 的未激活路径）。
 - `./scripts/bench.sh`：`verified=True`，零分配预算未回归。
 - `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit + 3 个审查修复 commit（`b98b733`、`c49b6a2`、`d8b6028`）。
 

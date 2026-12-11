@@ -868,8 +868,8 @@ public IEnumerator WaitsForLoad() => NextTask.DelayFrame(2).ToCoroutine();
 `NextTask` / `NextTask<T>` 的 `ToCoroutine()` 返回 `IEnumerator`，供 `[UnityTest]`、`StartCoroutine` 和
 `CustomYieldInstruction` 风格的旧代码使用。任务完成时协程恢复；故障从 `MoveNext()` 重抛。
 提前停止协程（`StopCoroutine`）**不会**取消任务——要取消就在启动协程时把 token 传进任务。
-`ToCoroutine()` 已经在该任务上注册了续体，所以同一实例不能再 `Forget(handler)`（会抛
-`Already continuation registered`）。提前停止后任务再抛出的故障会发布到
+首次 `MoveNext()` 时 `ToCoroutine()` 已经在该任务上注册了续体，所以同一实例不能再
+`Forget(handler)`（会抛 `Already continuation registered`）。提前停止后任务再抛出的故障会发布到
 `NextTaskScheduler.UnobservedTaskException`；要多路观察，就在上游先包一层再各自消费。
 
 ### 8.9 统一时序规则
