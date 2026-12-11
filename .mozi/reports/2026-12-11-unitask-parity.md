@@ -63,3 +63,9 @@
 - 与 UniTask 同 workload 的耗时与分配对比：未跑。
 
 状态：全部 `待确认`。
+
+## 已确认范围（2026-12-11）
+
+用户确认「按全部执行做」：执行 #1–#7 全部七项，含可选组的 `CancelAfterSlim`、`TimeoutController`、`Never`、`Forget(Action<Exception>)`、`ToCoroutine`。
+
+执行顺序：#1 → #3 → #4 → #5 → #6（含 #2）→ #7。每片一个 commit，逐片通过 `scripts/verify.sh`；收尾跑 `scripts/unity-tests.sh` 与 `bench.sh`，并派独立验收（B）与冷眼审查（C）。
