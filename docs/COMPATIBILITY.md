@@ -11,14 +11,15 @@
 | Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 32 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
 | IL2CPP（宿主条件编译） | ✅ 条件编译 | ✅ 宿主运行时 | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **已实测**（宿主，非 Player） |
-| macOS IL2CPP Player（本机 arm64） | ✅ | ✅ | `./scripts/il2cpp-smoke.sh` → 构建并实跑 Player，12/12 smoke 通过，日志 `backend IL2CPP` | **已实测**（Mach-O universal：x86_64 + arm64；本机 `uname -m` = arm64，跑的是 arm64 切片） |
+| macOS IL2CPP Player（universal 产物） | ✅ | ✅ | `./scripts/il2cpp-smoke.sh`（默认跑主机切片）；`PLAYER_ARCH=x86_64 ./scripts/il2cpp-smoke.sh` 跑 Rosetta 切片。两次都 12/12、日志 `backend IL2CPP cpu <arch>` | **已实测**（arm64 原生；x86_64 经 Rosetta，日志 `cpu X64`） |
 | WebGL IL2CPP | ⬜ | ⬜ | `./scripts/unity-build.sh WebGL`（Managed Stripping High） | **构建门已接入**；本机缺 WebGL 模块，未跑通 |
 | IL2CPP ARM64（iOS/Android 真机） | ⬜ | ⬜ | 需真机 | 待验证（macOS arm64 Player 已实跑，见上一行） |
 | HybridCLR 热更 | ⬜ | ⬜ | 需热更工程 | 待验证 |
 
 「宿主条件编译」与「macOS IL2CPP Player」的区别：前者只证明 `ENABLE_IL2CPP` 宏开启时
 `AsyncNextTaskMethodBuilder` 的延迟归还路径能编译、且宿主运行时的行为与默认分支一致。后者把同一份
-runtime 打进 IL2CPP Player 实跑（本机为 arm64）——12 项检查在 AOT 后端与真实 PlayerLoop 上真的执行了，
+runtime 打进 IL2CPP Player 实跑——12 项检查在 AOT 后端与真实 PlayerLoop 上真的执行了（arm64 原生与
+x86_64 Rosetta 各一遍，`PLAYER_ARCH` 选择切片），
 日志里由 `#if ENABLE_IL2CPP` 打出的 `backend IL2CPP` 标记确认没有跑错后端。这些检查覆盖等待原语的行为；
 Boehm GC 与延迟归还**没有独立断言**（`TaskTracker` 断言在 Player 构建里被编掉），只有「12/12 + 池化检查通过」的间接证据。仍未覆盖：iOS/Android/
 WebGL Player、ARM64 真机、HybridCLR 热更。PlayerBuildGate 刻意用 `ManagedStrippingLevel.Low`，
@@ -189,6 +190,23 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 **不在承诺内**：在非主线程完成 `AutoResetNextTaskCompletionSource` 会让续体在该线程执行（库不做线程编组）；`await IEnumerator` 仍不是完整协程替代——`AsyncOperation` 家族与下文列出的指令之外，
 任何未识别的 `YieldInstruction` 抛 `NotSupportedException`。
 
+### 与 UniTask 的整链对比（实测）
+
+同一 PlayerLoop、同一 workload：每轮 20 万个任务同时挂起、各 `await DelayFrame(1)`，7 轮 + 预热，
+两库交替先后（`./scripts/parity-bench.sh`，需本机有 UniTask 源码，临时嵌入后由 trap 删除）。
+
+| 运行 | NextTask CPU ms/20 万 | UniTask CPU ms/20 万 | 比 |
+| --- | --- | --- | --- |
+| 首跑（host load 57–84） | 909.0（中位） | 664.9 | 1.37× |
+| 复跑（host load 31–68） | 1441.5（中位） | 809.2 | 1.78× |
+
+- CPU 列是 `Process.TotalProcessorTime` 的全线程增量（含编辑器后台线程），是上界；wall clock 在高负载下
+  不可用，脚本里打印但不作解读。
+- 分配**没有**达到 parity：NextTask 稳态约 125 B/task，UniTask 在池饱和后 0–2.7 B/task。原因是保留上限
+  `TaskPool.MaxPoolSize = 65536`：20 万并发里约 13.4 万个 source 每轮重新分配。把上限提到 ≥ 并发数即可归零，
+  代价是常驻内存；默认值不改（`SetMaxPoolSize` 可用于按项目调）。
+- 分配列是 `GC.GetTotalMemory(false)` 差分，只表示「分配后尚未回收」，读方向不读绝对值。
+
 ### 线程与调度
 
 - `SwitchToMainThread` 是纯 awaitable：`OnCompleted` 无条件把续体交给 `PlayerLoopHelper.AddContinuation`，
@@ -261,5 +279,6 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ./scripts/il2cpp-smoke.sh      # 构建并实跑 macOS IL2CPP Player（12 项 smoke；构建约 10 分钟）
+PLAYER_ARCH=x86_64 ./scripts/il2cpp-smoke.sh  # 同上，跑 universal 产物的 Rosetta 切片
 UNITY=/path/to/Unity ./scripts/unity-build.sh WebGL # WebGL IL2CPP + High stripping 打包门
 ```

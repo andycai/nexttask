@@ -103,18 +103,35 @@ if [[ -z "$binary" || ! -x "$binary" ]]; then
   exit 1
 fi
 
-# The bundle is universal; assert the host-arch slice exists so "runs on arm64" is checked, not assumed.
+# The bundle is universal; assert the slice that will run exists, so "runs on arm64" (or x86_64) is
+# checked, not assumed. PLAYER_ARCH=x86_64 or arm64 selects a slice; anything else runs the host one.
 host_arch="$(uname -m)"
 binary_arch="$(/usr/bin/file -b "$binary")"
-echo "player arch: host=$host_arch binary=$binary_arch"
-if [[ "$host_arch" == "arm64" ]] && ! grep -q "arm64" <<< "$binary_arch"; then
-  echo "IL2CPP smoke FAILED: host is arm64 but $binary has no arm64 slice" >&2
+PLAYER_ARCH="${PLAYER_ARCH:-}"
+echo "player arch: host=$host_arch binary=$binary_arch requested=${PLAYER_ARCH:-native}"
+if [[ -n "$PLAYER_ARCH" && "$PLAYER_ARCH" != "arm64" && "$PLAYER_ARCH" != "x86_64" ]]; then
+  echo "IL2CPP smoke FAILED: PLAYER_ARCH must be arm64 or x86_64 (got $PLAYER_ARCH)" >&2
+  exit 2
+fi
+run_arch="${PLAYER_ARCH:-$host_arch}"
+if ! grep -q "$run_arch" <<< "$binary_arch"; then
+  echo "IL2CPP smoke FAILED: $binary has no $run_arch slice" >&2
   exit 1
 fi
 
-echo "==> launch $binary (batchmode, no graphics)"
+# A cross-arch run goes through `arch`, which needs Rosetta for x86_64 on Apple silicon.
+launch() {
+  if [[ "$run_arch" != "$host_arch" ]]; then
+    echo "==> launch ($run_arch via arch) $binary"
+    /usr/bin/arch -"$run_arch" "$@"
+  else
+    echo "==> launch ($run_arch) $binary"
+    "$@"
+  fi
+}
+
 player_log="$WORK/player.log"
-"$binary" -batchmode -nographics -logFile "$player_log" &
+launch "$binary" -batchmode -nographics -logFile "$player_log" &
 player_pid=$!
 
 # macOS has no coreutils `timeout` by default: poll the process and kill it on a hang, which is itself
@@ -154,6 +171,16 @@ if ! grep -q "PLAYER SMOKE INFO backend IL2CPP" "$player_log"; then
   # A Mono Player would run every check and still prove nothing about the AOT backend.
   echo "IL2CPP smoke FAILED: the Player log does not report 'backend IL2CPP'" >&2
   exit 1
+fi
+# Running the x86_64 slice under Rosetta is only proven by the process itself: the INFO line reports
+# RuntimeInformation.ProcessArchitecture, so a silent fallback to the host arch would fail here.
+if [[ -n "$PLAYER_ARCH" ]]; then
+  want_cpu="Arm64"
+  [[ "$PLAYER_ARCH" == "x86_64" ]] && want_cpu="X64"
+  if ! grep -q "PLAYER SMOKE INFO backend IL2CPP cpu $want_cpu" "$player_log"; then
+    echo "IL2CPP smoke FAILED: requested $PLAYER_ARCH but the Player did not report cpu $want_cpu" >&2
+    exit 1
+  fi
 fi
 if (( fail_count != 0 )); then
   echo "IL2CPP smoke FAILED: $fail_count check(s) failed" >&2

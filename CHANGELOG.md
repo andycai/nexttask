@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `scripts/il2cpp-smoke.sh` accepts `PLAYER_ARCH=arm64|x86_64` and runs that slice of the universal
+  Player (x86_64 through Rosetta on Apple silicon). The Player now prints
+  `PLAYER SMOKE INFO backend IL2CPP cpu <arch>` and the script requires the requested arch in that
+  line, so a silent fallback to the host arch fails the gate. Both slices pass 12/12.
+
 ### Fixed
 
 - Pooled promises could be returned to the pool twice. The return claim compared the version token and

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections;
+using System.Runtime.InteropServices;
 using System.Threading;
 using UnityEngine;
 
@@ -33,10 +34,12 @@ namespace Next.Tasks
             // Passing checks would otherwise each carry a Debug.Log stack trace in a development
             // Player, burying the lines this gate is grepped for. Errors keep theirs.
             Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
+            // The CPU is printed too: running the universal bundle's x86_64 slice under Rosetta must
+            // be visible in the log, not inferred from which arch `arch` was told to use.
 #if ENABLE_IL2CPP
-            Debug.Log($"{Tag} INFO backend IL2CPP");
+            Debug.Log($"{Tag} INFO backend IL2CPP cpu {RuntimeInformation.ProcessArchitecture}");
 #else
-            Debug.Log($"{Tag} INFO backend Mono");
+            Debug.Log($"{Tag} INFO backend Mono cpu {RuntimeInformation.ProcessArchitecture}");
 #endif
             Run();
         }
