@@ -64,6 +64,8 @@ SIGPIPE）、快照改用 `.complete` 哨兵、删掉死变量 `resumed`。
 - 已验证的是 **macOS arm64 IL2CPP Player**（universal 产物，本机 arm64 切片）。iOS/Android/WebGL Player、ARM64 真机、HybridCLR 仍未验证，
   `docs/COMPATIBILITY.md` 的平台矩阵按此分栏，不得把「macOS Player 通过」写成「IL2CPP 已验证」。
 - `ToCoroutine` 的停止/故障竞争另有确定性接缝 `NextTaskCoroutineSeam`（只在 `NEXTTASK_TESTING` 下编译，
-  `Tests.CoroutineRace.cs` 三个窗口逐个走到）；它不进 Player 构建，所以与 smoke 是两条证据。
+  `Tests.CoroutineRace.cs` 四个窗口逐个走到，其中一个靠 `InStopBeforeExchange` + 辅助线程进到跨线程取回
+  分支）；它不进 Player 构建，所以与 smoke 是两条证据，只覆盖 CoreCLR 宿主。接缝有两条门：`verify.sh`
+  在 `NEXTTASK_TESTING` pass 上要求 race 用例的标记行出现，并在普通构建的 dll 上 `strings` 断言类型不存在。
 - 12 项检查是 smoke 不是穷举：它钉住的是「启动、帧/时间等待、超时两分支、协程桥、取消、池化复用、
   `AsTask` 映射」这条主路径在新后端上仍然成立。
