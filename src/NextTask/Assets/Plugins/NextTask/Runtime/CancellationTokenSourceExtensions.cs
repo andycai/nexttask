@@ -99,8 +99,15 @@ namespace Next.Tasks
             finally
             {
                 timer = default;
-                cancellationTokenSource.Cancel();
-                cancellationTokenSource.Dispose();
+                try
+                {
+                    cancellationTokenSource.Cancel();
+                }
+                finally
+                {
+                    // Cancel() rethrows callbacks registered on the token; Dispose() must still run.
+                    cancellationTokenSource.Dispose();
+                }
             }
         }
 

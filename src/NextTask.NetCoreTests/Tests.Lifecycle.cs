@@ -691,6 +691,12 @@ static partial class Tests
     /// </summary>
     internal static int RunUninitializedProbe()
     {
+#if NEXTTASK_TASK_TRACKING
+        TaskTracker.Enabled = true;
+        TaskTracker.Clear();
+#endif
+        var baseline = TaskTracker.Count;
+        var beforePool = TaskPool.PooledCount;
         try
         {
             NextTask.Delay(1);
@@ -700,13 +706,46 @@ static partial class Tests
         catch (InvalidOperationException ex) when (ex.Message.Contains("not initialized"))
         {
             Console.WriteLine($"PASS  uninit: actionable error before Initialize ({ex.Message})");
-            return 0;
         }
         catch (Exception ex)
         {
             Console.WriteLine($"FAIL  uninit: expected InvalidOperationException, got {ex.GetType().Name}: {ex.Message}");
             return 1;
         }
+
+        // Every delayed/waiting kind rents a pooled promise before the loop is validated. A throw
+        // from AddAction must put that promise back; otherwise the tracker entry it registered on
+        // Rent() outlives the failure. Each kind is created separately so one leak is attributable.
+        var kinds = new (string Name, Action Create)[]
+        {
+            ("Yield", () => NextTask.Yield(CancellationToken.None)),
+            ("NextFrame", () => NextTask.NextFrame()),
+            ("Delay", () => NextTask.Delay(TimeSpan.FromMilliseconds(1))),
+            ("DelayFrame", () => NextTask.DelayFrame(1)),
+        };
+        foreach (var kind in kinds)
+        {
+            try
+            {
+                kind.Create();
+                Console.WriteLine($"FAIL  uninit/{kind.Name}: creation before Initialize returned normally");
+                return 1;
+            }
+            catch (InvalidOperationException) { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"FAIL  uninit/{kind.Name}: unexpected {ex.GetType().Name}: {ex.Message}");
+                return 1;
+            }
+        }
+
+        var after = TaskTracker.Count;
+        var afterPool = TaskPool.PooledCount;
+        // The tracker must be unchanged (Rent() registered an entry; the rollback removed it) and
+        // the pool must have grown: a leaked promise would leave its entry tracked instead.
+        var ok = after == baseline && afterPool > beforePool;
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  uninit: failed scheduling returns its rent (tracker {after}/{baseline}, pool {afterPool}/{beforePool})");
+        return ok ? 0 : 1;
     }
 
     /// <summary>Ensures a race promise rented before loop validation is returned on AddAction failure.</summary>

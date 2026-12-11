@@ -342,7 +342,15 @@ namespace Next.Tasks
                 result.depth = 1;
                 result.cancellationToken = cancellationToken;
                 result.updateEntries = 1;
-                PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, result);
+                try
+                {
+                    PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(result.core.Version);
+                    throw;
+                }
                 token = result.core.Version;
                 return result;
             }
@@ -759,7 +767,15 @@ namespace Next.Tasks
 
             if (!operation.isDone)
             {
-                PlayerLoopHelper.AddAction(timing, promise);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, promise);
+                }
+                catch
+                {
+                    promise.ReturnToPool(promise.core.Version);
+                    throw;
+                }
             }
             else
             {

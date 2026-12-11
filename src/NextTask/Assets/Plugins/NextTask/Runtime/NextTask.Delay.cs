@@ -246,6 +246,9 @@ namespace Next.Tasks
         public static NextTask WaitUntilCanceled(CancellationToken cancellationToken, PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             if (cancellationToken.IsCancellationRequested) return NextTask.CompletedTask;
+            // A token that can never fire is the same "nothing happened" task as Never: polling it every
+            // frame would burn the loop for the rest of the process (UniTask pays that cost; we don't).
+            if (!cancellationToken.CanBeCanceled) return Never(cancellationToken);
             return new NextTask(WaitUntilCanceledPromise.Create(cancellationToken, timing, out var token), token);
         }
 
@@ -289,7 +292,15 @@ namespace Next.Tasks
             {
                 var result = Rent();
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(result.core.Version);
+                    throw;
+                }
                 token = result.core.Version;
                 return result;
             }
@@ -312,7 +323,15 @@ namespace Next.Tasks
                 var result = Rent();
                 result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(result.core.Version);
+                    throw;
+                }
                 token = result.core.Version;
                 return result;
             }
@@ -353,7 +372,15 @@ namespace Next.Tasks
                 result.deadline = canReadNow ? NextTaskClock.Now(delayType) + result.duration : 0d;
                 result.initialFrame = canReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(result.core.Version);
+                    throw;
+                }
                 token = result.core.Version;
                 return result;
             }
@@ -393,7 +420,15 @@ namespace Next.Tasks
                 result.delayFrameCount = delayFrameCount;
                 result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(result.core.Version);
+                    throw;
+                }
                 token = result.core.Version;
                 return result;
             }

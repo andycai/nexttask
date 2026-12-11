@@ -475,6 +475,9 @@ await NextTask.Never(ct);                                   // 永不完成，�
 - `WaitUntilValueChanged` 在**创建时**采样一次初始值；`monitorFunction` 有异常 → Faulted；目标 Unity 对象被销毁 → `Canceled`；`equalityComparer` 为空时用 `EqualityComparer<U>.Default`。
 - `WaitUntilCanceled` 的 token 是**数据**，不是任务的取消源：触发时任务 `Succeeded`，`await` 不抛异常。已取消的 token 立即完成。
 - `Never()` 没有 token 时永不完成；带 token 时在 token 触发后变为 `Canceled`。
+- `Never(CancellationToken.None)` 不排任何每帧任务：它一次也不轮到，代价为零；
+  但 tracker 会一直把它算作 pending，直到进程结束（这类任务本来就没有结束边界）。
+- `WaitUntilCanceled()` 拿到不可取消的 token 时等同 `Never()`：永不完成。
 - 三者都按 tick 轮询，取消/完成在下一 tick 被观察到。
 
 ## 6. 等待 Unity 对象
@@ -864,8 +867,10 @@ public IEnumerator WaitsForLoad() => NextTask.DelayFrame(2).ToCoroutine();
 
 `NextTask` / `NextTask<T>` 的 `ToCoroutine()` 返回 `IEnumerator`，供 `[UnityTest]`、`StartCoroutine` 和
 `CustomYieldInstruction` 风格的旧代码使用。任务完成时协程恢复；故障从 `MoveNext()` 重抛。
-提前停止协程（`StopCoroutine`）**不会**取消任务——那份任务需要自己 `Forget()` 或取消。
-提前停止后任务再抛出的故障没有人观察（迭代器已被 Dispose），用 `Forget(handler)` 兜住它。
+提前停止协程（`StopCoroutine`）**不会**取消任务——要取消就在启动协程时把 token 传进任务。
+`ToCoroutine()` 已经在该任务上注册了续体，所以同一实例不能再 `Forget(handler)`（会抛
+`Already continuation registered`）。提前停止后任务再抛出的故障会发布到
+`NextTaskScheduler.UnobservedTaskException`；要多路观察，就在上游先包一层再各自消费。
 
 ### 8.9 统一时序规则
 

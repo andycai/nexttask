@@ -131,11 +131,13 @@ namespace Next.Tasks
         public ref AwakeMonitor NextNode => ref nextNode;
 
         GameObjectDestroyCanceller canceller;
+        bool released;
 
         internal static void Start(GameObjectDestroyCanceller target)
         {
             if (!pool.TryPop(out var monitor)) monitor = new AwakeMonitor();
             monitor.canceller = target;
+            monitor.released = false;
             try
             {
                 PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, monitor);
@@ -181,6 +183,10 @@ namespace Next.Tasks
 
         void Release()
         {
+            // Release runs from three MoveNext exits and from the Start failure path; a second push
+            // would put one instance behind two pool entries.
+            if (released) return;
+            released = true;
             canceller = null;
             pool.TryPush(this);
         }

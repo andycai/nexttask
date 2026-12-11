@@ -87,7 +87,7 @@
 收尾验证（全部 `实测`，exit=0）：
 
 - `./scripts/verify.sh full`：宿主 + uninit/looprepair/raceuninit 探针 + tracking 趟（含正向对照）+ `NEXTTASK_TESTING` + `ENABLE_IL2CPP` 两趟，`ALL TESTS PASSED`。
-- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 2 例、销毁 token 的未激活路径）。
+- `./scripts/unity-tests.sh`：EditMode 13/13，PlayMode 32/32（新增 `InteropTests` 4 例、销毁 token 的未激活路径）。
 - `./scripts/bench.sh`：`verified=True`，零分配预算未回归。
 - `git log --oneline 8497667..HEAD`：上述 6 个实现 commit + 1 个文档 commit。
 
