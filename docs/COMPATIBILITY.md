@@ -248,8 +248,13 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 
 - **一个进程一个世界线程**：`InitializeManual()` 的首个调用者成为世界线程，`IsMainThread` 只在那里为真。
   跨线程 hop 与 `Task.AsNextTask()` 仍会回到这条线程（实测）。静态字段是既有限制，多世界需要重写而不是配置。
-- **等待是轮询，不是时间轮**：每个停放中的等待每 `Pump()` 被访问一次。实测约 43 ns/等待/次
-  （1k→200k 停放，1k 与 200k 每纳秒一致），因此 10 万并发等待约占 4 ms/帧。
+- **时间等待不再逐 tick 轮询**：`Delay` 的 promise 已解析 deadline 后会被 runner 收进暂存批，
+  每 `Pump()` 只读一次时钟、查一次分组 token（`(DelayType, CancellationToken)` 组合，上限 16 组），
+  到期或取消时整批放回来重新逐项判定。实测 20 万条 1 小时延时从 3.13 ms/帧降到 <1 µs/帧
+  （`dotnet run -c Release --project src/NextTask.NetCoreTests -- delaypump`）。混合多 token/多时钟时
+  退化为逐项轮询，结果不变。
+- **逐帧求值的等待仍是轮询**：`DelayFrame`、`Yield`、`WaitUntil`/`WaitWhile` 与 `AsyncOperation`/
+  `IEnumerator` 桥接每 tick 被访问一次，实测约 43 ns/等待/次（1k→200k 停放一致），10 万并发约 4 ms/帧。
 - **帧号只在 `Pump()` 前进**：`NextFrame` / `DelayFrame` 与 Unity 一样不创建当帧完成；
   `Pump(timing)` 不进帧号，用于单独驱动 FixedUpdate。
 - **取消仍然是每 tick 轮询**：没有同步短路，也没有时间轮唤醒。
@@ -277,6 +282,7 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 ./scripts/server-tests.sh      # 手动构建（服务端）：无 UnityEngine、确定性时钟、分配预算
 ./scripts/server-tests.sh full # 追加 NEXTTASK_TASK_TRACKING 一趟（tracker 断言是真的）
 ./scripts/bench.sh             # 分配与耗时基准
+dotnet run -c Release --project src/NextTask.NetCoreTests -- delaypump  # 20 万条长延时的稳态 pump 成本
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ./scripts/il2cpp-smoke.sh      # 构建并实跑 macOS IL2CPP Player（12 项 smoke；构建约 10 分钟）
 PLAYER_ARCH=x86_64 ./scripts/il2cpp-smoke.sh  # 同上，跑 universal 产物的 Rosetta 切片
