@@ -8,16 +8,20 @@
 | --- | --- | --- | --- | --- |
 | .NET 8（宿主，stub UnityEngine） | ✅ | ✅ | `dotnet run -c Release --project src/NextTask.NetCoreTests`（stub UnityEngine，走真注入的 player loop） | **已实测** |
 | .NET 8（手动构建，无 UnityEngine） | ✅ | ✅ | `./scripts/server-tests.sh`（`NEXTTASK_NETCORE` + `InitializeManual()`/`Pump()`） | **已实测**，宿主 .NET 判定 |
-| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 25 | **已实测** |
+| Unity Editor 2022.3 | ✅ | ✅ | `./scripts/unity-tests.sh` → EditMode 13 / PlayMode 32 | **已实测** |
 | Unity Mono（Player） | ✅ | ⬜ | 依赖打包运行，未在真机验证 | 待验证 |
-| IL2CPP | ✅ 条件编译 | ⬜ | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **仅条件编译**，非真机 |
+| IL2CPP（宿主条件编译） | ✅ 条件编译 | ✅ 宿主运行时 | `ENABLE_IL2CPP` 分支编译 + 宿主运行时行为 | **已实测**（宿主，非 Player） |
+| macOS IL2CPP Player（本机） | ✅ | ✅ | `./scripts/il2cpp-smoke.sh` → 构建并实跑 Player，12/12 smoke 通过，日志 `backend IL2CPP` | **已实测**（x86_64 可执行文件在本机运行；非 ARM64 真机） |
 | WebGL IL2CPP | ⬜ | ⬜ | `./scripts/unity-build.sh WebGL`（Managed Stripping High） | **构建门已接入**；本机缺 WebGL 模块，未跑通 |
 | IL2CPP ARM64 | ⬜ | ⬜ | 需真机 | 待验证 |
 | HybridCLR 热更 | ⬜ | ⬜ | 需热更工程 | 待验证 |
 
-「仅条件编译」的含义：`ENABLE_IL2CPP` 宏开启时，`AsyncNextTaskMethodBuilder` 的延迟归还路径
-能编译，并且在宿主运行时的行为与默认分支一致。这**不能**证明 IL2CPP 后端下同样成立——
-IL2CPP 的 AOT 约束、泛型实例化与 GC 行为都未被覆盖。
+「宿主条件编译」与「macOS IL2CPP Player」的区别：前者只证明 `ENABLE_IL2CPP` 宏开启时
+`AsyncNextTaskMethodBuilder` 的延迟归还路径能编译、且宿主运行时的行为与默认分支一致。后者把同一份
+runtime 打进 IL2CPP Player 实跑——AOT 泛型实例化、Boehm GC 与 `ENABLE_IL2CPP` 分支都真的执行了，
+日志里由 `#if ENABLE_IL2CPP` 打出的 `backend IL2CPP` 标记确认没有跑错后端。仍未覆盖：iOS/Android/
+WebGL Player、ARM64 真机、HybridCLR 热更。PlayerBuildGate 刻意用 `ManagedStrippingLevel.Low`，
+所以裁剪风险仍属 WebGL 那道门（High stripping）。
 
 WebGL「构建门已接入」的含义：`unity-build.sh` 会切到 WebGL、使用 IL2CPP 与 Managed Stripping High
 打包一个包含 runtime 组件的最小场景，能抓编译、裁剪与链接失败。该命令成功前，上表编译/运行都保持未验证；即使成功，
@@ -255,5 +259,6 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 ./scripts/server-tests.sh full # 追加 NEXTTASK_TASK_TRACKING 一趟（tracker 断言是真的）
 ./scripts/bench.sh             # 分配与耗时基准
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
+./scripts/il2cpp-smoke.sh      # 构建并实跑 macOS IL2CPP Player（12 项 smoke；构建约 10 分钟）
 UNITY=/path/to/Unity ./scripts/unity-build.sh WebGL # WebGL IL2CPP + High stripping 打包门
 ```

@@ -4,6 +4,13 @@
 
 ### Added
 
+- `scripts/il2cpp-smoke.sh`: builds a macOS IL2CPP Player and **runs** it. `PlayerSmoke` (compiled in
+  only through `extraScriptingDefines = NEXTTASK_PLAYER_SMOKE`) drives twelve checks on the real
+  PlayerLoop — frame/time delays, `TimeoutWithoutException` both branches, `ToCoroutine`, `CancelAfterSlim`,
+  `Never`, the never-activated destroy token, 200 pooled awaits and `AsTask` mapping — then quits with
+  the verdict. This is the first gate that executes the AOT backend, the Boehm GC and the
+  `ENABLE_IL2CPP` deferred-return branch; the host suite and the Editor tests are Mono only.
+
 - `GetCancellationTokenOnDestroy()` now also cancels for an object that was **never activated**: Unity
   calls `OnDestroy` only for objects that were awake, so an inactive object's token used to stay live
   forever (a task waiting on it leaked). The canceller records `awakeCalled` and installs an

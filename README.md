@@ -78,6 +78,7 @@
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） | `host` — pending `GetResult` 回归 |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 | `host` — 完成未 await 的 `Status` 用例 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） | `./scripts/verify.sh il2cpp`（含 `ENABLE_IL2CPP+NEXTTASK_TASK_TRACKING` 趟、`il2cppdefer` 探针） |
+| macOS IL2CPP Player 实跑（AOT + Boehm GC + 延迟归还分支） | ✅ 12 项 smoke 全过，日志自带 `backend IL2CPP`（`#if ENABLE_IL2CPP` 输出的标记） | `./scripts/il2cpp-smoke.sh`（构建 + 启动 Player + grep 判定） |
 | 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 32/32（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 32/32 |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` | `unity` — PlayMode 协程逐帧差分 |
 | 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 | `unity` — PlayMode 真实 `Resources.LoadAsync` |
@@ -93,7 +94,7 @@
 | 有界池 + 统计 + 清理；超限分配已测量 | ✅ 实测（50k 在池内 0 B/op，200k 超限 21.51 B/op） | `./scripts/bench.sh`（50k 在池内 / 200k 超限） |
 | `WhenAll` 2/3/4 元零分配 | ✅ 实测 0/0/0 B/op | `./scripts/bench.sh`（2/3/4 元） |
 | `WhenAll`/`WhenAny` 组合器自身零分配 | ✅ 实测：非泛型数组 264→0、`WhenAny` 168→0、异构 `WhenAny` 96→0；`WhenAll<T>` 数组 304→40（只剩调用方要的结果数组）。预算已写进 `scripts/bench.sh`，超了直接 FAIL | `./scripts/bench.sh`（组合器分配） |
-| IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；条件编译通过**不**代替真机验证 | 未验证 — 需要真机（`⬜` 不是通过） |
+| IL2CPP ARM64 + HybridCLR 真机运行 | ⬜ 待真机；macOS IL2CPP Player 已实跑，但 iOS/Android/WebGL 与 HybridCLR 仍未验证 | 未验证 — 需要真机（`⬜` 不是通过） |
 | Editor 与真机时序（WaitForEndOfFrame 不撕裂） | ⬜ `猜测` 不等价，待真实截屏/时序对比；详见 `docs/COMPATIBILITY.md` | 未验证 — 需要真实截屏/时序（`猜测`，不是通过） |
 
 宿主侧行为测试（非 Unity 环境，stub UnityEngine + 真实注入的 player loop）：`src/NextTask.NetCoreTests`。
@@ -103,6 +104,7 @@
 ```bash
 ./scripts/verify.sh            # 宿主测试
 ./scripts/verify.sh il2cpp     # 宿主测试（含 tracker 真断言一趟）+ ENABLE_IL2CPP 条件编译分支
+./scripts/il2cpp-smoke.sh      # 构建并实跑 macOS IL2CPP Player（AOT/GC/延迟归还分支）
 ./scripts/server-tests.sh      # 手动构建（服务端）：无 UnityEngine、确定性时钟、分配预算
 ./scripts/server-tests.sh full # 追加 tracker 真断言一趟 + 试用样板（会话/超时/取消/周期任务）
 dotnet run -c Release --project src/NextTask.ServerSample -- 3 200   # 只跑试用样板
@@ -110,7 +112,7 @@ dotnet run -c Release --project src/NextTask.ServerSample -- 3 200   # 只跑试
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ```
 
-任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
+任一断言失败，进程以非零退出。平台验证矩阵与语义边界见 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md)，从 UniTask 迁移见 [`docs/MIGRATION.md`](docs/MIGRATION.md)，发版流程见 [`docs/RELEASING.md`](docs/RELEASING.md)。`ENABLE_IL2CPP` 分支只证明条件编译路径能编译并在宿主运行时里行为正确，**不等于** IL2CPP/HybridCLR 真机验证；`il2cpp-smoke.sh` 补上 macOS IL2CPP Player 的实跑，但 iOS/Android/WebGL 与 HybridCLR 仍待真机。注意：`.csproj` 固定 `TieredCompilation=false`——分层 JIT 的栈活跃度会让"刚死亡对象"在 finalizer 测试中被意外生根，属宿主 JIT 伪影，非库缺陷。
 
 CI 跑的是同一条命令（`.github/workflows/ci.yml` 调用 `./scripts/ci.sh`），因此本地通过即是 CI 层面的证据，而不是两句互不相关的话。Unity 侧（`./scripts/unity-tests.sh`）需要带 license 的编辑器，不在 CI 里，也不假装在。
 
