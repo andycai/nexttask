@@ -107,5 +107,6 @@
 已知缺口（`推断`）：
 
 - `ToCoroutine` 提前 `StopCoroutine` 不取消任务（文档已写明）；IL2CPP/真机未验证（沿用 `docs/COMPATIBILITY.md`）。
+  - 2026-12-11 后续：新增 `scripts/il2cpp-smoke.sh` + `PlayerSmoke`，macOS arm64 IL2CPP Player 实跑 12/12（提交 `d6174e9`，`dbe4114` 复审收紧）。这条缺口收窄为「macOS Player 之外的真机未验证」；见 [`docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md`](docs/mozi/agent-notes/implemented/testing/2026-12-11-il2cpp-player-smoke.md)。
 - `ToCoroutine` 停止与故障竞争的窗口已用 CAS 收口，但该时序没有测试能稳定钉住，证据是审查推演 + 代码结构（`推断`）。
 - #1 的 fake-null 监视依赖每帧一次 `== null`；该钩子只在 `awakeCalled == false` 的路径安装（`CancellationTokenExtensions.cs` 的 `if (!awakeCalled && !monitorStarted)` 门控，`推断`），因而“从未激活就取 token”的对象才多这一项开销。

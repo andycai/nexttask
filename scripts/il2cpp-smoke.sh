@@ -87,11 +87,18 @@ if [[ $build_status -ne 0 ]]; then
 fi
 grep -F "Player gate built" "$build_log" | tail -1 || echo "WARNING: build marker 'Player gate built' missing from $build_log" >&2
 
-# The executable is named after the .app bundle (UnityProject), not hardcoded: a renamed bundle would
-# otherwise make this gate fail with "no binary found" instead of running.
-binary="$APP/Contents/MacOS/$(basename "$APP" .app)"
+# The executable is CFBundleExecutable from Info.plist (Product Name, not the bundle name — here the
+# bundle is NextTask.app while the binary is UnityProject). Fall back to the one executable in MacOS/.
+binary=""
+if [[ -f "$APP/Contents/Info.plist" ]]; then
+  exe_name="$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist" 2>/dev/null || true)"
+  [[ -n "$exe_name" ]] && binary="$APP/Contents/MacOS/$exe_name"
+fi
 if [[ ! -x "$binary" ]]; then
-  echo "no Player binary at $binary" >&2
+  binary="$(find "$APP/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -1)"
+fi
+if [[ -z "$binary" || ! -x "$binary" ]]; then
+  echo "no Player binary found under $APP/Contents/MacOS" >&2
   exit 1
 fi
 
