@@ -749,6 +749,9 @@ static partial class Tests
         RunTimeoutWithoutException();
         RunWaitHelpers();
         RunInterop();
+#if NEXTTASK_TESTING
+        RunCoroutineStopRace();
+#endif
         RunCancelAfterSlim();
         RunTimeoutController();
         RunSuppressCancellationThrow();

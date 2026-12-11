@@ -71,7 +71,12 @@ namespace Next.Tasks
                     // Claim the single delivery slot. A stop may already have taken it (abandoned, or
                     // the finally ran first), in which case no host is left to rethrow to.
                     var captured = ExceptionDispatchInfo.Capture(ex);
-                    if (Volatile.Read(ref abandoned) != 0)
+                    var stoppedBeforeClaim = Volatile.Read(ref abandoned) != 0;
+#if NEXTTASK_TESTING
+                    NextTaskCoroutineSeam.Run(NextTaskCoroutineSeam.BeforeClaim);
+                    stoppedBeforeClaim = Volatile.Read(ref abandoned) != 0;
+#endif
+                    if (stoppedBeforeClaim)
                     {
                         NextTaskScheduler.PublishUnobservedTaskException(ex);
                     }
@@ -79,15 +84,26 @@ namespace Next.Tasks
                     {
                         NextTaskScheduler.PublishUnobservedTaskException(ex);
                     }
-                    else if (Volatile.Read(ref abandoned) != 0 &&
-                             ReferenceEquals(Interlocked.Exchange(ref error, null), captured))
+                    else
                     {
-                        // The stop's finally ran between the first read and the store, so its exchange
-                        // saw an empty slot. Take the captured fault back and report it here.
-                        NextTaskScheduler.PublishUnobservedTaskException(ex);
+                        var stoppedAfterClaim = Volatile.Read(ref abandoned) != 0;
+#if NEXTTASK_TESTING
+                        NextTaskCoroutineSeam.Run(NextTaskCoroutineSeam.AfterClaim);
+                        stoppedAfterClaim = Volatile.Read(ref abandoned) != 0;
+#endif
+                        if (stoppedAfterClaim &&
+                            ReferenceEquals(Interlocked.Exchange(ref error, null), captured))
+                        {
+                            // The stop's finally ran between the first read and the store, so its
+                            // exchange saw an empty slot. Take the captured fault back and report it here.
+                            NextTaskScheduler.PublishUnobservedTaskException(ex);
+                        }
                     }
                 }
 
+#if NEXTTASK_TESTING
+                NextTaskCoroutineSeam.Run(NextTaskCoroutineSeam.BeforeDelivery);
+#endif
                 Volatile.Write(ref completed, 1);
             });
 
@@ -108,3 +124,34 @@ namespace Next.Tasks
         }
     }
 }
+
+#if NEXTTASK_TESTING
+    /// <summary>
+    /// Test-only interleaving points for the stop/fault race in <see cref="CoroutineRunner"/>. A test
+    /// parks here and disposes the enumerator (or lets the continuation run) on a single thread, so the
+    /// window is exercised deterministically instead of by timing luck. Compiled out of shipping builds.
+    /// Hooks are wrapped: a throwing hook must not be able to corrupt the delivery state it observes.
+    /// </summary>
+    static class NextTaskCoroutineSeam
+    {
+        /// <summary>Runs after the fault is captured and the first abandoned read, before the claim.</summary>
+        internal static Action BeforeClaim;
+
+        /// <summary>Runs after the claim succeeded, before the abandoned re-check.</summary>
+        internal static Action AfterClaim;
+
+        /// <summary>Runs after the delivery decision, before the completion flag is written.</summary>
+        internal static Action BeforeDelivery;
+
+        internal static void Run(Action hook)
+        {
+            try
+            {
+                hook?.Invoke();
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+#endif
