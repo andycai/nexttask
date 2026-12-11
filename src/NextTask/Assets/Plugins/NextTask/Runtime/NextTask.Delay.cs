@@ -250,6 +250,17 @@ namespace Next.Tasks
         }
 
         /// <summary>
+        /// A task that never completes on its own; it is canceled when <paramref name="cancellationToken"/>
+        /// fires. Useful as a "nothing happened" arm in a race, or as the body of a wait that only ends
+        /// when the caller is torn down.
+        /// </summary>
+        public static NextTask Never(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested) return NextTask.FromCanceled(cancellationToken);
+            return new NextTask(NeverPromise.Create(cancellationToken, PlayerLoopTiming.Update, out var token), token);
+        }
+
+        /// <summary>
         /// Waits for <paramref name="monitorFunction"/>(<paramref name="target"/>) to differ from the value
         /// sampled at call time, then delivers the new value. A destroyed <see cref="UnityEngine.Object"/>
         /// target cancels the task. The comparison uses <paramref name="equalityComparer"/>, or the default
@@ -411,6 +422,27 @@ namespace Next.Tasks
             {
                 currentFrameCount = default;
                 delayFrameCount = default;
+                cancellationToken = default;
+            }
+        }
+
+        sealed class NeverPromise : LoopPromise<NeverPromise, AsyncUnit>
+        {
+            public static INextTaskSource Create(CancellationToken cancellationToken, PlayerLoopTiming timing, out int token)
+            {
+                var result = Rent();
+                result.cancellationToken = cancellationToken;
+                PlayerLoopHelper.AddAction(timing, result);
+                token = result.core.Version;
+                return result;
+            }
+
+            // Only the base's cancellation check can end this promise; the frame callback is a no-op
+            // that keeps the cancellation observation on the requested timing.
+            protected override bool MoveNextCore() => true;
+
+            protected override void ResetState()
+            {
                 cancellationToken = default;
             }
         }

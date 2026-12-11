@@ -90,6 +90,45 @@ static partial class Tests
             Check(seen.Count == 0, $"forget filters OperationCanceledException by default (got {seen.Count})");
         });
 
+        // 25. Forget(handler) routes the fault to the handler instead of the global sink.
+        WithUnobservedHandler(seen =>
+        {
+            var handled = new System.Collections.Generic.List<Exception>();
+            var task = FaultsAfterOneFrame();
+            task.Forget(ex => handled.Add(ex));
+            HostLoop.Pump(8);
+
+            Check(handled.Count == 1 && handled[0] is InvalidOperationException,
+                $"forget(handler) delivers the fault to the handler (got {handled.Count})");
+            Check(seen.Count == 0, $"forget(handler) keeps the fault out of the global sink (got {seen.Count})");
+        });
+
+        // 26. A canceled task does not call the handler; cancellation is not a fault.
+        {
+            var calls = 0;
+            NextTask.FromCanceled(new CancellationToken(canceled: true)).Forget(_ => calls++);
+            HostLoop.Pump(2);
+            Check(calls == 0, $"forget(handler) stays quiet on cancellation (got {calls})");
+        }
+
+        // 27. A throwing handler is reported to the global sink instead of being lost.
+        WithUnobservedHandler(seen =>
+        {
+            var task = FaultsAfterOneFrame();
+            task.Forget(_ => throw new ApplicationException("handler boom"));
+            HostLoop.Pump(8);
+            Check(seen.Count == 1 && seen[0] is ApplicationException,
+                $"a throwing forget handler is published to the sink (got {seen.Count})");
+        });
+
+        // 28. The handler overload rejects null like any other callback.
+        {
+            bool threw = false;
+            try { NextTask.FromResult(1).Forget(null); }
+            catch (ArgumentNullException) { threw = true; }
+            Check(threw, "forget(null) is rejected");
+        }
+
         return failures;
     }
 

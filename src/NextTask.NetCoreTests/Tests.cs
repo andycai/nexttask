@@ -748,6 +748,7 @@ static partial class Tests
         RunTimeout();
         RunTimeoutWithoutException();
         RunWaitHelpers();
+        RunInterop();
         RunCancelAfterSlim();
         RunTimeoutController();
         RunSuppressCancellationThrow();

@@ -26,6 +26,7 @@ namespace Next.Tasks
 
         INextTaskSource source;
         int token;
+        Action<Exception> exceptionHandler;
 
         static readonly Action<object> InvokeContinuation = Continuation;
 
@@ -36,6 +37,9 @@ namespace Next.Tasks
         }
 
         public static void Register(INextTaskSource source, int token)
+            => Register(source, token, null);
+
+        public static void Register(INextTaskSource source, int token, Action<Exception> exceptionHandler)
         {
             EnsurePoolRegistered();
             if (!pool.TryPop(out var state))
@@ -45,6 +49,7 @@ namespace Next.Tasks
 
             state.source = source;
             state.token = token;
+            state.exceptionHandler = exceptionHandler;
             // Throws on a stale token exactly like a double await would, so a second take-over of the
             // same task can never silently consume somebody else's rented instance. The rented
             // state still has to go back to its pool on that path — the throw is expected, a leak is not.
@@ -56,6 +61,7 @@ namespace Next.Tasks
             {
                 state.source = null;
                 state.token = 0;
+                state.exceptionHandler = null;
                 pool.TryPush(state);
                 throw;
             }
@@ -66,25 +72,48 @@ namespace Next.Tasks
             var self = (ForgetState)state;
             var source = self.source;
             var token = self.token;
+            var handler = self.exceptionHandler;
 
             self.source = null;
             self.token = 0;
+            self.exceptionHandler = null;
             pool.TryPush(self);
 
-            Consume(source, token);
+            Consume(source, token, handler);
         }
 
         public static void Consume(INextTaskSource source, int token)
+            => Consume(source, token, null);
+
+        static void Consume(INextTaskSource source, int token, Action<Exception> exceptionHandler)
         {
             try
             {
                 source.GetResult(token);
             }
+            catch (OperationCanceledException)
+            {
+                // Cancellation is control flow, not a fault: neither the handler nor the sink sees it.
+            }
             catch (Exception ex)
             {
-                // Same routing as an exception nobody looked at: UnobservedTaskException, with
-                // OperationCanceledException filtered out by default.
-                NextTaskScheduler.PublishUnobservedTaskException(ex);
+                if (exceptionHandler == null)
+                {
+                    // Same routing as an exception nobody looked at: UnobservedTaskException, with
+                    // OperationCanceledException filtered out by default.
+                    NextTaskScheduler.PublishUnobservedTaskException(ex);
+                    return;
+                }
+
+                try
+                {
+                    exceptionHandler(ex);
+                }
+                catch (Exception handlerError)
+                {
+                    // A throwing handler must not turn a delivered fault into a lost one.
+                    NextTaskScheduler.PublishUnobservedTaskException(handlerError);
+                }
             }
         }
     }
@@ -102,6 +131,18 @@ namespace Next.Tasks
             if (source == null) return; // default/completed: nothing to take over
             ForgetState.Register(source, token);
         }
+
+        /// <summary>
+        /// Take over a task nobody will await and route a fault to <paramref name="exceptionHandler"/>
+        /// instead of <see cref="NextTaskScheduler.UnobservedTaskException"/>. Cancellation does not call
+        /// the handler. A throwing handler is reported to the unobserved sink.
+        /// </summary>
+        public void Forget(Action<Exception> exceptionHandler)
+        {
+            if (exceptionHandler == null) throw new ArgumentNullException(nameof(exceptionHandler));
+            if (source == null) return;
+            ForgetState.Register(source, token, exceptionHandler);
+        }
     }
 
     public readonly partial struct NextTask<T>
@@ -114,6 +155,18 @@ namespace Next.Tasks
         {
             if (source == null) return;
             ForgetState.Register(source, token);
+        }
+
+        /// <summary>
+        /// Take over a task nobody will await, discarding its result and routing a fault to
+        /// <paramref name="exceptionHandler"/> instead of the unobserved sink. Cancellation does not call
+        /// the handler.
+        /// </summary>
+        public void Forget(Action<Exception> exceptionHandler)
+        {
+            if (exceptionHandler == null) throw new ArgumentNullException(nameof(exceptionHandler));
+            if (source == null) return;
+            ForgetState.Register(source, token, exceptionHandler);
         }
     }
 
