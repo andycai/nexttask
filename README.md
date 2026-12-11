@@ -78,7 +78,7 @@
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） | `host` — pending `GetResult` 回归 |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 | `host` — 完成未 await 的 `Status` 用例 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） | `./scripts/verify.sh il2cpp`（含 `ENABLE_IL2CPP+NEXTTASK_TASK_TRACKING` 趟、`il2cppdefer` 探针） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 31/31（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 31/31 |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 31/31（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 32/32 |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` | `unity` — PlayMode 协程逐帧差分 |
 | 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 | `unity` — PlayMode 真实 `Resources.LoadAsync` |
 | 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null；含从未激活对象） | `host` + `unity` 销毁 token 用例 |
