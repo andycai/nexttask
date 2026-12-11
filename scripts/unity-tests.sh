@@ -24,6 +24,12 @@ if [[ ! -x "$UNITY" ]]; then
 fi
 
 mkdir -p "$RESULTS_DIR"
+# A test file that is not committed still imports into Unity and inflates the counts: the run then
+# proves something about the working tree, not about any revision. Say so loudly before the numbers
+# get quoted as evidence for a SHA.
+if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
+  echo "WARN unity-tests: working tree differs from HEAD — these counts do not describe a commit" >&2
+fi
 status=0
 
 for platform in $PLATFORMS; do

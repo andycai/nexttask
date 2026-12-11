@@ -55,6 +55,8 @@
   库只占约 1.8 µs（≈8%）而其中 `Capture` 只占 0.14~0.25 µs ->
   任何「某一行很慢」先量同操作的地板价（纯 `throw`、空 pump、空 Task），地板之上的差值才是自己的份额 ｜ 执行者: doc
 
+- 冻结候选 SHA 前先看 `git status --short`：Unity 计数可能来自未跟踪的测试文件。本次 PlayMode `InteropTests.cs` 一直没入库，README 声称的 31/31 在该 commit 的干净树上只有 29/29；`scripts/unity-tests.sh` 现在会对此打印 `WARN unity-tests: working tree differs from HEAD`。——`check`（2026-12-11，P8 验收）
+
 ## 什么时候写
 
 - 同一类错误在本项目出现第二次；一次性笔误与 3 个月内不会再遇到的事件不写，当场改正即可。
