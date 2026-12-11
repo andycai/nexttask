@@ -70,9 +70,20 @@ namespace Next.Tasks
                 {
                     // Claim the single delivery slot. A stop may already have taken it (abandoned, or
                     // the finally ran first), in which case no host is left to rethrow to.
-                    if (Volatile.Read(ref abandoned) != 0 ||
-                        Interlocked.CompareExchange(ref error, ExceptionDispatchInfo.Capture(ex), null) != null)
+                    var captured = ExceptionDispatchInfo.Capture(ex);
+                    if (Volatile.Read(ref abandoned) != 0)
                     {
+                        NextTaskScheduler.PublishUnobservedTaskException(ex);
+                    }
+                    else if (Interlocked.CompareExchange(ref error, captured, null) != null)
+                    {
+                        NextTaskScheduler.PublishUnobservedTaskException(ex);
+                    }
+                    else if (Volatile.Read(ref abandoned) != 0 &&
+                             ReferenceEquals(Interlocked.Exchange(ref error, null), captured))
+                    {
+                        // The stop's finally ran between the first read and the store, so its exchange
+                        // saw an empty slot. Take the captured fault back and report it here.
                         NextTaskScheduler.PublishUnobservedTaskException(ex);
                     }
                 }

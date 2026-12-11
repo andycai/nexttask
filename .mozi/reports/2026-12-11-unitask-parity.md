@@ -1,7 +1,12 @@
-# 对标 UniTask：runtime 缺失功能与健壮性体检（体检模式，待确认）
+# 对标 UniTask：runtime 缺失功能与健壮性体检（执行模式）
 
 - 目标：列出本库相对 UniTask runtime 的缺失能力与健壮性缺陷，给出移植方案；本次不改代码。
 - 完成判据：每条候选带位置、证据等级、方案、验证命令；用户逐项确认后才执行。
+
+## 已确认范围（2026-12-11）
+
+用户指示「按全部执行做」：**#1–#7 全部在范围内**，按报告顺序逐项实现，每项一个 commit；
+可选 API（#3–#7）不再二次停下确认，改为在最终报告中逐项列出交付物与证据。
 - 本库基线：`8497667`（main，clean）；`./scripts/verify.sh` 三趟 `ALL TESTS PASSED`，exit=0（实测，2026-12-11）。
 - 主参照：Cysharp/UniTask `a77a1b4`（2.5.11-17），MIT；只做行为对照，不复制代码。
 - 不可比范围：README「不做（唯一权威清单）」中的 async LINQ、Channel、Triggers、AsyncLazy/ReactiveProperty、uGUI/DOTween/Addressables、16 个 PlayerLoopTiming、cancelImmediately、ContinueWith、5 元以上强类型组合器。性能 parity 未同 workload 实测，记为 `未知`。

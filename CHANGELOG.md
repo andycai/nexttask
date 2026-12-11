@@ -22,12 +22,14 @@
   task's own cancellation source.
 - `WaitUntilValueChanged(target, monitorFunction, …)`: samples on creation, returns the new value,
   accepts an optional `IEqualityComparer<T>`, and cancels when a monitored Unity object is destroyed.
-- `Never(ct)`: never completes on its own; `Canceled` when the token fires.
+- `Never(ct)`: never completes on its own; `Canceled` when the token fires. A token that can never be
+  canceled schedules nothing at all (zero per-frame work).
 - `TimeoutWithoutException`: the timeout-as-data counterpart of `Timeout` — a `Succeeded` task carrying
   `(IsTimeout, Result)` (a plain `bool` for the non-generic form).
 - `NextTask.ToCoroutine()` / `NextTask<T>.ToCoroutine()`: drive a task from a Unity coroutine
   (`[UnityTest]`, `StartCoroutine`); a fault is rethrown from `MoveNext`. Stopping the coroutine early
-  does not cancel the task.
+  does not cancel the task; a fault that arrives after the stop is published to
+  `UnobservedTaskException` instead of being dropped.
 - `Forget(Action<Exception>)`: route a fault to a caller handler instead of `UnobservedTaskException`.
   Cancellation is not a fault and does not call the handler; a throwing handler is published to the sink.
 
