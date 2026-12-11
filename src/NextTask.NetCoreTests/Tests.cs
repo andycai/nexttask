@@ -764,6 +764,7 @@ static partial class Tests
         RunPoolReturnRace();
         RunCombineReturnHandoff();
         RunPlayerLoopOwnership();
+        RunDeferral();
         RunStatisticsSnapshot();
         RunLoopAbortCleanup();
         RunLoopContracts();

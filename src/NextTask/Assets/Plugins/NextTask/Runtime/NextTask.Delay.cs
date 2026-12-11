@@ -357,7 +357,7 @@ namespace Next.Tasks
             protected override void ResetState() => cancellationToken = default;
         }
 
-        sealed class DelayPromise : LoopPromise<DelayPromise, AsyncUnit>
+        sealed class DelayPromise : LoopPromise<DelayPromise, AsyncUnit>, IDeferredPollItem
         {
             int initialFrame;
             double deadline;
@@ -408,6 +408,20 @@ namespace Next.Tasks
                 core.TrySetResult(AsyncUnit.Default);
                 return false;
             }
+
+            // The wait is a deadline comparison with no side effects until it is due, so the runner may
+            // keep it out of the frame scan: the promise stays queued, untouched, until its own clock
+            // passes the deadline or its token is canceled. Only after a poll (MoveNext just ran) and
+            // once the deadline is resolved, and never in the creation frame where the promise still
+            // has the initial-frame skip to perform.
+            bool IDeferredPollItem.TryGetDeferral(out double notBefore, out DelayType clock)
+            {
+                notBefore = deadline;
+                clock = delayType;
+                return !deadlinePending && initialFrame != NextTaskClock.Frame;
+            }
+
+            CancellationToken IDeferredPollItem.DeferralToken => cancellationToken;
 
             protected override void ResetState()
             {

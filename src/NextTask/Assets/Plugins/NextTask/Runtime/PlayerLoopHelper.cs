@@ -38,6 +38,19 @@ namespace Next.Tasks
         void OnLoopDropped();
     }
 
+    /// <summary>
+    /// An item that can prove, after it has been polled, that polling it again before `notBefore` is a
+    /// no-op: a time-based wait whose deadline is still ahead. The runner keeps such items in a batch it
+    /// does not visit and re-checks only the batch's earliest deadline and cancellation token, so N
+    /// parked waits cost one clock read a frame instead of N. Items that cannot answer, or that use
+    /// different clocks or tokens, are scanned eagerly exactly as before.
+    /// </summary>
+    internal interface IDeferredPollItem
+    {
+        bool TryGetDeferral(out double notBefore, out DelayType clock);
+        CancellationToken DeferralToken { get; }
+    }
+
     public static class NextTaskLoopRunners
     {
         public struct NextTaskLoopRunnerUpdate { };
@@ -85,6 +98,27 @@ namespace Next.Tasks
         bool running;
         LoopSlot[] pendingItems = new LoopSlot[InitialSize];
         LoopSlot[] runItems = new LoopSlot[InitialSize];
+
+        // Waits the runner has proved cannot complete yet. They are not in pendingItems on purpose:
+        // the frame scan is O(items), so visiting them every frame is exactly the cost this batch
+        // removes. When every item shares one clock and one token, the run skips the batch after a
+        // single clock read and a single token check; any mix falls back to scanning it (no regression).
+        LoopSlot[] deferredItems = new LoopSlot[InitialSize];
+        int deferredCount;
+        // One entry per distinct (clock, token) pair in the batch, so a frame checks the batch in
+        // O(distinct pairs) -- normally one, two when a game mixes CancellationToken.None with a
+        // shared token. Past the cap the batch is scanned normally: bounding the group count bounds
+        // the per-frame cost, which is the whole point of the batch.
+        const int MaxDeferredGroups = 16;
+        DeferredGroup[] deferredGroups = new DeferredGroup[1];
+        int deferredGroupCount;
+
+        struct DeferredGroup
+        {
+            public CancellationToken Token;
+            public DelayType Clock;
+            public double NotBefore;
+        }
         readonly System.Collections.Generic.Queue<LoopSlot> waitQueue =
             new System.Collections.Generic.Queue<LoopSlot>(InitialSize);
 
@@ -166,15 +200,22 @@ namespace Next.Tasks
             LoopSlot[] droppedItems;
             lock (gate)
             {
-                var droppedCount = pendingCount + waitQueue.Count;
+                var droppedCount = pendingCount + waitQueue.Count + deferredCount;
                 if (droppedCount == 0) return 0;
 
                 droppedItems = new LoopSlot[droppedCount];
                 Array.Copy(pendingItems, droppedItems, pendingCount);
                 waitQueue.CopyTo(droppedItems, pendingCount);
+                var at = pendingCount + waitQueue.Count;
+                for (var i = 0; i < deferredCount; i++) droppedItems[at + i] = deferredItems[i];
                 Array.Clear(pendingItems, 0, pendingItems.Length);
                 pendingCount = 0;
                 waitQueue.Clear();
+                // The batch is owned by the runner alone, so a teardown that missed it would strand
+                // every pooled promise it holds: the loop would never poll them again.
+                Array.Clear(deferredItems, 0, deferredCount);
+                deferredCount = 0;
+                deferredGroupCount = 0;
             }
 
             // Notify outside the gate: a dropped item may reset and push itself back to its pool, and a
@@ -193,6 +234,8 @@ namespace Next.Tasks
         void RunCore()
         {
             int count;
+            bool scanDeferred;
+            int deferredHeld;
             lock (gate)
             {
                 if (running) return; // reentrant pump: the outer run already owns the queue
@@ -213,12 +256,50 @@ namespace Next.Tasks
                 pendingItems = swap;
                 count = pendingCount;
                 pendingCount = 0;
+
+                // The deferred batch is skipped whole or scanned whole. Skipping needs one clock read
+                // and one token check here instead of one poll per item later; the batch answer is
+                // "every item shares one clock and one live token, and the earliest deadline is still
+                // ahead", so a mixed batch simply falls back to the eager scan (what the runner did
+                // before the batch existed) and pays nothing extra beyond the bookkeeping.
+                deferredHeld = deferredCount;
+                scanDeferred = deferredHeld != 0 && !CanSkipDeferred();
             }
 
             var survivors = 0;
+            var keptDeferred = scanDeferred ? 0 : deferredHeld;
+            var deferredAt = 0; // how far the batch scan got; what is left is still owned by this run
             var failedAt = count; // index of the item that aborted the run; count means "none"
             try
             {
+                if (scanDeferred)
+                {
+                    // The batch is rebuilt from what the scan proves still deferred; the old grouping
+                    // is discarded with the old batch.
+                    deferredGroupCount = 0;
+                    // The batch is older than everything in runItems, so it is polled first: that keeps
+                    // the frame order of a wait that came due while it was parked.
+                    for (deferredAt = 0; deferredAt < deferredHeld; deferredAt++)
+                    {
+                        var slot = deferredItems[deferredAt];
+                        deferredItems[deferredAt] = default;
+                        if (slot.Item == null) continue;
+                        try
+                        {
+                            if (slot.Item.MoveNext() && !TryDeferItem(slot, ref keptDeferred))
+                                AppendSlot(ref runItems, ref survivors, slot);
+                        }
+                        catch (Exception ex)
+                        {
+                            PlayerLoopHelper.NoteItemFailure(slot.Describe(), ex);
+#if NEXTTASK_TASK_TRACKING
+                            throw;
+#endif
+                        }
+                    }
+                    deferredCount = 0; // TryDeferItem refilled it up to keptDeferred
+                }
+
                 for (int i = 0; i < count; i++)
                 {
                     var slot = runItems[i];
@@ -228,7 +309,8 @@ namespace Next.Tasks
                     try
                     {
                         if (slot.Continuation != null) slot.Continuation();
-                        else if (slot.Item.MoveNext()) runItems[survivors++] = slot;
+                        else if (slot.Item.MoveNext() && !TryDeferItem(slot, ref keptDeferred))
+                            AppendSlot(ref runItems, ref survivors, slot);
                     }
                     catch (Exception ex)
                     {
@@ -255,7 +337,9 @@ namespace Next.Tasks
                 //     promise, a direct invoke for a continuation; the same entry point a teardown uses —
                 //     so nothing is stranded in runItems;
                 //   * anything enqueued while the run was in flight leaves waitQueue, or it waits for a
-                //     second successful run that may never come.
+                //     second successful run that may never come;
+                //   * the deferred batch is dropped as a whole. Leaving it behind would hand a batch to a
+                //     run that already failed, and its pooled promises would never be polled again.
                 LoopSlot[] dropped;
                 lock (gate)
                 {
@@ -270,13 +354,31 @@ namespace Next.Tasks
                         Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
                     }
 
-                    var droppedCount = count - failedAt - 1;
-                    dropped = droppedCount > 0 ? new LoopSlot[droppedCount] : Array.Empty<LoopSlot>();
-                    if (droppedCount > 0)
+                    // Live entries are the unread tail of the batch plus whatever TryDeferItem had
+                    // already re-added at the front.
+                    var deferredLive = 0;
+                    for (int i = 0; i < deferredHeld; i++)
                     {
-                        Array.Copy(runItems, failedAt + 1, dropped, 0, droppedCount);
-                        Array.Clear(runItems, failedAt + 1, droppedCount);
+                        if (deferredItems[i].Item != null || deferredItems[i].Continuation != null) deferredLive++;
                     }
+
+                    var droppedCount = (count - failedAt - 1) + deferredLive;
+                    dropped = droppedCount > 0 ? new LoopSlot[droppedCount] : Array.Empty<LoopSlot>();
+                    var at = 0;
+                    if (count - failedAt - 1 > 0)
+                    {
+                        Array.Copy(runItems, failedAt + 1, dropped, 0, count - failedAt - 1);
+                        Array.Clear(runItems, failedAt + 1, count - failedAt - 1);
+                        at = count - failedAt - 1;
+                    }
+                    for (int i = 0; i < deferredHeld; i++)
+                    {
+                        if (deferredItems[i].Item == null && deferredItems[i].Continuation == null) continue;
+                        dropped[at++] = deferredItems[i];
+                    }
+                    Array.Clear(deferredItems, 0, deferredHeld);
+                    deferredCount = 0;
+                    deferredGroupCount = 0;
                 }
 
                 // Outside the gate: a dropped item may reset and push itself back to its pool, and a
@@ -300,6 +402,9 @@ namespace Next.Tasks
                 {
                     Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
                 }
+                // `keptDeferred` starts at the untouched batch size when it was skipped, so this is
+                // also the no-op write for the skip path.
+                deferredCount = keptDeferred;
                 if (PlayerLoopHelper.TrackStatistics)
                 {
                     TotalRuns++;
@@ -307,6 +412,84 @@ namespace Next.Tasks
                     if (count > PeakItemsInRun) PeakItemsInRun = count;
                 }
             }
+        }
+
+        /// <summary>
+        /// The whole batch can skip a frame only when every member answers the same way: one clock, one
+        /// live token, earliest deadline still ahead. A canceled token or a reached deadline flushes the
+        /// batch through the normal scan, which reinstates each item's own deadline test.
+        /// </summary>
+        bool CanSkipDeferred()
+        {
+            // Reading a clock is only legal on the pumping thread; when it is not, there is nothing
+            // to skip by and the eager scan is the fallback.
+            if (!NextTaskClock.CanReadNow) return false;
+            for (var g = 0; g < deferredGroupCount; g++)
+            {
+                ref var group = ref deferredGroups[g];
+                if (group.Token.IsCancellationRequested) return false;
+                if (NextTaskClock.Now(group.Clock) >= group.NotBefore) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Keep a just-polled item out of this frame's survivor queue while it provably cannot complete.
+        /// Returns false when the item cannot prove that, when its deadline is already due on its own
+        /// clock, or when the batch has room but the item would make it non-uniform — the caller then
+        /// treats the slot as an ordinary survivor and it is queued exactly as before.
+        /// </summary>
+        bool TryDeferItem(in LoopSlot slot, ref int kept)
+        {
+            if (!(slot.Item is IDeferredPollItem deferrable)) return false;
+            if (!deferrable.TryGetDeferral(out var notBefore, out var clock)) return false;
+            // A due item must run this frame, not wait for the next batch check.
+            if (NextTaskClock.Now(clock) >= notBefore) return false;
+
+            var token = deferrable.DeferralToken;
+            var group = -1;
+            for (var g = 0; g < deferredGroupCount; g++)
+            {
+                if (deferredGroups[g].Clock == clock && deferredGroups[g].Token.Equals(token))
+                {
+                    group = g;
+                    break;
+                }
+            }
+            if (group < 0)
+            {
+                // An untrackable pair would keep the batch from being skipped anyway; hand the slot
+                // back as an ordinary survivor instead of paying for it again every frame.
+                if (deferredGroupCount == MaxDeferredGroups) return false;
+                if (deferredGroupCount == deferredGroups.Length)
+                {
+                    Array.Resize(ref deferredGroups, deferredGroupCount * 2);
+                }
+                group = deferredGroupCount++;
+                deferredGroups[group].Token = token;
+                deferredGroups[group].Clock = clock;
+                deferredGroups[group].NotBefore = notBefore;
+            }
+            else if (notBefore < deferredGroups[group].NotBefore)
+            {
+                deferredGroups[group].NotBefore = notBefore;
+            }
+
+            if (deferredItems.Length == kept)
+            {
+                Array.Resize(ref deferredItems, checked(kept == 0 ? InitialSize : kept * 2));
+            }
+            deferredItems[kept++] = slot;
+            return true;
+        }
+
+        void AppendSlot(ref LoopSlot[] array, ref int count, in LoopSlot slot)
+        {
+            if (array.Length == count)
+            {
+                Array.Resize(ref array, checked(count == 0 ? InitialSize : count * 2));
+            }
+            array[count++] = slot;
         }
 
         static void Append(ref LoopSlot[] array, ref int count, in LoopSlot slot)

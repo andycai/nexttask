@@ -117,6 +117,57 @@ static class Probe
         return 0;
     }
 
+    // Steady-state cost of 200k long timers that never become due: the number the pump optimization
+    // has to move. Shared token, because that is the case the incremental index is allowed to skip.
+    public static int RunDelayPump()
+    {
+        var loop = PlayerLoop.GetCurrentPlayerLoop();
+        PlayerLoopHelper.Initialize(ref loop);
+        HostLoop.Pump(2);
+
+        foreach (var count in new[] { 1_000, 10_000, 200_000 })
+        {
+            MeasureSteady(count, sharedToken: true);
+            MeasureSteady(count, sharedToken: false);
+        }
+        return 0;
+    }
+
+    static void MeasureSteady(int count, bool sharedToken)
+    {
+        using var cts = new CancellationTokenSource();
+        var token = sharedToken ? cts.Token : CancellationToken.None;
+        var pending = new NextTask[count];
+        for (int i = 0; i < count; i++)
+        {
+            pending[i] = NextTask.Delay(TimeSpan.FromHours(1), DelayType.Realtime, PlayerLoopTiming.Update, token);
+        }
+        pending[0].Forget();
+        HostLoop.Pump(2);
+
+        const int pumps = 100;
+        var samples = new double[pumps];
+        for (int i = 0; i < pumps; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            HostLoop.Pump(1);
+            samples[i] = sw.Elapsed.TotalMilliseconds;
+        }
+        Array.Sort(samples);
+        Console.WriteLine($"delaypump	{count}	sharedToken={sharedToken}	median={samples[pumps / 2]:F3} ms" +
+                          $"	p95={samples[(int)(pumps * 0.95)]:F3} ms	mean={Mean(samples):F3} ms");
+
+        cts.Cancel();
+        HostLoop.Pump(2);
+    }
+
+    static double Mean(double[] sorted)
+    {
+        double total = 0;
+        for (int i = 0; i < sorted.Length; i++) total += sorted[i];
+        return total / sorted.Length;
+    }
+
     static async NextTaskVoid OneDelay()
     {
         await NextTask.DelayFrame(1);
