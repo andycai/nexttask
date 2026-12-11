@@ -63,7 +63,7 @@ Status: implemented
   新 `Tests.Interop.cs`（`Never` / `ToCoroutine`）、PlayMode `InteropTests.cs` 与销毁 token 用例，
   以及 `scripts/verify.sh full` 的 tracking 趟（池化 promise 的 `ResetState` 覆盖新字段）。
 - 不覆盖：真机 Mono、iOS/Android/WebGL Player、ARM64 与 HybridCLR 行为；UniTask 同 workload 的耗时/分配对比。
-- 后续（同日）：`scripts/il2cpp-smoke.sh` + `PlayerSmoke` 已补上 **macOS IL2CPP Player** 的实跑（12 项，AOT/Boehm GC/延迟归还分支），因此这一行原来「IL2CPP 未验证」的缺口收窄为「只有 macOS x86_64 Player 已验证」。
+- 后续（同日）：`scripts/il2cpp-smoke.sh` + `PlayerSmoke` 已补上 **macOS IL2CPP Player** 的实跑（12 项，AOT/Boehm GC/延迟归还分支），因此这一行原来「IL2CPP 未验证」的缺口收窄为「只有 macOS arm64 Player 已验证（universal 产物，本机跑 arm64 切片）」。
 
 ## 验收判据
 

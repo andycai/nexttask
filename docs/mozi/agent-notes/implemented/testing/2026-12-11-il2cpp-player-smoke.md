@@ -20,7 +20,7 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
    ["UNITY_INCLUDE_TESTS"]`，Player 构建不会编入；把 12 项检查放进 `Runtime/Internal/PlayerSmoke.cs`
    才能进包，代价是它们与发布程序集同处一棵目录树，靠宏隔离。
 3. **先做 macOS，不先做 WebGL。** 本机 `PlaybackEngines` 只有 MacStandaloneSupport 的 il2cpp 变体；
-   WebGL 缺模块。macOS IL2CPP 已经能证明 AOT/GC/延迟归还三条主线，WebGL 的增量价值是 High stripping
+   WebGL 缺模块。macOS IL2CPP 已经覆盖 AOT 与真实 PlayerLoop 主线（GC/延迟归还只有间接证据），WebGL 的增量价值是 High stripping
    与浏览器运行时，留给 `unity-build.sh WebGL` 那道单独的门。
 4. **裁剪保持 Low。** 这道门问的是「AOT 后端行为对不对」，不是「裁剪后还在不在」；把 stripping 抬到
    High 会让一个链接失败看起来像运行时缺陷，WebGL 门才是裁剪的归属处。
@@ -31,8 +31,8 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
 
 - **常驻 smoke define + 专用场景**：需要在 `ProjectSettings` 里长期维护一个开关和一份场景资产，
   而 `extraScriptingDefines` 每次构建自带，零残留。
-- **只构建不运行**（沿用 `PlayerBuildGate` 的原形态）：构建成功不能证明启动后 3 帧的 restored frame
-  计数、Boehm GC 下的池化回收或延迟归还路径正确。
+- **只构建不运行**（沿用 `PlayerBuildGate` 的原形态）：构建成功不能证明启动后真实 PlayerLoop 里的
+  池化归还与 200 次 await 真的跑通——这些断言只在运行时才成立。
 - **EDITOR 侧调用 smoke 类型**：会让 smoke 代码进入编辑器编译，`#if` 隔离就失效了；改为 Player 内的
   自启动。
 
@@ -40,10 +40,19 @@ Boehm GC 与真正的 IL2CPP PlayerLoop 从未执行过。`docs/COMPATIBILITY.md
 
 `./scripts/il2cpp-smoke.sh`（实测，2026-12-11）：构建 `Builds/macOS/NextTask.app`（IL2CPP，Low
 stripping），`-batchmode -nographics` 启动，12/12 PASS，日志含 `PLAYER SMOKE INFO backend IL2CPP`
-（由 `#if ENABLE_IL2CPP` 输出）与 `PLAYER SMOKE OK (12 checks)`，脚本 exit=0。产物是 Mach-O
-universal（`file` 显示 x86_64 + arm64），本机 `uname -m` 为 arm64，因此实跑的是 **arm64 IL2CPP
-Player**。提交 `d6174e9`；脚本的判定在 `65bdf1b..f37eef1` 复审后收紧（backend 标记、脏树警告、
-还原快照完整性、失败日志留存）。
+（由 `#if ENABLE_IL2CPP` 输出）、`PLAYER SMOKE OK (12 checks)` 与
+`PLAYER SMOKE PASS Yield(FixedUpdate) resumes inside the fixed timestep`，脚本 exit=0。产物是
+Mach-O universal（`file` 显示 x86_64 + arm64），本机 `uname -m` 为 arm64，脚本现在会用 `file`
+断言 arm64 切片存在，因此实跑的是 **arm64 IL2CPP Player**。
+
+两轮复审（独立执行者）之后：`0d14339` 上由独立角色复跑，exit=0、12/12、运行前后 `git status` 干净、
+`ProjectSettings/` 还原后与 HEAD 字节一致；用修复前的 11 PASS + 1 FAIL 日志（`/tmp/sp2.log`）复算，
+现行判定会在 backend 标记处 exit 1——证明判定会红。第二轮复审剩下的问题由 `5bd3387` 处理：
+`fail_count` 只数单项失败、主机 arm64 时断言二进制有 arm64 切片、`find -print -quit`（pipefail 下不再
+SIGPIPE）、快照改用 `.complete` 哨兵、删掉死变量 `resumed`。
+
+注意断言边界：GC 与延迟归还没有独立断言（`TaskTracker` 的断言在 Player 构建里被编掉），
+「它们真的执行了」只有「12/12 + 200 次池化 await 通过」的间接证据，`docs/COMPATIBILITY.md` 按此措辞。
 
 ## 后果
 

@@ -8,8 +8,10 @@
   only through `extraScriptingDefines = NEXTTASK_PLAYER_SMOKE`) drives twelve checks on the real
   PlayerLoop — frame/time delays, `TimeoutWithoutException` both branches, `ToCoroutine`, `CancelAfterSlim`,
   `Never`, the never-activated destroy token, 200 pooled awaits and `AsTask` mapping — then quits with
-  the verdict. This is the first gate that executes the AOT backend, the Boehm GC and the
-  `ENABLE_IL2CPP` deferred-return branch; the host suite and the Editor tests are Mono only.
+  the verdict. This is the first gate that runs on the AOT backend and the untouched PlayerLoop; the
+  host suite and the Editor tests are Mono only. The checks cover awaiter behaviour — the Boehm GC and
+  the `ENABLE_IL2CPP` deferred return have no assertion of their own (the tracker asserts are compiled
+  out in Player builds).
 
 - `GetCancellationTokenOnDestroy()` now also cancels for an object that was **never activated**: Unity
   calls `OnDestroy` only for objects that were awake, so an inactive object's token used to stay live

@@ -31,8 +31,10 @@
 ./scripts/unity-tests.sh
 ./scripts/il2cpp-smoke.sh     # 构建并实跑 macOS IL2CPP Player（约 10 分钟；AOT/GC/延迟归还分支）
 
-# 6. 提交并打 tag
-git commit -am "release: v0.2.0"
+# 6. 提交并打 tag（先 git status 确认 ProjectSettings/ 干净——smoke 会临时改写它再还原）
+git status --short           # 应只剩你打算提交的文件
+git add -A -- ':!src/NextTask/ProjectSettings'
+git commit -m "release: v0.2.0"
 git tag -a v0.2.0 -m "v0.2.0"
 git push --follow-tags
 ```

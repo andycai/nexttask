@@ -18,8 +18,9 @@
 
 「宿主条件编译」与「macOS IL2CPP Player」的区别：前者只证明 `ENABLE_IL2CPP` 宏开启时
 `AsyncNextTaskMethodBuilder` 的延迟归还路径能编译、且宿主运行时的行为与默认分支一致。后者把同一份
-runtime 打进 IL2CPP Player 实跑（本机为 arm64）——AOT 泛型实例化、Boehm GC 与 `ENABLE_IL2CPP` 分支都真的执行了，
-日志里由 `#if ENABLE_IL2CPP` 打出的 `backend IL2CPP` 标记确认没有跑错后端。仍未覆盖：iOS/Android/
+runtime 打进 IL2CPP Player 实跑（本机为 arm64）——12 项检查在 AOT 后端与真实 PlayerLoop 上真的执行了，
+日志里由 `#if ENABLE_IL2CPP` 打出的 `backend IL2CPP` 标记确认没有跑错后端。这些检查覆盖等待原语的行为；
+Boehm GC 与延迟归还**没有独立断言**（`TaskTracker` 断言在 Player 构建里被编掉），只有「12/12 + 池化检查通过」的间接证据。仍未覆盖：iOS/Android/
 WebGL Player、ARM64 真机、HybridCLR 热更。PlayerBuildGate 刻意用 `ManagedStrippingLevel.Low`，
 所以裁剪风险仍属 WebGL 那道门（High stripping）。
 
