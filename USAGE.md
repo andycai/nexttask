@@ -401,6 +401,10 @@ await Task.Delay(100).ConfigureAwait(false);
 | `NextTask.DelayFrame(int delayFrameCount, PlayerLoopTiming delayTiming = Update, CancellationToken cancellationToken = default)` | `NextTask` | 等待若干帧 |
 | `NextTask.WaitUntil(Func<bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 每个 tick 轮询谓词 |
 | `NextTask.WaitUntil<T>(T state, Func<T, bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 同上，state 重载避免闭包 |
+| `NextTask.WaitWhile(Func<bool> predicate, PlayerLoopTiming timing = Update, CancellationToken cancellationToken = default)` | `NextTask` | 谓词为 `true` 时继续等；含 state 重载 |
+| `NextTask.WaitUntilValueChanged<T, U>(T target, Func<T, U> monitorFunction, PlayerLoopTiming monitorTiming = Update, IEqualityComparer<U> equalityComparer = null, CancellationToken cancellationToken = default)` | `NextTask<U>` | 创建时采样，值变化时返回新值；`T : class`，销毁的 Unity 对象 → `Canceled` |
+| `NextTask.WaitUntilCanceled(CancellationToken cancellationToken, PlayerLoopTiming timing = Update)` | `NextTask` | token 触发时**成功完成** |
+| `NextTask.Never(CancellationToken cancellationToken = default)` | `NextTask` | 永不自行完成；token 触发 → `Canceled` |
 
 `YieldAwaitable` 的成员：
 
@@ -458,6 +462,20 @@ await NextTask.WaitUntil(() => target != null && target.Health <= 0, cancellatio
 ```
 
 `WaitUntil` 从**下一个 tick** 开始求值，不会在创建时同步调用谓词。`predicate` 为 `null` 会同步抛 `ArgumentNullException`；谓词内部抛出的异常会让任务 Faulted。
+
+等待家族的另外四个成员：
+
+```csharp
+await NextTask.WaitWhile(() => isLoading);                  // 谓词为 true 时继续等
+await NextTask.WaitUntilCanceled(ct);                       // token 触发时成功完成
+var hp = await NextTask.WaitUntilValueChanged(player, p => p.Health);   // 值变化时返回新值
+await NextTask.Never(ct);                                   // 永不完成，直到 token 触发（Canceled）
+```
+
+- `WaitUntilValueChanged` 在**创建时**采样一次初始值；`monitorFunction` 有异常 → Faulted；目标 Unity 对象被销毁 → `Canceled`；`equalityComparer` 为空时用 `EqualityComparer<U>.Default`。
+- `WaitUntilCanceled` 的 token 是**数据**，不是任务的取消源：触发时任务 `Succeeded`，`await` 不抛异常。已取消的 token 立即完成。
+- `Never()` 没有 token 时永不完成；带 token 时在 token 触发后变为 `Canceled`。
+- 三者都按 tick 轮询，取消/完成在下一 tick 被观察到。
 
 ## 6. 等待 Unity 对象
 
@@ -770,6 +788,18 @@ catch (TimeoutException)
 - 超时后源被放弃并消费；它不会收到取消信号，也不会被停止。
 - 负的 `TimeSpan` 或负的毫秒数抛 `ArgumentOutOfRangeException`。
 
+需要把超时当作数据而不是异常时，用 `TimeoutWithoutException`：
+
+```csharp
+var (timedOut, value) = await LoadAsync().TimeoutWithoutException(TimeSpan.FromSeconds(2));
+if (timedOut) { /* 源被放弃；value 是 default */ }
+if (await SaveAsync().TimeoutWithoutException(2000)) { /* 非泛型返回 bool */ }
+```
+
+- 返回的任务是 `Succeeded`；超时时 `IsTimeout == true`、`Result == default`。
+- 源先完成时结果为 `(false, 源的值)`；源的故障照旧抛出。
+- 预算、时钟与 `Timeout` 相同（默认 `DelayType.Realtime`），超时后源同样被放弃并消费。
+
 ### 8.5 `SuppressCancellationThrow`：取消变成数据
 
 ```csharp
@@ -803,8 +833,40 @@ LoadConfigAsync().Forget();         // NextTask<T>，结果被丢弃
 - 对已经完成的任务调用 `Forget` 会立即消费它。
 - 对默认/已完成且没有 source 的任务调用 `Forget` 是 no-op。
 - 对池化 source 的任务，`Forget` 两次：第一次还没完成时，第二次注册会抛 `Already continuation registered`；已经消费后再 `Forget` 则抛 `Token version mismatch`。`Forget` 后不要再 `await` 或读 `Status`。`FromResult` / `CompletedTask` 没有 source，`Forget` 是 no-op。
+- `Forget(Action<Exception>)` 把故障交给回调而不是 `UnobservedTaskException`；取消不调用回调；回调自身抛出的异常会被发布到 `UnobservedTaskException`。`null` 回调同步抛 `ArgumentNullException`。
 
-### 8.7 统一时序规则
+### 8.7 引擎时钟的 CTS 超时：`CancelAfterSlim` / `TimeoutController`
+
+BCL 的 `CancellationTokenSource.CancelAfter` 用 `System.Threading.Timer`：不认 `timeScale`，WebGL 上没有线程。
+本库提供同一用途的 player-loop 版本：
+
+```csharp
+using var cts = new CancellationTokenSource();
+var handle = cts.CancelAfterSlim(TimeSpan.FromSeconds(2), DelayType.DeltaTime); // 引擎时钟
+// handle.Dispose() 可提前取消这次计划（token 不再被取消）
+
+using var timeout = TimeoutController.CreateWithoutTimeout();
+timeout.Reset(2000);                       // 重启同一个倒计时，Token 保持不变
+await LoadAsync(timeout.Token);
+```
+
+- 默认时钟是 `DelayType.DeltaTime`（与 UniTask 一致；`Timeout` 默认是 `Realtime`）。
+- `CancelAfterSlim` 的返回句柄是 `struct`；用 `var` 接收不会装箱，赋给 `IDisposable` 会装箱一次。
+- `TimeoutController.Dispose()` 会取消并释放内部 CTS；`Reset` 不会取消 token，只重启截止时刻。
+- 定时项走池化 `LoopTimer`，到期路径不分配。
+
+### 8.8 协程桥：`ToCoroutine`
+
+```csharp
+[UnityTest]
+public IEnumerator WaitsForLoad() => NextTask.DelayFrame(2).ToCoroutine();
+```
+
+`NextTask` / `NextTask<T>` 的 `ToCoroutine()` 返回 `IEnumerator`，供 `[UnityTest]`、`StartCoroutine` 和
+`CustomYieldInstruction` 风格的旧代码使用。任务完成时协程恢复；故障从 `MoveNext()` 重抛。
+提前停止协程（`StopCoroutine`）**不会**取消任务——那份任务需要自己 `Forget()` 或取消。
+
+### 8.9 统一时序规则
 
 `WithCancellation`、`Timeout`、`SuppressCancellationThrow` 共用同一套赛跑语义：
 
@@ -1426,7 +1488,7 @@ public static class NextTaskDiagnostics
 | `IPlayerLoopItem` | `bool MoveNext()` |
 | `PlayerLoopHelper` | `MainThreadId`、`IsMainThread`、`TrackStatistics`、`GetStatistics()`、`IsInstalled`、`IsTimingInstalled(PlayerLoopTiming)`、`EnsureInstalled()`、`Initialize(ref PlayerLoopSystem)`、`AddAction(PlayerLoopTiming, IPlayerLoopItem)`、`AddContinuation(PlayerLoopTiming, Action)` |
 | `PlayerLoopHelper.TimingStatistics` | `TimingStatistics(...)` 构造函数、`Timing`、`PendingCount`、`TotalAdded`、`TotalRuns`、`TotalItemsRun`、`PeakItemsInRun` |
-| `TaskInteropExtensions` | `AsNextTask(this Task, bool continueOnMainThread = true)`、`AsNextTask<T>(this Task<T>, bool = true)` |
+| `TaskInteropExtensions` | `AsNextTask(this Task, bool continueOnMainThread = true)`、`AsNextTask<T>(this Task<T>, bool = true)`；反向 `AsTask()` 在 `NextTask` 上 |
 | `SwitchToMainThreadAwaitable` | `SwitchToMainThreadAwaitable(PlayerLoopTiming, CancellationToken)`（通常由 `NextTask.SwitchToMainThread` 返回）、`GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`（恒 false）、`GetResult()`（取消时在**主线程**抛 OCE）、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `SwitchToThreadPoolAwaitable` | `GetAwaiter()`；嵌套 `Awaiter`：`IsCompleted`、`GetResult()`、`OnCompleted(Action)`、`UnsafeOnCompleted(Action)` |
 | `NextTaskLoopRunners` | 嵌套空结构体：`NextTaskLoopRunnerUpdate`、`NextTaskLoopRunnerYieldUpdate`、`NextTaskLoopRunnerFixedUpdate`、`NextTaskLoopRunnerYieldFixedUpdate`、`NextTaskLoopRunnerPostLateUpdate`、`NextTaskLoopRunnerYieldPostLateUpdate`、`NextTaskLoopRunnerLastPostLateUpdate`、`NextTaskLoopRunnerLastYieldPostLateUpdate`；`Yield*` 变体当前未注入，仅保留为标记类型 |
@@ -1506,6 +1568,7 @@ var parsed = await Task.Run(() => Parse(path)).AsNextTask(continueOnMainThread: 
 | `NextTask.SwitchToThreadPool()` | awaitable | 线程池（`ThreadPool.QueueUserWorkItem`） |
 | `NextTask.RunOnThreadPool(Action/Func, ct)` | `NextTask` / `NextTask<T>` | 完成线程（池）；已取消的 token 在开始前跳过动作 |
 | `Task.AsNextTask(continueOnMainThread = true)` | `NextTask` / `NextTask<T>` | 默认主线程；`false` 留在完成线程 |
+| `NextTask.AsTask()` / `NextTask<T>.AsTask()` | `Task` / `Task<T>` | 交给 BCL 调度（每次分配一个 `TaskCompletionSource`，不是零分配路径；取消 → `TaskStatus.Canceled`） |
 
 规则：
 

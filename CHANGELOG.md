@@ -4,6 +4,33 @@
 
 ### Added
 
+- `GetCancellationTokenOnDestroy()` now also cancels for an object that was **never activated**: Unity
+  calls `OnDestroy` only for objects that were awake, so an inactive object's token used to stay live
+  forever (a task waiting on it leaked). The canceller records `awakeCalled` and installs an
+  `AwakeMonitor` player-loop item when Awake will never run; the monitor cancels on fake-null.
+- `CancellationTokenSource.CancelAfterSlim(TimeSpan/int, DelayType = DeltaTime, PlayerLoopTiming = Update)`:
+  an engine-clock replacement for `CancelAfter` (which uses `System.Threading.Timer`, ignores
+  `timeScale`, and needs threads WebGL does not have). Returns a `CancelAfterSlimHandle` (`struct`,
+  disposing it keeps the token alive), built on the pooled `LoopTimer`.
+- `TimeoutController`: a reusable engine-clock timeout token — `CreateWithoutTimeout()`, `Reset(...)`,
+  `Dispose()`.
+- `NextTask.AsTask()` / `NextTask<T>.AsTask()`: bridge to `System.Threading.Tasks.Task` (one
+  `TaskCompletionSource` allocation, cancellation maps to `TaskStatus.Canceled`, the source is consumed
+  once).
+- `WaitWhile` / `WaitWhile<T>`: the mirror of `WaitUntil` (keeps polling while the predicate is true).
+- `WaitUntilCanceled(ct)`: completes **successfully** when the token fires — the token is data, not the
+  task's own cancellation source.
+- `WaitUntilValueChanged(target, monitorFunction, …)`: samples on creation, returns the new value,
+  accepts an optional `IEqualityComparer<T>`, and cancels when a monitored Unity object is destroyed.
+- `Never(ct)`: never completes on its own; `Canceled` when the token fires.
+- `TimeoutWithoutException`: the timeout-as-data counterpart of `Timeout` — a `Succeeded` task carrying
+  `(IsTimeout, Result)` (a plain `bool` for the non-generic form).
+- `NextTask.ToCoroutine()` / `NextTask<T>.ToCoroutine()`: drive a task from a Unity coroutine
+  (`[UnityTest]`, `StartCoroutine`); a fault is rethrown from `MoveNext`. Stopping the coroutine early
+  does not cancel the task.
+- `Forget(Action<Exception>)`: route a fault to a caller handler instead of `UnobservedTaskException`.
+  Cancellation is not a fault and does not call the handler; a throwing handler is published to the sink.
+
 - `NextTaskCompletionSource` / `NextTaskCompletionSource<T>`: a completion source the producer holds,
   whose task may be awaited more than once. This is the trade the pooled
   `AutoResetNextTaskCompletionSource<T>` deliberately does not make (single-consume, and a stale
@@ -206,6 +233,7 @@
   deferred return now captures the version token and re-validates it when it actually runs.
 
 ### Added
+
 
 - Thread dispatch, explicit and testable: `NextTask.SwitchToMainThread` (an awaitable that unconditionally
   posts the continuation, so it cannot resume inline on a worker thread; at least one player-loop tick),

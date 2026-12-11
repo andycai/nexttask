@@ -15,7 +15,11 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.CompletedTask` | `NextTask.CompletedTask` | |
 | `UniTask.FromResult/FromException/FromCanceled` | 同名 | |
 | `UniTask.Delay/DelayFrame/NextFrame/Yield` | 同名 | 参数形状一致；`PlayerLoopTiming` **只有 4 个成员**（Update / FixedUpdate / PostLateUpdate / LastPostLateUpdate），UniTask 的 EarlyUpdate/PreUpdate 等不存在 |
-| `UniTask.WaitUntil/WaitUntilValueChanged` | `WaitUntil`（含 `WaitUntil<T>(state, predicate)`） | 没有单独的 `WaitUntilValueChanged` |
+| `UniTask.WaitUntil` | `WaitUntil`（含 `WaitUntil<T>(state, predicate)`） | 逐 tick 轮询 |
+| `UniTask.WaitWhile` | `WaitWhile`（含 state 重载） | 谓词为 true 时继续等 |
+| `UniTask.WaitUntilValueChanged` | `WaitUntilValueChanged<T, U>(target, monitorFunction, …)` | 创建时采样，默认比较用 `EqualityComparer<U>.Default`；目标 Unity 对象被销毁 → `Canceled` |
+| `UniTask.WaitUntilCanceled` | `WaitUntilCanceled(ct)` | token 触发时**成功完成**，不抛 `OperationCanceledException` |
+| `UniTask.Never` | `Never(ct)` | 没有 token 时永不完成；token 触发 → `Canceled` |
 | 协程里的 `yield return someAsyncOperation` | 同一份 `IEnumerator` 直接 `await` | 桥接轮询 `isDone`，在完成后下一 tick 恢复；取消不 `Abort` 操作 |
 | `UniTask.WaitForEndOfFrame/WaitForFixedUpdate` | 同名 | `WaitForFixedUpdate` 按固定步长驱动（取消不依赖固定步）；`WaitForEndOfFrame` 是近似，见[已知限制](#已知限制) |
 | `UniTask.WhenAll/WhenAny` | 同名 | 变长（`params`）与 `IEnumerable` 重载都有；**强类型元组重载只到 4 元**（2/3/4），5 元以上走数组 |
@@ -25,11 +29,15 @@ NextTask 是 UniTask 的最小可行子集，不是 drop-in 替代。这份文�
 | `UniTask.Run` | **不存在** | 带捕获上下文的 Run 不在范围内 |
 | `Task.AsUniTask` | `Task.AsNextTask(continueOnMainThread = true)` | 默认回主线程；`false` 留在完成线程 |
 | `UniTaskCompletionSource` | `NextTaskCompletionSource` / `<T>`（多个等待方、可重复等待） | 语义对齐；另有池化 `AutoResetNextTaskCompletionSource<T>` 作单次消费的快速路径（`Create()` / 回调可能活过任务时用 `CreateUnpooled()`） |
-| `CancellationTokenSource.CancelAfterSlim` | **不存在** | 用 `await task.Timeout(...)` 或标准 `CancellationTokenSource` |
+| `CancellationTokenSource.CancelAfterSlim` | 同名 | 引擎时钟（`DelayType`，默认 `DeltaTime`）而不是 `System.Threading.Timer`；返回可 `Dispose` 的 `CancelAfterSlimHandle`（`struct`，用 `var` 接收避免装箱） |
+| `TimeoutController` | 同名 | `CreateWithoutTimeout()` / `Reset(timeout, delayType, timing)` / `Dispose()`；`Reset` 只重启倒计时，`Dispose` 取消并释放 |
 | `.SuppressCancellationThrow()` | 同名 | 泛型返回 `(bool IsCanceled, T Result)`；**非泛型返回 `bool`** |
 | `.AttachExternalCancellation(ct)` | `.AttachExternalCancellation(ct)`，或同名语义的 `WithCancellation(ct)` | 两个名字转发到同一实现，不可区分 |
 | `.Timeout(TimeSpan)` | `Timeout(TimeSpan, PlayerLoopTiming = Update)` | 不接受单独的 `CancellationToken`；UniTask 的 `delayTiming` 在这里是 `PlayerLoopTiming` |
+| `.TimeoutWithoutException` | 同名 | 超时不抛 `TimeoutException`：返回 `Succeeded` 的 `(bool IsTimeout, T Result)`（非泛型为 `bool`） |
 | `.Forget()` | 同名 | |
+| `.Forget(Action<Exception>)` | 同名 | 故障交给回调而不是 `UnobservedTaskException`；取消不算故障，不回调 |
+| `.ToCoroutine()` | 同名 | 返回 `IEnumerator`，完成时从 `MoveNext` 重抛故障；提前停止协程不会取消任务 |
 | `UnityAsyncExtensions`（`AsyncOperation` 等） | `UnityAsyncExtensions`，同名 | 均有 `WithCancellation(ct)` 变体 |
 | `GetCancellationTokenOnDestroy()` | 同名 | |
 

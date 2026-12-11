@@ -18,14 +18,14 @@
 | --- | --- | --- |
 | 核心类型 | `Runtime/NextTaskSource.cs` | `INextTaskSource`（IValueTaskSource 模式 + int version token）、`NextTaskCompletionSourceCore<T>`、`NextTaskScheduler`（未观察异常兜底）、`AsyncUnit`、`TaskPool`、`LoopPromise` 池化基类、`AutoResetNextTaskCompletionSource<T>` |
 | 完成源 | `Runtime/NextTask.CompletionSource.cs` | `NextTaskCompletionSource` / `<T>`：生产者持有、可多次 await、完成后 `Status` 仍可读（与池化源的取舍相反） |
-| 任务类型 | `Runtime/NextTask.cs`、`NextTaskVoid.cs` | `NextTask` / `NextTask<T>` / `NextTaskVoid`（fire-and-forget，异常进 UnobservedTaskException） |
+| 任务类型 | `Runtime/NextTask.cs`、`NextTaskVoid.cs` | `NextTask` / `NextTask<T>` / `NextTaskVoid`（fire-and-forget，异常进 UnobservedTaskException）；`ToCoroutine()` 桥接协程（`NextTask.Coroutine.cs`） |
 | 编译器集成 | `Runtime/CompilerServices/AsyncNextTaskMethodBuilder.cs` | Method builder + 池化状态机 runner；含 IL2CPP struct-method bug 的 LastPostLateUpdate return 缓解 |
 | PlayerLoop | `Runtime/PlayerLoopHelper.cs` | 只注入 4 个时机：`Update` / `FixedUpdate`（末尾，等价 WaitForFixedUpdate）/ `PostLateUpdate` / `LastPostLateUpdate`；`WaitForEndOfFrame` = LastPostLateUpdate |
 | Awaiter | `Runtime/UnityAwaiters.cs` | `AsyncOperation`、`ResourceRequest`（返回 asset）、`UnityWebRequestAsyncOperation`（返回 webRequest）、`IEnumerator` / `CustomYieldInstruction`（player loop 轮询） |
-| 延时/节拍 | `Runtime/NextTask.Delay.cs` | `Yield` / `YieldAwaitable` / `NextFrame` / `Delay`（ignoreTimeScale）/ `DelayFrame` / `WaitUntil` / `WaitForEndOfFrame` / `WaitForFixedUpdate` |
+| 延时/节拍 | `Runtime/NextTask.Delay.cs` | `Yield` / `YieldAwaitable` / `NextFrame` / `Delay`（ignoreTimeScale）/ `DelayFrame` / `WaitUntil` / `WaitWhile` / `WaitUntilValueChanged` / `WaitUntilCanceled` / `Never` / `WaitForEndOfFrame` / `WaitForFixedUpdate` |
 | 组合 | `Runtime/NextTask.WhenAll.cs`、`Runtime/NextTask.Combine*.cs` | `WhenAll` / `WhenAny`：params + IEnumerable + 异构 2/3/4 元；全部走池化组合器 + 池化订阅节点 |
-| 取消 | `Runtime/CancellationTokenExtensions.cs` | `GetCancellationTokenOnDestroy(GameObject/Component)`（自建 hook 组件，不依赖 Unity 版本 API） |
-| 线程 | `Runtime/NextTask.Threading.cs` | `SwitchToMainThread`（任意线程 → 主线程 player loop）、`SwitchToThreadPool`、`RunOnThreadPool(Action/Func)`、`Task.AsNextTask`（默认回主线程） |
+| 取消 | `Runtime/CancellationTokenExtensions.cs`、`Runtime/CancellationTokenSourceExtensions.cs` | `GetCancellationTokenOnDestroy(GameObject/Component)`；引擎时钟的 `CancelAfterSlim` / `TimeoutController` |
+| 线程 | `Runtime/NextTask.Threading.cs` | `SwitchToMainThread`（任意线程 → 主线程 player loop）、`SwitchToThreadPool`、`RunOnThreadPool(Action/Func)`、`Task.AsNextTask`（默认回主线程）、`NextTask.AsTask` |
 | 诊断 | `Runtime/Internal/TaskTracker.cs` + `Editor/TaskTrackerWindow.cs` | Editor 窗口：挂起任务数/列表（弱引用，不泄漏），`Window/NextTask/Task Tracker` |
 
 ## 不做（唯一权威清单）
@@ -45,14 +45,14 @@
 | uGUI / DOTween / Addressables 集成 | 接入方自己写一步，本库不为它们开依赖 |
 | 15 元以上的强类型组合器 | 2/3/4 元 + 数组/params/IEnumerable 已覆盖真实用法 |
 | `UniTask.Create` / `Defer` / `Lazy` / `Void` / `Post` | 工厂家族；本库用方法体直接写 `async NextTask` |
-| `WhenEach`、`WaitWhile` | 缺；本轮不做（`WaitUntil` 家族已有 `WaitUntil`/`WaitUntilValueChanged`） |
+| `WhenEach` | 缺；本轮不做 |
 | 全家族的 `cancelImmediately` 参数 | 语义固定为"取消在下一 tick 被观察到"，不给每条等待开开关 |
 | `ContinueWith`（8 个重载） | 用 `try/catch` 或顺序 `await` 表达；重载矩阵与零分配目标冲突 |
 | `AsValueTask`、`AsyncInstantiate`、`AsyncGPUReadback`、`Jobs.ToUniTask` | 各有明确替代（`AsNextTask` / 自己封装一步 / 不在主线程模型内） |
 
 线程派发是显式的：`SwitchToMainThread` / `SwitchToThreadPool` / `RunOnThreadPool` / `Task.AsNextTask`（见下）。
 
-`WithCancellation` / `SuppressCancellationThrow` / `WaitUntil<T>(state, predicate)` 已实现，不在排除之列。
+`WithCancellation` / `SuppressCancellationThrow` / `TimeoutWithoutException` / `WaitUntil<T>(state, predicate)` / `WaitWhile` / `WaitUntilValueChanged` / `WaitUntilCanceled` / `Never` / `ToCoroutine` 已实现，不在排除之列。
 
 ## 关键语义（与 UniTask 对齐）
 
@@ -78,10 +78,11 @@
 | pending `GetResult()` 不让活跃 promise 回池/重置 | ✅ 回归测试覆盖（pooled source + 循环驱动 promise） | `host` — pending `GetResult` 回归 |
 | 完成但未 await 的任务 `Status == Succeeded` | ✅ 回归测试覆盖 | `host` — 完成未 await 的 `Status` 用例 |
 | `ENABLE_IL2CPP` 条件编译分支 | ✅ 编译 + 宿主运行时行为验证（`./scripts/verify.sh il2cpp`） | `./scripts/verify.sh il2cpp`（含 `ENABLE_IL2CPP+NEXTTASK_TASK_TRACKING` 趟、`il2cppdefer` 探针） |
-| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 26/26（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 26/26 |
+| 真实 Unity PlayerLoop 时序（Yield/NextFrame/DelayFrame/Delay/FixedUpdate/EndOfFrame） | ✅ PlayMode 实测 31/31（`WaitForFixedUpdate` 与 Unity 同一条协程的恢复次数/固定步长逐一对照） | `unity` — PlayMode 31/31 |
 | 协程 `yield` 语义（嵌套协程 / `WaitForSeconds` / `CustomYieldInstruction`） | ✅ 对着引擎量过：PlayMode 与 Unity 自身协程逐帧对比，见 `docs/COMPATIBILITY.md` | `unity` — PlayMode 协程逐帧差分 |
 | 协程 `yield return someAsyncOperation` | ✅ PlayMode 跑通真实 `Resources.LoadAsync`（不再抛、恰好恢复一次、完成后恢复）；与原生逐帧等价仍为 `推断`，持续轮询分支由宿主用例钉住 | `unity` — PlayMode 真实 `Resources.LoadAsync` |
-| 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null） | `host` + `unity` 销毁 token 用例 |
+| 对象销毁后取销毁 token 不抛异常、任务立即取消 | ✅ 宿主 + PlayMode（真 `Destroy` + fake-null；含从未激活对象） | `host` + `unity` 销毁 token 用例 |
+| `ToCoroutine()` 在 Unity 协程里恢复并重抛故障 | ✅ PlayMode `InteropTests` 2/2 + 宿主迭代器用例 | `unity` — PlayMode `InteropTests` |
 | "Tracker 归 0" 的断言会真的变红 | ✅ `./scripts/verify.sh` 的第 4、5 趟定义 `NEXTTASK_TASK_TRACKING`；人为破坏 `RemoveTracking` 后 4 条断言立刻红（含正向对照） | `./scripts/verify.sh`（tracking 趟；破坏 `RemoveTracking` 后 4 条变红） |
 | 池化生命周期（陈旧 producer、跨租户回调、重入续体、清理失败） | ✅ 宿主回归 `Tests.Lifecycle.cs`：`TrySet*` 租约、wrapper 自有租约、2/3 元 `WhenAll` 跨租户、故障后消费、`WhenAny` 重入、协程异常重入、`Dispose` 抛错仍取消 | `host` — `Tests.Lifecycle.cs` |
 | 未初始化时创建任务的可归因错误 | ✅ 独立进程探针 `dotnet run … -- uninit`（`./scripts/verify.sh` 每次运行） | `dotnet run … -- uninit` |
@@ -267,11 +268,14 @@ await LoadAsync().Timeout(1000);
 var (canceled, value) = await LoadAsync(ct).SuppressCancellationThrow();
 if (await SaveAsync(ct).SuppressCancellationThrow()) return;   // 非泛型 → bool（true == 已取消）
 
+// 超时变成数据：Succeeded + (IsTimeout, Result)，不抛 TimeoutException
+var (timedOut, value) = await LoadAsync().TimeoutWithoutException(TimeSpan.FromSeconds(1));
+
 // 明确 fire-and-forget：确定性消费，异常进 UnobservedTaskException
 LoadLevelAsync().Forget();
 ```
 
-统一语义（`RacePromise` 一处实现，三个 API 共用，语义不会漂移）：
+统一语义（`RacePromise` 一处实现，`WithCancellation` / `Timeout` / `SuppressCancellationThrow` / `TimeoutWithoutException` 共用，语义不会漂移）：
 
 1. **已有可交付结果优先**——源已完成就交付结果，不因同一 tick 的取消而丢弃数据。
 2. 否则放弃，交给 fire-and-forget 路径消费，不进 Tracker 泄漏。
