@@ -730,6 +730,20 @@ static partial class Tests
             Check(threw, "Reset after Dispose throws ObjectDisposedException");
         }
 
+        // 31m. A controller that timed out cannot be reused: Reset on a canceled token would silently
+        //      hand out an already-canceled token while the caller believes a new deadline is running.
+        {
+            using var controller = TimeoutController.CreateWithoutTimeout();
+            controller.Reset(TimeSpan.FromSeconds(0.05));
+            HostLoop.Pump(10);
+            Check(controller.Token.IsCancellationRequested, "the controller timed out");
+
+            var threw = false;
+            try { controller.Reset(TimeSpan.FromSeconds(1)); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "Reset after a timeout throws InvalidOperationException instead of reviving a dead token");
+        }
+
         // 31l. The hot loop is allocation-free: one controller, many reset/disarm cycles, 0 B/op.
         //      A reset and a tick belong together — a timer disarmed mid-frame returns to the pool on
         //      the next tick, which is the cadence a request loop actually has. Resetting hundreds of

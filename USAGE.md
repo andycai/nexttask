@@ -852,7 +852,7 @@ await LoadAsync(timeout.Token);
 
 - 默认时钟是 `DelayType.DeltaTime`（与 UniTask 一致；`Timeout` 默认是 `Realtime`）。
 - `CancelAfterSlim` 的返回句柄是 `struct`；用 `var` 接收不会装箱，赋给 `IDisposable` 会装箱一次。
-- `TimeoutController.Dispose()` 会取消并释放内部 CTS；`Reset` 不会取消 token，只重启截止时刻。
+- `TimeoutController.Dispose()` 会取消并释放内部 CTS；`Reset` 不会取消 token，只重启截止时刻。已超时或已释放的控制器不能再 `Reset`（分别抛 `InvalidOperationException` / `ObjectDisposedException`）。
 - 定时项走池化 `LoopTimer`，到期路径不分配。
 
 ### 8.8 协程桥：`ToCoroutine`
@@ -865,6 +865,7 @@ public IEnumerator WaitsForLoad() => NextTask.DelayFrame(2).ToCoroutine();
 `NextTask` / `NextTask<T>` 的 `ToCoroutine()` 返回 `IEnumerator`，供 `[UnityTest]`、`StartCoroutine` 和
 `CustomYieldInstruction` 风格的旧代码使用。任务完成时协程恢复；故障从 `MoveNext()` 重抛。
 提前停止协程（`StopCoroutine`）**不会**取消任务——那份任务需要自己 `Forget()` 或取消。
+提前停止后任务再抛出的故障没有人观察（迭代器已被 Dispose），用 `Forget(handler)` 兜住它。
 
 ### 8.9 统一时序规则
 

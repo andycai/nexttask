@@ -432,8 +432,22 @@ namespace Next.Tasks
             {
                 var result = Rent();
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
+
+                // A token that can never fire has nothing to observe: scheduling a no-op every frame
+                // would burn the loop for the whole life of the task. The promise simply stays pending.
+                if (cancellationToken.CanBeCanceled)
+                {
+                    try
+                    {
+                        PlayerLoopHelper.AddAction(timing, result);
+                    }
+                    catch
+                    {
+                        result.ReturnToPool(token);
+                        throw;
+                    }
+                }
                 return result;
             }
 
@@ -458,8 +472,16 @@ namespace Next.Tasks
                 result.predicate = predicate;
                 result.waitWhile = waitWhile;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(token);
+                    throw;
+                }
                 return result;
             }
 
@@ -503,8 +525,16 @@ namespace Next.Tasks
                 result.predicate = predicate;
                 result.waitWhile = waitWhile;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(token);
+                    throw;
+                }
                 return result;
             }
 
@@ -546,8 +576,16 @@ namespace Next.Tasks
             {
                 var result = Rent();
                 result.waitToken = waitToken;
-                PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(token);
+                    throw;
+                }
                 return result;
             }
 
@@ -587,8 +625,16 @@ namespace Next.Tasks
                 result.equalityComparer = equalityComparer;
                 result.isUnityObject = target is UnityEngine.Object;
                 result.cancellationToken = cancellationToken;
-                PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
+                try
+                {
+                    PlayerLoopHelper.AddAction(timing, result);
+                }
+                catch
+                {
+                    result.ReturnToPool(token);
+                    throw;
+                }
                 return result;
             }
 

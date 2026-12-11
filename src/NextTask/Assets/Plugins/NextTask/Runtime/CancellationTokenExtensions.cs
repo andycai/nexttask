@@ -136,7 +136,17 @@ namespace Next.Tasks
         {
             if (!pool.TryPop(out var monitor)) monitor = new AwakeMonitor();
             monitor.canceller = target;
-            PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, monitor);
+            try
+            {
+                PlayerLoopHelper.AddAction(PlayerLoopTiming.Update, monitor);
+            }
+            catch
+            {
+                // Never hold a canceller (and through it a Unity object) in a pooled item that is not
+                // scheduled. The caller keeps the token usable; OnDestroy still covers activated objects.
+                monitor.Release();
+                throw;
+            }
         }
 
         public bool MoveNext()

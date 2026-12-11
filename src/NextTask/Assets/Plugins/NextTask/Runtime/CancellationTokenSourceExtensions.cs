@@ -68,12 +68,17 @@ namespace Next.Tasks
 
         /// <summary>
         /// Restarts the countdown. The token is not canceled by a reset; it is canceled when the new
-        /// deadline elapses. A controller without a reset never times out.
+        /// deadline elapses. A controller that already timed out cannot be reset (create a new one).
         /// </summary>
         public void Reset(TimeSpan timeout, DelayType delayType = DelayType.DeltaTime,
             PlayerLoopTiming timing = PlayerLoopTiming.Update)
         {
             ThrowIfDisposed();
+            if (cancellationTokenSource.IsCancellationRequested)
+            {
+                throw new InvalidOperationException(
+                    "This TimeoutController has already timed out or been canceled; create a new one.");
+            }
             timer.Dispose();
             timer = cancellationTokenSource.CancelAfterSlim(timeout, delayType, timing);
         }
@@ -87,10 +92,16 @@ namespace Next.Tasks
         {
             if (disposed) return;
             disposed = true;
-            timer.Dispose();
-            timer = default;
-            cancellationTokenSource.Cancel();
-            cancellationTokenSource.Dispose();
+            try
+            {
+                timer.Dispose();
+            }
+            finally
+            {
+                timer = default;
+                cancellationTokenSource.Cancel();
+                cancellationTokenSource.Dispose();
+            }
         }
 
         void ThrowIfDisposed()
