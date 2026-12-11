@@ -1,6 +1,7 @@
 #pragma warning disable CS1591 // Missing XML comment for publicly visible type or member
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 #if !NEXTTASK_NETCORE
@@ -215,13 +216,60 @@ namespace Next.Tasks
         public static NextTask WaitUntil(Func<bool> predicate, PlayerLoopTiming timing = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
         {
             if (predicate == null) throw new ArgumentNullException(nameof(predicate));
-            return new NextTask(WaitUntilPromise.Create(predicate, timing, cancellationToken, out var token), token);
+            return new NextTask(WaitUntilPromise.Create(predicate, timing, cancellationToken, waitWhile: false, out var token), token);
         }
 
         public static NextTask WaitUntil<T>(T state, Func<T, bool> predicate, PlayerLoopTiming timing = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
         {
             if (predicate == null) throw new ArgumentNullException(nameof(predicate));
-            return new NextTask(WaitUntilPromise<T>.Create(state, predicate, timing, cancellationToken, out var token), token);
+            return new NextTask(WaitUntilPromise<T>.Create(state, predicate, timing, cancellationToken, waitWhile: false, out var token), token);
+        }
+
+        /// <summary>Wait while predicate returns true; evaluated once per frame at timing.</summary>
+        public static NextTask WaitWhile(Func<bool> predicate, PlayerLoopTiming timing = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
+        {
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            return new NextTask(WaitUntilPromise.Create(predicate, timing, cancellationToken, waitWhile: true, out var token), token);
+        }
+
+        public static NextTask WaitWhile<T>(T state, Func<T, bool> predicate, PlayerLoopTiming timing = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
+        {
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            return new NextTask(WaitUntilPromise<T>.Create(state, predicate, timing, cancellationToken, waitWhile: true, out var token), token);
+        }
+
+        /// <summary>
+        /// Completes successfully (it does not throw) when <paramref name="cancellationToken"/> is
+        /// canceled. An already-canceled token completes immediately; <paramref name="timing"/> selects
+        /// the frame on which the cancellation is observed.
+        /// </summary>
+        public static NextTask WaitUntilCanceled(CancellationToken cancellationToken, PlayerLoopTiming timing = PlayerLoopTiming.Update)
+        {
+            if (cancellationToken.IsCancellationRequested) return NextTask.CompletedTask;
+            return new NextTask(WaitUntilCanceledPromise.Create(cancellationToken, timing, out var token), token);
+        }
+
+        /// <summary>
+        /// Waits for <paramref name="monitorFunction"/>(<paramref name="target"/>) to differ from the value
+        /// sampled at call time, then delivers the new value. A destroyed <see cref="UnityEngine.Object"/>
+        /// target cancels the task. The comparison uses <paramref name="equalityComparer"/>, or the default
+        /// comparer for <typeparamref name="U"/> when none is given.
+        /// </summary>
+        public static NextTask<U> WaitUntilValueChanged<T, U>(T target, Func<T, U> monitorFunction,
+            PlayerLoopTiming monitorTiming = PlayerLoopTiming.Update,
+            IEqualityComparer<U> equalityComparer = null, CancellationToken cancellationToken = default)
+            where T : class
+        {
+            if (target == null) throw new ArgumentNullException(nameof(target));
+            if (monitorFunction == null) throw new ArgumentNullException(nameof(monitorFunction));
+
+            // A destroyed Unity object cannot be monitored: the sampler would run against a dead object.
+            if (target is UnityEngine.Object unityTarget && unityTarget == null)
+                return NextTask.FromCanceled<U>(default);
+
+            var initialValue = monitorFunction(target);
+            return new NextTask<U>(WaitUntilValueChangedPromise<T, U>.Create(
+                target, monitorFunction, initialValue, equalityComparer, monitorTiming, cancellationToken, out var token), token);
         }
 
         sealed class YieldPromise : LoopPromise<YieldPromise, AsyncUnit>
@@ -370,11 +418,13 @@ namespace Next.Tasks
         sealed class WaitUntilPromise : LoopPromise<WaitUntilPromise, AsyncUnit>
         {
             Func<bool> predicate;
+            bool waitWhile;
 
-            public static INextTaskSource Create(Func<bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
+            public static INextTaskSource Create(Func<bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, bool waitWhile, out int token)
             {
                 var result = Rent();
                 result.predicate = predicate;
+                result.waitWhile = waitWhile;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
@@ -385,7 +435,8 @@ namespace Next.Tasks
             {
                 try
                 {
-                    if (predicate())
+                    // WaitWhile is the same loop with the stop condition negated.
+                    if (predicate() != waitWhile)
                     {
                         core.TrySetResult(AsyncUnit.Default);
                         return false;
@@ -402,6 +453,7 @@ namespace Next.Tasks
             protected override void ResetState()
             {
                 predicate = default;
+                waitWhile = false;
                 cancellationToken = default;
             }
         }
@@ -410,12 +462,14 @@ namespace Next.Tasks
         {
             T state;
             Func<T, bool> predicate;
+            bool waitWhile;
 
-            public static INextTaskSource Create(T state, Func<T, bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
+            public static INextTaskSource Create(T state, Func<T, bool> predicate, PlayerLoopTiming timing, CancellationToken cancellationToken, bool waitWhile, out int token)
             {
                 var result = Rent();
                 result.state = state;
                 result.predicate = predicate;
+                result.waitWhile = waitWhile;
                 result.cancellationToken = cancellationToken;
                 PlayerLoopHelper.AddAction(timing, result);
                 token = result.core.Version;
@@ -426,7 +480,7 @@ namespace Next.Tasks
             {
                 try
                 {
-                    if (predicate(state))
+                    if (predicate(state) != waitWhile)
                     {
                         core.TrySetResult(AsyncUnit.Default);
                         return false;
@@ -444,6 +498,103 @@ namespace Next.Tasks
             {
                 state = default;
                 predicate = default;
+                waitWhile = false;
+                cancellationToken = default;
+            }
+        }
+
+        sealed class WaitUntilCanceledPromise : LoopPromise<WaitUntilCanceledPromise, AsyncUnit>
+        {
+            // The token being awaited is data, not this task's cancellation source: it must not go into
+            // LoopPromise.cancellationToken, because the base would cancel the task instead of letting
+            // MoveNextCore observe the cancellation as a successful completion.
+            CancellationToken waitToken;
+
+            public static INextTaskSource Create(CancellationToken waitToken, PlayerLoopTiming timing, out int token)
+            {
+                var result = Rent();
+                result.waitToken = waitToken;
+                PlayerLoopHelper.AddAction(timing, result);
+                token = result.core.Version;
+                return result;
+            }
+
+            protected override bool MoveNextCore()
+            {
+                if (waitToken.IsCancellationRequested)
+                {
+                    core.TrySetResult(AsyncUnit.Default);
+                    return false;
+                }
+                return true;
+            }
+
+            protected override void ResetState()
+            {
+                waitToken = default;
+                cancellationToken = default;
+            }
+        }
+
+        sealed class WaitUntilValueChangedPromise<T, U> : LoopPromise<WaitUntilValueChangedPromise<T, U>, U>
+            where T : class
+        {
+            T target;
+            Func<T, U> monitorFunction;
+            U initialValue;
+            IEqualityComparer<U> equalityComparer;
+            bool isUnityObject;
+
+            public static INextTaskSource<U> Create(T target, Func<T, U> monitorFunction, U initialValue,
+                IEqualityComparer<U> equalityComparer, PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
+            {
+                var result = Rent();
+                result.target = target;
+                result.monitorFunction = monitorFunction;
+                result.initialValue = initialValue;
+                result.equalityComparer = equalityComparer;
+                result.isUnityObject = target is UnityEngine.Object;
+                result.cancellationToken = cancellationToken;
+                PlayerLoopHelper.AddAction(timing, result);
+                token = result.core.Version;
+                return result;
+            }
+
+            protected override bool MoveNextCore()
+            {
+                try
+                {
+                    // A destroyed Unity object cannot change values any more; ending as canceled keeps the
+                    // caller from waiting forever on a dead target.
+                    if (isUnityObject && (UnityEngine.Object)(object)target == null)
+                    {
+                        core.TrySetCanceled();
+                        return false;
+                    }
+
+                    var current = monitorFunction(target);
+                    var comparer = equalityComparer ?? EqualityComparer<U>.Default;
+                    if (!comparer.Equals(current, initialValue))
+                    {
+                        core.TrySetResult(current);
+                        return false;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    core.TrySetException(ex);
+                    return false;
+                }
+                return true;
+            }
+
+            protected override void ResetState()
+            {
+                target = default;
+                monitorFunction = default;
+                initialValue = default;
+                equalityComparer = default;
+                isUnityObject = false;
                 cancellationToken = default;
             }
         }

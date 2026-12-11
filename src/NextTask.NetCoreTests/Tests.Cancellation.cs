@@ -455,6 +455,138 @@ static partial class Tests
         return failures;
     }
 
+    // ---- WaitWhile / WaitUntilCanceled / WaitUntilValueChanged ----
+
+    sealed class Watched
+    {
+        public int Value;
+        public bool Throw;
+    }
+
+    static int RunWaitHelpers()
+    {
+        // 32. WaitWhile is WaitUntil with the stop condition negated, and both overloads stop on false.
+        {
+            var counter = 0;
+            var task = NextTask.WaitWhile(() => ++counter < 3);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending && counter == 2, "WaitWhile keeps polling while true");
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Succeeded && counter == 3, "WaitWhile completes when predicate false");
+            task.GetAwaiter().GetResult();
+
+            var state = new Watched();
+            var typed = NextTask.WaitWhile(state, s => (s.Value += 1) < 2);
+            HostLoop.Pump(2);
+            Check(typed.Status == NextTaskStatus.Succeeded && state.Value == 2,
+                $"WaitWhile<T> completes with its state (value {state.Value})");
+            typed.GetAwaiter().GetResult();
+
+            var faultedPredicate = NextTask.WaitUntil(() => throw new ApplicationException("predicate"));
+            HostLoop.Pump(1);
+            Exception caught = null;
+            try { faultedPredicate.GetAwaiter().GetResult(); } catch (Exception ex) { caught = ex; }
+            Check(caught is ApplicationException, "WaitUntil faults when the predicate throws");
+        }
+
+        // 33. WaitUntilCanceled completes successfully on cancellation; an already-canceled token is
+        // immediate, and the awaited token is data rather than a cancellation source for the wrapper.
+        {
+            using var cts = new CancellationTokenSource();
+            var task = NextTask.WaitUntilCanceled(cts.Token);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending, "WaitUntilCanceled waits while the token is live");
+
+            cts.Cancel();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Succeeded,
+                $"WaitUntilCanceled completes successfully on cancel (got {task.Status})");
+            task.GetAwaiter().GetResult();
+
+            var already = NextTask.WaitUntilCanceled(new CancellationToken(canceled: true));
+            Check(already.Status == NextTaskStatus.Succeeded, "an already-canceled token completes immediately");
+            already.GetAwaiter().GetResult();
+        }
+
+        // 34. WaitUntilValueChanged samples at call time and delivers the new value once it differs.
+        {
+            var watched = new Watched { Value = 1 };
+            var task = NextTask.WaitUntilValueChanged(watched, w => w.Value);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending, "an unchanged value keeps the wait pending");
+
+            watched.Value = 5;
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Succeeded, $"a changed value completes (got {task.Status})");
+            Check(task.GetAwaiter().GetResult() == 5, "the new value is delivered");
+
+            // A change made synchronously before the first tick still differs from the call-time sample.
+            var pre = new Watched { Value = 1 };
+            var preTask = NextTask.WaitUntilValueChanged(pre, w => w.Value);
+            pre.Value = 2;
+            HostLoop.Pump(1);
+            Check(preTask.Status == NextTaskStatus.Succeeded && preTask.GetAwaiter().GetResult() == 2,
+                "a synchronous change is observed on the first tick");
+
+            // A custom comparer decides what "changed" means.
+            var tolerant = new Watched { Value = 10 };
+            var withComparer = NextTask.WaitUntilValueChanged(tolerant, w => w.Value,
+                equalityComparer: new ModuloComparer());
+            tolerant.Value = 15; // same bucket as 10
+            HostLoop.Pump(1);
+            Check(withComparer.Status == NextTaskStatus.Pending, "the custom comparer suppresses an equivalent change");
+            tolerant.Value = 20; // next bucket
+            HostLoop.Pump(1);
+            Check(withComparer.Status == NextTaskStatus.Succeeded && withComparer.GetAwaiter().GetResult() == 20,
+                "the custom comparer accepts a real change");
+
+            var thrower = new Watched();
+            var throwing = NextTask.WaitUntilValueChanged(thrower, w => w.Throw ? throw new ApplicationException("monitor") : w.Value);
+            thrower.Throw = true;
+            HostLoop.Pump(1);
+            Exception monitorError = null;
+            try { throwing.GetAwaiter().GetResult(); } catch (Exception ex) { monitorError = ex; }
+            Check(monitorError is ApplicationException, "a faulting monitor faults the task");
+        }
+
+        // 35. A destroyed Unity object cancels the wait instead of sampling it forever.
+        {
+            var go = new GameObject();
+            var task = NextTask.WaitUntilValueChanged(go, g => g.activeSelf);
+            HostLoop.Pump(2);
+            Check(task.Status == NextTaskStatus.Pending, "a live Unity object keeps the wait pending");
+
+            go.SimulateDestroy();
+            HostLoop.Pump(1);
+            Check(task.Status == NextTaskStatus.Canceled,
+                $"a destroyed Unity object cancels the wait (got {task.Status})");
+            ConsumeCancelled(task);
+
+            var dead = new GameObject();
+            dead.SimulateDestroy();
+            var immediate = NextTask.WaitUntilValueChanged(dead, g => g.activeSelf);
+            Check(immediate.Status == NextTaskStatus.Canceled, "an already-destroyed Unity object cancels immediately");
+            ConsumeCancelled(immediate);
+        }
+
+        HostLoop.Pump(2);
+        CheckTrackerDrained("WaitWhile / WaitUntilCanceled / WaitUntilValueChanged drain");
+
+        return failures;
+    }
+
+    static void ConsumeCancelled(NextTask task)
+    {
+        try { task.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+    }
+
+    sealed class ModuloComparer : System.Collections.Generic.IEqualityComparer<int>
+    {
+        public bool Equals(int a, int b) => a / 10 == b / 10;
+        public int GetHashCode(int value) => value / 10;
+    }
+
     // ---- engine-clock timers: CancelAfterSlim / TimeoutController ----
 
     static int RunCancelAfterSlim()
