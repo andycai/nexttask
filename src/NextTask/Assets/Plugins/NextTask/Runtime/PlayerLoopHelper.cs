@@ -287,7 +287,7 @@ namespace Next.Tasks
                         try
                         {
                             if (slot.Item.MoveNext() && !TryDeferItem(slot, ref keptDeferred))
-                                AppendSlot(ref runItems, ref survivors, slot);
+                                Append(ref runItems, ref survivors, slot);
                         }
                         catch (Exception ex)
                         {
@@ -310,7 +310,7 @@ namespace Next.Tasks
                     {
                         if (slot.Continuation != null) slot.Continuation();
                         else if (slot.Item.MoveNext() && !TryDeferItem(slot, ref keptDeferred))
-                            AppendSlot(ref runItems, ref survivors, slot);
+                            Append(ref runItems, ref survivors, slot);
                     }
                     catch (Exception ex)
                     {
@@ -343,16 +343,7 @@ namespace Next.Tasks
                 LoopSlot[] dropped;
                 lock (gate)
                 {
-                    running = false;
-                    for (int s = 0; s < survivors; s++)
-                    {
-                        Append(ref pendingItems, ref pendingCount, runItems[s]);
-                        runItems[s] = default;
-                    }
-                    while (waitQueue.Count != 0)
-                    {
-                        Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
-                    }
+                    FinishRun(survivors);
 
                     // Live entries are the unread tail of the batch plus whatever TryDeferItem had
                     // already re-added at the front.
@@ -392,16 +383,7 @@ namespace Next.Tasks
 
             lock (gate)
             {
-                running = false;
-                for (int i = 0; i < survivors; i++)
-                {
-                    Append(ref pendingItems, ref pendingCount, runItems[i]);
-                    runItems[i] = default;
-                }
-                while (waitQueue.Count != 0)
-                {
-                    Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
-                }
+                FinishRun(survivors);
                 // `keptDeferred` starts at the untouched batch size when it was skipped, so this is
                 // also the no-op write for the skip path.
                 deferredCount = keptDeferred;
@@ -411,6 +393,26 @@ namespace Next.Tasks
                     TotalItemsRun += count;
                     if (count > PeakItemsInRun) PeakItemsInRun = count;
                 }
+            }
+        }
+
+        /// <summary>
+        /// End a run: release the flag, hand this run's survivors back to the pending queue and pick up
+        /// everything that was enqueued while the run was in flight. A run that throws ends here too,
+        /// before the items it never reached are dropped — one path, so a failure cannot leave the loop
+        /// half-finished in a way the normal path does not.
+        /// </summary>
+        void FinishRun(int survivors)
+        {
+            running = false;
+            for (int i = 0; i < survivors; i++)
+            {
+                Append(ref pendingItems, ref pendingCount, runItems[i]);
+                runItems[i] = default;
+            }
+            while (waitQueue.Count != 0)
+            {
+                Append(ref pendingItems, ref pendingCount, waitQueue.Dequeue());
             }
         }
 
@@ -481,15 +483,6 @@ namespace Next.Tasks
             }
             deferredItems[kept++] = slot;
             return true;
-        }
-
-        void AppendSlot(ref LoopSlot[] array, ref int count, in LoopSlot slot)
-        {
-            if (array.Length == count)
-            {
-                Array.Resize(ref array, checked(count == 0 ? InitialSize : count * 2));
-            }
-            array[count++] = slot;
         }
 
         static void Append(ref LoopSlot[] array, ref int count, in LoopSlot slot)
