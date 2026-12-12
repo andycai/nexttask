@@ -45,11 +45,8 @@ namespace Next.Tasks
 
         CombineNode() { }
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         /// <summary>Hand the parent this source's completion, through a pooled node instead of a closure.</summary>
         public static void Subscribe(TPromise parent, INextTaskSource source, int token, int index, long generation)

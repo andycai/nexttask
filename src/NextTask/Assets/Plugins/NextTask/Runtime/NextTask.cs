@@ -95,10 +95,7 @@ namespace Next.Tasks
 
             public static AsyncUnitSource Rent(INextTaskSource source, int innerToken)
             {
-                if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-                {
-                    TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-                }
+                PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
                 if (!pool.TryPop(out var wrapper))
                 {
                     wrapper = new AsyncUnitSource();

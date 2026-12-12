@@ -588,11 +588,8 @@ namespace Next.Tasks
         static int poolRegistered;
 
         // Registered once per promise type so TaskPool.ClearAll() can reach this pool.
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         protected static TSelf Rent()
         {
@@ -779,11 +776,8 @@ namespace Next.Tasks
 
         static int poolRegistered;
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         [DebuggerHidden]
         public static AutoResetNextTaskCompletionSource<T> Create()
@@ -957,6 +951,22 @@ namespace Next.Tasks
             {
                 handles.Add(new PoolHandle(size, clear));
             }
+        }
+
+    }
+
+    /// <summary>
+    /// Register a static pool with the diagnostic registry exactly once per closed generic type.
+    /// The accessors close over the caller's static field on purpose: handing
+    /// <see cref="TaskPool{T}"/> over by value would let <c>Clear()</c> and <c>Size</c> run on a copy,
+    /// so <c>TaskPool.ClearAll()</c> would quietly clear nothing.
+    /// </summary>
+    internal static class PoolRegistration
+    {
+        public static void EnsureOnce(ref int registered, Func<int> size, Func<int> clear)
+        {
+            if (Interlocked.CompareExchange(ref registered, 1, 0) != 0) return;
+            TaskPool.RegisterPool(size, clear);
         }
     }
 

@@ -61,10 +61,7 @@ namespace Next.Tasks
 
         protected static TSelf Rent(int count)
         {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-            {
-                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-            }
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
             if (!pool.TryPop(out var result))
             {
                 result = new TSelf();

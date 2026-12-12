@@ -30,11 +30,8 @@ namespace Next.Tasks
 
         static readonly Action<object> InvokeContinuation = Continuation;
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         public static void Register(INextTaskSource source, int token)
             => Register(source, token, null);

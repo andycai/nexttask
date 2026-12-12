@@ -80,11 +80,8 @@ namespace Next.Tasks
         // Registered per closed generic type, like every other pooled node: without this the delegates
         // this bridge retains are invisible to TaskPool.PooledCount and survive TaskPool.ClearAll(),
         // so a "the pool is empty after teardown" assertion silently measures nothing for this type.
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Action<T> Create(Action continuation)
@@ -681,10 +678,7 @@ namespace Next.Tasks
 
                 public static void Schedule(EnumeratorPromise parent, int epoch, PlayerLoopTiming timing)
                 {
-                    if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-                    {
-                        TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-                    }
+                    PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
                     if (!pool.TryPop(out var node))
                     {
                         node = new SignalNode();

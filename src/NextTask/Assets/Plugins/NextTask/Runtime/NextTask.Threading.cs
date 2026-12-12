@@ -159,10 +159,7 @@ namespace Next.Tasks
 
         public static void Schedule(Action continuation)
         {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-            {
-                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-            }
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
             if (!pool.TryPop(out var item))
             {
                 item = new ThreadPoolWorkItem();
@@ -338,10 +335,7 @@ namespace Next.Tasks
 
         public static TaskBridge<TResult> Rent(Task task, AutoResetNextTaskCompletionSource<TResult> source, bool mainThread)
         {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) == 0)
-            {
-                TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-            }
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
             if (!pool.TryPop(out var bridge)) bridge = new TaskBridge<TResult>();
             bridge.task = task;
             bridge.source = source;
