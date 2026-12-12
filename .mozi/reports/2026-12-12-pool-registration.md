@@ -19,8 +19,8 @@
 
 对 `Runtime/**/*.cs` 做 6 行窗口的文本克隆扫描（归一化空白、跳过 <120 字符窗口），重复度最高的窗口是
 池注册前导：`static int poolRegistered` + CAS + `TaskPool.RegisterPool(() => pool.Size, () => pool.Clear())`。
-13 个池化类型各自复制一份：`NextTaskSource` 2 处、`NextTask.Threading` 2 处、`NextTask`/`Combine`/`Combine.Array`/
-`Cancellation`/`UnityAwaiters` 各 1 处、`CompilerServices/AsyncNextTaskMethodBuilder` 3 处（三个泛型 runner）。
+13 处池化注册前导各自复制一份（15 个池化类型中另 2 个走静态构造）：`NextTaskSource` 2 处、`NextTask.Threading` 2 处、`NextTask`/`Combine`/`Combine.Array`/
+`Cancellation` 1 处、`UnityAwaiters` 2 处、`CompilerServices/AsyncNextTaskMethodBuilder` 3 处（三个泛型 runner）。
 
 ## 实现
 
@@ -35,8 +35,8 @@
 - `./scripts/server-tests.sh` 全 PASS；`./scripts/verify.sh il2cpp` PASS；`./scripts/bench.sh`
   `verified=True`、零分配预算未破——**实测**。
 - Unity EditMode 13/13、PlayMode 32/32（`./scripts/unity-tests.sh`，exit 0）——**实测**；
-  `il2cpp-smoke` 12 checks PASS（见本报告末行）。
-- 结构 diff：代码两提交合计 8 文件 +37 / −60（净 −23 行）；`PoolRegistration.EnsureOnce` 12 处调用点、
+  `./scripts/il2cpp-smoke.sh` 12 checks PASS，exit 0。
+- 结构 diff（`git diff --stat 7b2d147..9dc3772 -- src/`）：8 文件 +37 / −60（净 −23 行）；`PoolRegistration.EnsureOnce` 13 处调用点、
   `Interlocked.CompareExchange(ref poolRegistered` 残留 0 处——**实测**（`grep -rn` 覆盖 `Runtime/` 全目录，
   含 `CompilerServices/`）。
 - 反向检查由独立验收发现并促成补齐：首提交只覆盖 `Runtime/*.cs` 顶层 10 处，`CompilerServices/`
