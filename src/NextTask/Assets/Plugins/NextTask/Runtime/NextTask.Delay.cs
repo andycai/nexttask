@@ -136,25 +136,29 @@ namespace Next.Tasks
             return new NextTask(YieldPromise.Create(timing, cancellationToken, out var token), token);
         }
 
-        /// <summary>Similar as NextTask.Yield but guaranteed to run on the next frame.</summary>
+        /// <summary>
+        /// Similar as NextTask.Yield but guaranteed to run on the next frame. It is
+        /// <c>DelayFrame(1)</c>; the two share one promise instead of keeping a second copy of the same
+        /// frame comparison.
+        /// </summary>
         public static NextTask NextFrame()
         {
-            return new NextTask(NextFramePromise.Create(PlayerLoopTiming.Update, CancellationToken.None, out var token), token);
+            return DelayFrame(1, PlayerLoopTiming.Update, CancellationToken.None);
         }
 
         public static NextTask NextFrame(PlayerLoopTiming timing)
         {
-            return new NextTask(NextFramePromise.Create(timing, CancellationToken.None, out var token), token);
+            return DelayFrame(1, timing, CancellationToken.None);
         }
 
         public static NextTask NextFrame(CancellationToken cancellationToken)
         {
-            return new NextTask(NextFramePromise.Create(PlayerLoopTiming.Update, cancellationToken, out var token), token);
+            return DelayFrame(1, PlayerLoopTiming.Update, cancellationToken);
         }
 
         public static NextTask NextFrame(PlayerLoopTiming timing, CancellationToken cancellationToken)
         {
-            return new NextTask(NextFramePromise.Create(timing, cancellationToken, out var token), token);
+            return DelayFrame(1, timing, cancellationToken);
         }
 
         /// <summary>
@@ -209,6 +213,9 @@ namespace Next.Tasks
         public static NextTask DelayFrame(int delayFrameCount, PlayerLoopTiming delayTiming = PlayerLoopTiming.Update, CancellationToken cancellationToken = default)
         {
             if (delayFrameCount < 0) throw new ArgumentOutOfRangeException(nameof(delayFrameCount));
+            // Zero frames is Yield (complete on the next poll, even inside the creating frame); only the
+            // count-carrying branch has a creating-frame skip to perform.
+            if (delayFrameCount == 0) return Yield(delayTiming, cancellationToken);
             return new NextTask(DelayFramePromise.Create(delayFrameCount, delayTiming, cancellationToken, out var token), token);
         }
 
@@ -325,38 +332,6 @@ namespace Next.Tasks
             protected override void ResetState() => cancellationToken = default;
         }
 
-        sealed class NextFramePromise : LoopPromise<NextFramePromise, AsyncUnit>
-        {
-            int initialFrame;
-
-            public static INextTaskSource Create(PlayerLoopTiming timing, CancellationToken cancellationToken, out int token)
-            {
-                var result = Rent();
-                result.initialFrame = NextTaskClock.CanReadNow ? NextTaskClock.Frame : -1;
-                result.cancellationToken = cancellationToken;
-                try
-                {
-                    PlayerLoopHelper.AddAction(timing, result);
-                }
-                catch
-                {
-                    result.ReturnToPool(result.core.Version);
-                    throw;
-                }
-                token = result.core.Version;
-                return result;
-            }
-
-            protected override bool MoveNextCore()
-            {
-                if (initialFrame == NextTaskClock.Frame) return true; // skip in initial frame
-                core.TrySetResult(AsyncUnit.Default);
-                return false;
-            }
-
-            protected override void ResetState() => cancellationToken = default;
-        }
-
         sealed class DelayPromise : LoopPromise<DelayPromise, AsyncUnit>, IDeferredPollItem
         {
             int initialFrame;
@@ -460,15 +435,9 @@ namespace Next.Tasks
 
             protected override bool MoveNextCore()
             {
-                if (currentFrameCount == 0)
-                {
-                    if (delayFrameCount == 0) // same as Yield
-                    {
-                        core.TrySetResult(AsyncUnit.Default);
-                        return false;
-                    }
-                    if (initialFrame == NextTaskClock.Frame) return true; // skip in initial frame
-                }
+                // Count 0 never reaches this promise (DelayFrame forwards it to Yield).
+                if (currentFrameCount == 0 && initialFrame == NextTaskClock.Frame)
+                    return true; // skip in initial frame
 
                 if (++currentFrameCount >= delayFrameCount)
                 {

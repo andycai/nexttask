@@ -132,6 +132,22 @@ static class Tests
         Pump();
         Check(delay0.Status == NextTaskStatus.Succeeded, "Delay(0) completes on the following pump");
 
+        // DelayFrame(0) is Yield and DelayFrame(1) is NextFrame. The difference is only visible inside
+        // the creating frame: a single-timing pump polls again without advancing the frame, and only
+        // the zero-count form may complete there. Pinned before the three share an implementation.
+        Pump(); // start on a fresh frame
+        var df0 = NextTask.DelayFrame(0);
+        var df1 = NextTask.DelayFrame(1);
+        PlayerLoopHelper.Pump(PlayerLoopTiming.Update);
+        Check(df0.Status == NextTaskStatus.Succeeded, "DelayFrame(0) completes on a same-frame poll");
+        Check(df1.Status == NextTaskStatus.Pending, "DelayFrame(1) skips the creating frame");
+        // A full Pump() advances the frame after it has run the timings, so the pump right after a
+        // same-frame poll is still the creating frame and skips the item again.
+        Pump();
+        Check(df1.Status == NextTaskStatus.Pending, "DelayFrame(1) is still in the creating frame");
+        Pump();
+        Check(df1.Status == NextTaskStatus.Succeeded, "DelayFrame(1) completes on the frame after creation");
+
         // DelayFrame(n) takes n frames after the creating frame.
         var df2 = NextTask.DelayFrame(2);
         Pump();

@@ -318,6 +318,20 @@ static partial class Tests
             Check(done, "NextFrame completes on next pump");
         }
 
+        // 2a. DelayFrame(0) is Yield and DelayFrame(1) is NextFrame; the same-frame difference is pinned
+        // in the manual-build suite (`src/NextTask.ServerTests`), which can poll twice in one frame.
+        {
+            var zero = NextTask.DelayFrame(0);
+            var one = NextTask.DelayFrame(1);
+            var yield = NextTask.Yield().ToNextTask();
+            Check(zero.Status == NextTaskStatus.Pending && one.Status == NextTaskStatus.Pending &&
+                  yield.Status == NextTaskStatus.Pending, "DelayFrame(0|1) and Yield are pending before a pump");
+            HostLoop.Pump(1);
+            Check(zero.Status == NextTaskStatus.Succeeded, "DelayFrame(0) completes on the next pump");
+            Check(one.Status == NextTaskStatus.Succeeded, "DelayFrame(1) completes on the next pump");
+            Check(yield.Status == NextTaskStatus.Succeeded, "Yield completes on the next pump");
+        }
+
         // 3. Delay by time.
         {
             var task = NextTask.Delay(50);
