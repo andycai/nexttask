@@ -19,13 +19,13 @@
 
 对 `Runtime/**/*.cs` 做 6 行窗口的文本克隆扫描（归一化空白、跳过 <120 字符窗口），重复度最高的窗口是
 池注册前导：`static int poolRegistered` + CAS + `TaskPool.RegisterPool(() => pool.Size, () => pool.Clear())`。
-10 个池化类型各自复制一份（`NextTaskSource` 2 处、`NextTask.Threading` 2 处、`NextTask`/`Combine`/`Combine.Array`/
-`Cancellation`/`UnityAwaiters` 各 1 处）。
+13 个池化类型各自复制一份：`NextTaskSource` 2 处、`NextTask.Threading` 2 处、`NextTask`/`Combine`/`Combine.Array`/
+`Cancellation`/`UnityAwaiters` 各 1 处、`CompilerServices/AsyncNextTaskMethodBuilder` 3 处（三个泛型 runner）。
 
 ## 实现
 
 `Runtime/NextTaskSource.cs` 新增 `PoolRegistration.EnsureOnce(ref int registered, Func<int> size, Func<int> clear)`；
-10 处改为一行调用。访问器仍闭包各自的静态字段——把 `TaskPool<T>` 按值传进去会让 `Clear()`/`Size`
+13 处改为一行调用。访问器仍闭包各自的静态字段——把 `TaskPool<T>` 按值传进去会让 `Clear()`/`Size`
 作用在副本上，`ClearAll()` 会静默清不到任何东西（这正是测试断言要覆盖的路径）。
 
 ## 证据
@@ -34,5 +34,10 @@
   并发归还、`ClearAll` 丢弃保留实例三条断言，直接覆盖注册路径）——**实测**。
 - `./scripts/server-tests.sh` 全 PASS；`./scripts/verify.sh il2cpp` PASS；`./scripts/bench.sh`
   `verified=True`、零分配预算未破——**实测**。
-- Unity EditMode/PlayMode 与 `il2cpp-smoke` 结果见提交后报告——**实测**。
-- 结构 diff：7 文件 +31 / −45（净 −14 行），`PoolRegistration` 出现 11 次（1 定义 + 10 调用）——**实测**。
+- Unity EditMode 13/13、PlayMode 32/32（`./scripts/unity-tests.sh`，exit 0）——**实测**；
+  `il2cpp-smoke` 12 checks PASS（见本报告末行）。
+- 结构 diff：代码两提交合计 8 文件 +37 / −60（净 −23 行）；`PoolRegistration.EnsureOnce` 12 处调用点、
+  `Interlocked.CompareExchange(ref poolRegistered` 残留 0 处——**实测**（`grep -rn` 覆盖 `Runtime/` 全目录，
+  含 `CompilerServices/`）。
+- 反向检查由独立验收发现并促成补齐：首提交只覆盖 `Runtime/*.cs` 顶层 10 处，`CompilerServices/`
+  三个泛型 runner 仍各留一份同样的 CAS 样板；补提交把它清零。

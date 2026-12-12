@@ -67,11 +67,8 @@ namespace Next.Tasks.CompilerServices
         static TaskPool<AsyncNextTaskVoid<TStateMachine>> pool;
         static int poolRegistered;
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         TStateMachine stateMachine;
         bool returned;
@@ -142,11 +139,8 @@ namespace Next.Tasks.CompilerServices
         static TaskPool<AsyncNextTask<TStateMachine>> pool;
         static int poolRegistered;
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         public Action MoveNext { get; }
 
@@ -255,11 +249,8 @@ namespace Next.Tasks.CompilerServices
         static TaskPool<AsyncNextTask<TStateMachine, T>> pool;
         static int poolRegistered;
 
-        static void EnsurePoolRegistered()
-        {
-            if (System.Threading.Interlocked.CompareExchange(ref poolRegistered, 1, 0) != 0) return;
-            TaskPool.RegisterPool(() => pool.Size, () => pool.Clear());
-        }
+        static void EnsurePoolRegistered() =>
+            PoolRegistration.EnsureOnce(ref poolRegistered, () => pool.Size, () => pool.Clear());
 
         public Action MoveNext { get; }
 
