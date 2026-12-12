@@ -283,6 +283,8 @@ Unity 2022.3.60f1）：同一条协程分别交给 Unity 自己的 `StartCorouti
 ./scripts/server-tests.sh full # 追加 NEXTTASK_TASK_TRACKING 一趟（tracker 断言是真的）
 ./scripts/bench.sh             # 分配与耗时基准
 dotnet run -c Release --project src/NextTask.NetCoreTests -- delaypump  # 20 万条长延时的稳态 pump 成本
+dotnet run -c Release --project src/NextTask.NetCoreTests -- mixpump    # 混合帧里暂存批的代价
+dotnet run -c Release --project src/NextTask.NetCoreTests -- delaymem   # 暂存批的常驻内存（B/等待）
 ./scripts/unity-tests.sh       # 真实 Unity EditMode + PlayMode（需编辑器与 license）
 ./scripts/il2cpp-smoke.sh      # 构建并实跑 macOS IL2CPP Player（12 项 smoke；构建约 10 分钟）
 PLAYER_ARCH=x86_64 ./scripts/il2cpp-smoke.sh  # 同上，跑 universal 产物的 Rosetta 切片

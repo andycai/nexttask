@@ -32,6 +32,18 @@
   20 万条从 3.134 ms → <1 µs，超过 1/100 目标。
 - Unity EditMode/PlayMode 套件结果见 `docs/COMPATIBILITY.md` 与本次提交说明。
 
+## 补充验收（同日，回归前补齐）
+
+- **常驻成本（`-- delaymem`，200k 条 1h）：** 入队 +245 B/任务；暂存批形成后再 +4095.8 KiB，
+  即 **+20.0 B/等待**（`LoopSlot` 数组按 262144 槽增长，不随批释放收缩）。取消后批次释放；
+  「released」行的堆增量受 `TaskPool.MaxPoolSize = 65536` 保留 6.5 万对象影响，不作为泄漏指标。
+- **混合负载命中率（`-- mixpump`）：** 稳态 5k 个 `WaitUntil(() => false)` + 每帧 200 个 `Delay(16ms)`，
+  中位 **0.091 ms**；再叠 50k 暂存长延时后 **0.098 ms（+7 µs/帧）**。旧的逐项轮询在同一负载上要多付
+  `50k × 43 ns ≈ 2.15 ms`，因此暂存批在混合帧里仍跳过约 **99.7%** 的代价，其余 0.3% 是一次时钟读与
+  分组检查。
+- **既有链路无回退：** `./scripts/bench.sh compare` 通过（每行两次运行最小值差 <10%）；
+  `./scripts/bench.sh vs 0f45cc9` 26 行全部 `same` / 无回退，分配列未上升（`B/op` 只允许下降）。
+
 ## 边界与未做
 
 - `DelayFrame`、`WaitUntil/WaitWhile`、`Yield`、`WithCancellation` 等仍逐帧轮询：它们要么按帧计数、要么每帧必须求值，暂存会改变语义。

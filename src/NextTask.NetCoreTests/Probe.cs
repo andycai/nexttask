@@ -161,6 +161,102 @@ static class Probe
         HostLoop.Pump(2);
     }
 
+    // What the parked batch costs in memory: 200k 1h timers, measured before the first pump (items
+    // already in the runner's slot array) and after the batch forms (the second array). The delta is
+    // the price of the optimization; the released figure shows the batch is dropped, not leaked.
+    public static int RunDelayMemory()
+    {
+        var loop = PlayerLoop.GetCurrentPlayerLoop();
+        PlayerLoopHelper.Initialize(ref loop);
+        HostLoop.Pump(2);
+
+        long Heap()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            return GC.GetTotalMemory(true);
+        }
+
+        var baseline = Heap();
+
+        using var cts = new CancellationTokenSource();
+        var tasks = new NextTask[200_000];
+        for (int i = 0; i < tasks.Length; i++)
+        {
+            tasks[i] = NextTask.Delay(TimeSpan.FromHours(1), DelayType.Realtime, PlayerLoopTiming.Update, cts.Token);
+        }
+        var enqueued = Heap();
+        HostLoop.Pump(2);
+        var parked = Heap();
+
+        cts.Cancel();
+        HostLoop.Pump(2);
+        cts.Dispose();
+        var released = Heap();
+
+        long perTask = (enqueued - baseline) / tasks.Length;
+        long batch = parked - enqueued;
+        Console.WriteLine($"delaymem\ttasks={tasks.Length}\tbaseline={baseline / 1024.0:F1} KiB" +
+                          $"\tenqueued={enqueued / 1024.0:F1} KiB (+{perTask} B/task)" +
+                          $"\tparked={parked / 1024.0:F1} KiB (+{batch / 1024.0:F1} KiB batch" +
+                          $" = {batch / tasks.Length:F1} B/task)" +
+                          $"\treleased={released / 1024.0:F1} KiB (-{(parked - released) / 1024.0:F1} KiB)");
+        GC.KeepAlive(tasks);
+        return 0;
+    }
+
+    // A mixed workload must still skip: 5k per-frame waiters and a churn of short delays run every
+    // frame, with and without 50k parked 1h timers. The difference is what the batch costs while
+    // other work keeps the scan awake; against the old per-item poll (50k x ~43 ns = ~2.15 ms) it
+    // gives the share of frames the batch is still skipped in practice.
+    public static int RunMixedPump()
+    {
+        var loop = PlayerLoop.GetCurrentPlayerLoop();
+        PlayerLoopHelper.Initialize(ref loop);
+        HostLoop.Pump(2);
+
+        MeasureMixed(parked: 0);
+        MeasureMixed(parked: 50_000);
+        return 0;
+    }
+
+    static void MeasureMixed(int parked)
+    {
+        using var cts = new CancellationTokenSource();
+        var parkedTasks = new NextTask[parked];
+        for (int i = 0; i < parked; i++)
+        {
+            parkedTasks[i] = NextTask.Delay(TimeSpan.FromHours(1), DelayType.Realtime, PlayerLoopTiming.Update, cts.Token);
+        }
+
+        var waiters = new NextTask[5_000];
+        for (int i = 0; i < waiters.Length; i++)
+        {
+            waiters[i] = NextTask.WaitUntil(() => false, PlayerLoopTiming.Update, cts.Token);
+        }
+        HostLoop.Pump(2);
+
+        const int pumps = 60;
+        var samples = new double[pumps];
+        for (int i = 0; i < pumps; i++)
+        {
+            for (int j = 0; j < 200; j++)
+            {
+                NextTask.Delay(16, DelayType.DeltaTime, PlayerLoopTiming.Update, cts.Token).Forget();
+            }
+            var sw = Stopwatch.StartNew();
+            HostLoop.Pump(1);
+            samples[i] = sw.Elapsed.TotalMilliseconds;
+        }
+        Array.Sort(samples);
+        Console.WriteLine($"mixpump\tparked={parked}\tmedian={samples[pumps / 2]:F3} ms" +
+                          $"\tp95={samples[(int)(pumps * 0.95)]:F3} ms\tmean={Mean(samples):F3} ms");
+
+        cts.Cancel();
+        HostLoop.Pump(2);
+    }
+
     static double Mean(double[] sorted)
     {
         double total = 0;

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Performance
+
+- Resolved `Delay` promises are parked in a runner-private batch. Each pump reads the clock once and
+  checks one token per `(DelayType, CancellationToken)` group; if the earliest deadline is not due and
+  no token is cancelled, the batch is skipped without touching a single item. Mixed clocks or more than
+  16 groups fall back to the previous per-item scan with unchanged results. 200k one-hour timers drop
+  from 3.13 ms to under 1 µs per pump; the parked batch costs 20 B per waiting task and is skipped in
+  mixed frames too (measured +7 µs against a 5k-waiter/200-churn workload). `-- delaypump`, `-- mixpump`
+  and `-- delaymem` in the host project re-run the numbers.
+- `DelayFrame`, `Yield`, `WaitUntil`/`WaitWhile` and the `AsyncOperation`/`IEnumerator` bridge still poll
+  once per tick; the parked batch does not cover them.
+
+
 ## 0.3.1 — 2026-12-11
 
 ### Added
