@@ -1,6 +1,6 @@
 # NextTask 提速与精简方案
 
-状态为待确认（候选 2 已于 2026-12-12 执行，见 `2026-12-12-delay-pump-batch.md`；候选 1/3 未动）。基线是 `main` 的 `7b356ae`。公开 API、现有行为、诊断和支持平台均作为验收项。范围以发布包的 `Runtime` 与 `Editor` 为准。
+状态为待确认（候选 1 的 `RunCore` 尾段与候选 2 已完成并记录在下方账本；其余候选未动）。基线是 `main` 的 `7b356ae`。公开 API、现有行为、诊断和支持平台均作为验收项。范围以发布包的 `Runtime` 与 `Editor` 为准。
 
 ## 基线
 
@@ -31,6 +31,7 @@
 
 | 切片 | 内容 | 行数（+ / − / 净） | 证据 |
 | --- | --- | --- | --- |
+| 2 | `NextFrame` 改为 `DelayFrame(1)`、`DelayFrame(0)` 改为 `Yield`，删除 `NextFramePromise` 与 count-0 分支（`Runtime/NextTask.Delay.cs`）；先在同帧 poll、跨帧完成两处钉住行为 | +15 / −46 / **−31** | 宿主 ALL TESTS PASSED；verify.sh il2cpp PASS；server full 61 checks；Unity EditMode 13/13 + PlayMode 32/32；`bench.sh vs d215239` 26 行无回退（`nextframe` +3.2% 在 5% 噪声带内） |
 | 1 | 合并 `RunCore` 正常结束与异常回收里重复的记分/出队尾段（`FinishRun`）；删除与静态 `Append` 逐字相同的 `AppendSlot` | +24 / −31 / **−7** | 宿主 ALL TESTS PASSED；`verify.sh il2cpp` PASS；server full 57 checks；`bench.sh compare` PASSED（宿主 load 4.8） |
 
 建议以净减 5%（至少 258 行）作为首轮试验目标。上一轮去重与桥接合并分别只净减 61 和 71 物理行。现有候选尚无证据覆盖 2,578 行。若继续评估减半，先做一份替代内部实现的设计和逐模块预算。优先检验调度与生命周期管理能否共用一套所有权转移和回收逻辑，公开入口保持原签名，分阶段替换并与原实现对照。把定时增量索引的新增代码也计入总账，在证明差异验证和热路径预算可过后再定目标。
