@@ -37,3 +37,10 @@
 建议以净减 5%（至少 258 行）作为首轮试验目标。上一轮去重与桥接合并分别只净减 61 和 71 物理行。现有候选尚无证据覆盖 2,578 行。若继续评估减半，先做一份替代内部实现的设计和逐模块预算。优先检验调度与生命周期管理能否共用一套所有权转移和回收逻辑，公开入口保持原签名，分阶段替换并与原实现对照。把定时增量索引的新增代码也计入总账，在证明差异验证和热路径预算可过后再定目标。
 
 发布门使用 `./scripts/authority.sh`、`./scripts/verify.sh il2cpp`、`./scripts/server-tests.sh full`、`./scripts/bench.sh compare` 与 `./scripts/bench.sh vs 7b356ae`。比对两种构建的公开 API 与签名，实跑 Unity EditMode、PlayMode 和目标 Player。IL2CPP 的设备行为和耗时由 Player 实跑验证。
+
+## 账本
+
+| 片 | 机制 | 行数 |
+| --- | --- | --- |
+| 候选 3（组合器共享） | 审计：引擎已由 `CombinePromiseBase` 共享，剩余差异按类型元数（无法在不分配/装箱的前提下共享） | +0 / −0 |
+| 池注册样板（替代切片） | `PoolRegistration.EnsureOnce` 替换 10 处手写 CAS | +31 / −45（净 −14） |
